@@ -78,12 +78,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   var albedo = tidalCol * wTidal + meadowCol * wMeadow + forestCol * wForest + canyonCol * wCanyon + basaltCol * wBasalt;
 
-  // Steep cliff rock exposure + cool cavernous interior stone
+  // Steep cliff rock exposure + cool layered cavernous interior stone
   let caveFactor = clamp(in.info.w, 0.0, 1.0);
   let cliffCol = mix(vec3<f32>(0.22, 0.20, 0.22), vec3<f32>(0.42, 0.31, 0.25), strata);
   albedo = mix(albedo, cliffCol, smoothstep(0.28, 0.65, slope));
-  let caveStone = mix(vec3<f32>(0.10, 0.12, 0.16), vec3<f32>(0.24, 0.26, 0.33), strata);
-  albedo = mix(albedo, caveStone, caveFactor * 0.9);
+  let caveFloorTint = mix(vec3<f32>(0.13, 0.16, 0.21), vec3<f32>(0.22, 0.27, 0.33), grain);
+  let caveWallStone = mix(vec3<f32>(0.11, 0.13, 0.19), vec3<f32>(0.28, 0.26, 0.35), strata);
+  let caveStone = mix(caveWallStone, caveFloorTint, smoothstep(0.55, 0.88, n.y));
+  albedo = mix(albedo, caveStone, caveFactor * 0.92);
 
   // Subtle bioluminescence in tidal shallows, deepening abyssal trenches, hadal vents, spore meadow, basalt veins, and cave walls
   let vein = smoothstep(0.84, 0.94, 1.0 - abs(vnoise(in.worldPos.xz * 0.24 + in.worldPos.y * 0.14) - 0.5) * 2.0);
@@ -98,15 +100,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let hadalGlow = (vec3<f32>(0.24, 0.96, 0.86) * vein + vec3<f32>(0.48, 0.28, 1.0) * ventSpots * 0.65) * hadalMask * (0.75 + 0.45 * abyssPulse);
   let meadowGlow = vec3<f32>(0.35, 0.95, 0.52) * wMeadow * sporeSpots * 0.26;
   let basaltGlow = vec3<f32>(0.38, 0.55, 1.0) * wBasalt * vein * 0.42;
-  let caveGlow = vec3<f32>(0.16, 0.82, 0.94) * caveFactor * vein * 0.68;
+  let caveVeinTint = mix(vec3<f32>(0.16, 0.84, 0.95), vec3<f32>(0.64, 0.42, 1.0), smoothstep(0.35, 0.75, vnoise(in.worldPos.xz * 0.06)));
+  let caveGlow = caveVeinTint * caveFactor * vein * (0.72 + 0.18 * sin(t * 1.1 + in.worldPos.y * 0.4));
 
-  // Lighting (caves block direct sun while keeping crisp rock shape readability)
+  // Lighting (caves block direct sun while keeping crisp rock silhouette, pillar & floor readability)
   let sun = normalize(frame.sunDir.xyz);
   let dayFactor = smoothstep(-0.12, 0.28, sun.y);
   let waterLightAtten = clamp(exp(min(0.0, h) * 0.045), 0.10, 1.0);
   let ndl = max(dot(n, sun), 0.0) * (1.0 - caveFactor * 0.88) * waterLightAtten;
   let hemi = 0.5 + 0.5 * n.y;
-  let caveAmbient = vec3<f32>(0.10, 0.14, 0.22) * caveFactor * (0.45 + 0.55 * abs(n.y));
+  let caveSideRelief = 0.5 + 0.5 * dot(n, normalize(vec3<f32>(0.45, 0.65, -0.55)));
+  let caveAmbient = vec3<f32>(0.16, 0.22, 0.31) * caveFactor * (0.45 + 0.55 * caveSideRelief);
   let ambient = mix(vec3<f32>(0.07, 0.10, 0.18), vec3<f32>(0.24, 0.32, 0.40), dayFactor) * hemi * mix(1.0, 0.32, hadalMask * 0.65 + abyssMask * 0.35) + caveAmbient;
   let sunLight = mix(vec3<f32>(0.18, 0.24, 0.42), vec3<f32>(1.0, 0.94, 0.82), dayFactor) * ndl;
 

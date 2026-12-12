@@ -3,7 +3,7 @@ import {
   sampleTerrainDensityFromHeight,
   WATER_LEVEL,
 } from '../procgen/biomes';
-import { fbm2D } from '../procgen/noise';
+import { type CaveSystem, getCavesInBounds } from '../procgen/caves';
 import { createIndexBuffer, createVertexBuffer } from './gpu';
 
 export const CHUNK_SIZE = 96;
@@ -41,9 +41,9 @@ export function buildTerrainChunk(
   cz: number,
   worldSeed: number,
 ): TerrainChunkGpu {
-  const N = 32;
-  const cellXZ = CHUNK_SIZE / N; // 3.0m horizontal grid
-  const cellY = 2.0;             // 2.0m vertical resolution
+  const N = 48;
+  const cellXZ = CHUNK_SIZE / N; // 2.0m horizontal grid
+  const cellY = 1.5;             // 1.5m vertical resolution
   const gridG = N + 2;           // corner samples 0..N+1 -> N+1 cells 0..N per axis
   const cellsXZ = N + 1;
 
@@ -65,8 +65,18 @@ export function buildTerrainChunk(
     }
   }
 
-  // Extend Y floor deep enough beneath extreme hadal trenches for underwater sea caves
-  const minBand = minH < WATER_LEVEL - 3.5 ? Math.max(-116, minH - 18) : Math.min(minH, WATER_LEVEL - 4) - 4;
+  // Pre-gather all procedural caves overlapping this chunk's corner grid
+  const chunkMaxX = originX + (gridG - 1) * cellXZ;
+  const chunkMaxZ = originZ + (gridG - 1) * cellXZ;
+  const chunkCaves = getCavesInBounds(originX, chunkMaxX, originZ, chunkMaxZ, worldSeed);
+
+  // Extend Y floor deep enough beneath lowest terrain AND any overlapping cave floor
+  let minBand = Math.min(minH, WATER_LEVEL - 4) - 4;
+  for (let i = 0; i < chunkCaves.length; i++) {
+    const cMinY = chunkCaves[i].minY - 3.5;
+    if (cMinY < minBand) minBand = cMinY;
+  }
+  minBand = Math.max(-116, minBand);
   const yFloor = Math.floor(minBand / cellY) * cellY;
   const yCeil = Math.ceil((maxH + 4) / cellY) * cellY;
   const nyCorners = Math.max(4, Math.round((yCeil - yFloor) / cellY) + 1);
@@ -75,25 +85,28 @@ export function buildTerrainChunk(
   // Sample 3D density across grid corners
   const densities = new Float32Array(gridG * nyCorners * gridG);
   const cornerIdx = (gx: number, gy: number, gz: number) => (gy * gridG + gz) * gridG + gx;
+  const colCaves: CaveSystem[] = [];
 
   for (let gz = 0; gz < gridG; gz++) {
     const wz = originZ + gz * cellXZ;
     for (let gx = 0; gx < gridG; gx++) {
       const wx = originX + gx * cellXZ;
       const surfH = colSample[gz * gridG + gx].height;
-      const hasLandCave = surfH >= 9.0;
-      const hasSeaCave = surfH < WATER_LEVEL - 3.5;
-      if (!hasLandCave && !hasSeaCave) {
+      colCaves.length = 0;
+      for (let i = 0; i < chunkCaves.length; i++) {
+        const s = chunkCaves[i];
+        if (wx >= s.minX && wx <= s.maxX && wz >= s.minZ && wz <= s.maxZ) {
+          colCaves.push(s);
+        }
+      }
+      if (colCaves.length === 0) {
         for (let gy = 0; gy < nyCorners; gy++) {
           densities[cornerIdx(gx, gy, gz)] = surfH - (yFloor + gy * cellY);
         }
       } else {
-        const mouthN = hasLandCave
-          ? fbm2D(wx * 0.013, wz * 0.013, worldSeed + 1907, 2)
-          : fbm2D(wx * 0.017, wz * 0.017, worldSeed + 2503, 2);
         for (let gy = 0; gy < nyCorners; gy++) {
           const wy = yFloor + gy * cellY;
-          densities[cornerIdx(gx, gy, gz)] = sampleTerrainDensityFromHeight(wx, wy, wz, surfH, worldSeed, mouthN);
+          densities[cornerIdx(gx, gy, gz)] = sampleTerrainDensityFromHeight(wx, wy, wz, surfH, worldSeed, colCaves);
         }
       }
     }
@@ -138,9 +151,12 @@ export function buildTerrainChunk(
           crossings++;
         }
 
-        const vx = baseX + (sx / crossings) * cellXZ;
-        const vy = baseY + (sy / crossings) * cellY;
-        const vz = baseZ + (sz / crossings) * cellXZ;
+        const fx = sx / crossings;
+        const fy = sy / crossings;
+        const fz = sz / crossings;
+        const vx = baseX + fx * cellXZ;
+        const vy = baseY + fy * cellY;
+        const vz = baseZ + fz * cellXZ;
 
         const gxN = ((cD[0] + cD[2] + cD[4] + cD[6]) - (cD[1] + cD[3] + cD[5] + cD[7])) / (4 * cellXZ);
         const gyN = ((cD[0] + cD[1] + cD[4] + cD[5]) - (cD[2] + cD[3] + cD[6] + cD[7])) / (4 * cellY);
@@ -149,22 +165,28 @@ export function buildTerrainChunk(
         const nx = gxN / gLen;
         const ny = gyN / gLen;
         const nz = gzN / gLen;
-        const col = colSample[iz * gridG + ix];
+        const c00 = colSample[iz * gridG + ix];
+        const c10 = colSample[iz * gridG + (ix + 1)];
+        const c01 = colSample[(iz + 1) * gridG + ix];
+        const c11 = colSample[(iz + 1) * gridG + (ix + 1)];
+        const interpSurfH =
+          (c00.height * (1 - fx) + c10.height * fx) * (1 - fz) +
+          (c01.height * (1 - fx) + c11.height * fx) * fz;
         const biomeNum =
-          col.biome === 'tidal'
+          c00.biome === 'tidal'
             ? 0
-            : col.biome === 'meadow'
+            : c00.biome === 'meadow'
               ? 1
-              : col.biome === 'forest'
+              : c00.biome === 'forest'
                 ? 2
-                : col.biome === 'canyon'
+                : c00.biome === 'canyon'
                   ? 3
                   : 4;
-        const caveFactor = Math.max(0, Math.min(1, (col.height - vy - 1.4) / 4.8));
+        const caveFactor = Math.max(0, Math.min(1, (interpSurfH - vy - 1.2) / 4.2));
 
         const vIdx = verts.length / 10;
         cellVert[cellIndex(ix, iy, iz)] = vIdx;
-        verts.push(vx, vy, vz, nx, ny, nz, col.moisture, col.heat, biomeNum, caveFactor);
+        verts.push(vx, vy, vz, nx, ny, nz, c00.moisture, c00.heat, biomeNum, caveFactor);
       }
     }
   }
@@ -234,7 +256,7 @@ export function buildTerrainChunk(
   }
 
   const finalVerts = new Float32Array(verts.length > 0 ? verts : [originX, 0, originZ, 0, 1, 0, 0.5, 0.5, 1, 0]);
-  const finalIdx = new Uint16Array(indices);
+  const finalIdx = new Uint32Array(indices);
 
   return {
     key: `${cx},${cz}`,

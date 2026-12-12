@@ -1,9 +1,11 @@
 import {
   type BiomeId,
   sampleTerrain,
+  sampleTerrainDensity,
   sampleTerrainDensityFromHeight,
   WATER_LEVEL,
 } from '../procgen/biomes';
+import { getCavesInBounds } from '../procgen/caves';
 import { fbm2D } from '../procgen/noise';
 import { createRng, hash2D } from '../procgen/rng';
 import { createIndexBuffer, createVertexBuffer } from './gpu';
@@ -697,8 +699,11 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
       continue;
     }
 
-    // Skip open cave mouths so trees & plants stay rooted on solid terrain
-    if (sampleTerrainDensityFromHeight(wx, s.height - 0.65, wz, s.height, worldSeed) <= 0) {
+    // Skip open cave mouths, thin archway lips, and sinkhole skylights so trees stay rooted on solid terrain
+    if (
+      sampleTerrainDensityFromHeight(wx, s.height - 0.65, wz, s.height, worldSeed) <= 0.1 ||
+      sampleTerrainDensityFromHeight(wx, s.height - 1.5, wz, s.height, worldSeed) <= 0.0
+    ) {
       continue;
     }
 
@@ -747,6 +752,101 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
       const s = sampleTerrain(wx, wz, worldSeed);
       if (s.height < WATER_LEVEL - 0.45) {
         placeUnderwaterFlora(buckets, rng, wx, wz, s.height, worldSeed);
+      }
+    }
+  }
+
+  // Populate procedural cave chamber floors with glowing mushrooms, crystal spires, and sea-cave corals
+  const chunkCaves = getCavesInBounds(originX, originX + CHUNK_SIZE, originZ, originZ + CHUNK_SIZE, worldSeed);
+  for (let cIdx = 0; cIdx < chunkCaves.length; cIdx++) {
+    const sys = chunkCaves[cIdx];
+    for (let sIdx = 0; sIdx < sys.decorSpots.length; sIdx++) {
+      const spot = sys.decorSpots[sIdx];
+      if (
+        spot.x < originX ||
+        spot.x >= originX + CHUNK_SIZE ||
+        spot.z < originZ ||
+        spot.z >= originZ + CHUNK_SIZE
+      ) {
+        continue;
+      }
+      // Verify solid floor below and open cavern headroom above
+      const dBelow = sampleTerrainDensity(spot.x, spot.y - 0.85, spot.z, worldSeed);
+      const dAbove = sampleTerrainDensity(spot.x, spot.y + 1.4, spot.z, worldSeed);
+      if (dBelow <= 0.08 || dAbove >= -0.25) continue;
+
+      // Binary refine exact cave floor Y so decor sits flush on the stone floor
+      let lo = spot.y - 0.85;
+      let hi = spot.y + 1.4;
+      for (let it = 0; it < 6; it++) {
+        const mid = (lo + hi) * 0.5;
+        if (sampleTerrainDensity(spot.x, mid, spot.z, worldSeed) > 0) lo = mid;
+        else hi = mid;
+      }
+      const floorY = (lo + hi) * 0.5;
+
+      if (spot.kind === 'coral') {
+        const kind: FloraKind = rng() < 0.55 ? 18 : 6;
+        const pal = UNDERWATER_PALETTES[kind];
+        const col = jitterColor(rng, pal[Math.floor(rng() * pal.length)], 0.2);
+        buckets[kind].push(
+          spot.x,
+          floorY - 0.12,
+          spot.z,
+          spot.scale * 0.9,
+          col[0],
+          col[1],
+          col[2],
+          1.35,
+          rng() * Math.PI * 2,
+          rng() * 10,
+          kind,
+          spot.scale * (0.85 + rng() * 0.4),
+        );
+      } else if (spot.kind === 'crystal') {
+        const palettes: Array<[number, number, number]> = [
+          [0.36, 0.88, 1.0],
+          [0.68, 0.48, 1.0],
+          [0.24, 0.96, 0.78],
+          [0.98, 0.68, 0.34],
+        ];
+        const col = jitterColor(rng, palettes[Math.floor(rng() * palettes.length)], 0.16);
+        buckets[1].push(
+          spot.x,
+          floorY - 0.16,
+          spot.z,
+          spot.scale * (0.65 + rng() * 0.45),
+          col[0],
+          col[1],
+          col[2],
+          1.55,
+          rng() * Math.PI * 2,
+          rng() * 10,
+          1,
+          spot.scale * (0.75 + rng() * 0.75),
+        );
+      } else {
+        const palettes: Array<[number, number, number]> = [
+          [0.22, 0.96, 0.76],
+          [0.38, 0.78, 1.0],
+          [0.58, 0.98, 0.48],
+          [0.74, 0.52, 1.0],
+        ];
+        const col = jitterColor(rng, palettes[Math.floor(rng() * palettes.length)], 0.16);
+        buckets[0].push(
+          spot.x,
+          floorY - 0.12,
+          spot.z,
+          spot.scale * (0.75 + rng() * 0.55),
+          col[0],
+          col[1],
+          col[2],
+          1.45,
+          rng() * Math.PI * 2,
+          rng() * 10,
+          0,
+          spot.scale * (0.7 + rng() * 0.5),
+        );
       }
     }
   }

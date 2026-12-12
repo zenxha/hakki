@@ -35,7 +35,7 @@ export function createVertexBuffer(device: GPUDevice, data: Float32Array): GPUBu
   return buffer;
 }
 
-export function createIndexBuffer(device: GPUDevice, data: Uint16Array): GPUBuffer {
+export function createIndexBuffer(device: GPUDevice, data: Uint16Array | Uint32Array): GPUBuffer {
   // WebGPU requires buffer size multiple of 4 bytes
   const byteLength = Math.max(4, Math.ceil(data.byteLength / 4) * 4);
   const buffer = device.createBuffer({
@@ -43,7 +43,11 @@ export function createIndexBuffer(device: GPUDevice, data: Uint16Array): GPUBuff
     usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
     mappedAtCreation: true,
   });
-  new Uint16Array(buffer.getMappedRange()).set(data);
+  if (data instanceof Uint32Array) {
+    new Uint32Array(buffer.getMappedRange()).set(data);
+  } else {
+    new Uint16Array(buffer.getMappedRange()).set(data);
+  }
   buffer.unmap();
   return buffer;
 }
