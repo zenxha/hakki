@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>railsense — Tokyo Rail Route Drill</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app">
+    <div id="map" class="map-canvas" aria-label="Tokyo rail map"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <a class="wordmark" href="../../" title="Back to HAKKI">railsense</a>
+        <span id="progress" class="muted tabular"></span>
+      </div>
+      <nav class="controls" aria-label="Settings">
+        <button id="toggle-mode" type="button" class="ctrl-btn">Blind</button>
+        <span class="sep">/</span>
+        <button id="toggle-area" type="button" class="ctrl-btn">Central</button>
+        <span class="sep">/</span>
+        <button id="toggle-theme" type="button" class="ctrl-btn">Dark</button>
+      </nav>
+    </header>
+
+    <aside id="sheet" class="sheet" aria-live="polite">
+      <div class="sheet-loading muted">Loading Tokyo rail network…</div>
+    </aside>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
