@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Neko ear antennae -->
+  <path d="M14 20L15 7l11 9z" fill="#181816" stroke="#3a3834" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M50 20L49 7l-11 9z" fill="#181816" stroke="#3a3834" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M17 16.5L17.6 11l4.8 4z" fill="#c94436"/>
+  <path d="M47 16.5L46.4 11l-4.8 4z" fill="#c94436"/>
+  <!-- CRT shell -->
+  <rect x="6" y="15" width="52" height="44" rx="14" fill="#181816" stroke="#3a3834" stroke-width="2.5"/>
+  <!-- Warm phosphor screen -->
+  <rect x="12" y="21" width="40" height="30" rx="8" fill="#e2dfd6"/>
+  <!-- Happy anime eyes -->
+  <path d="M19 36.5c1.5-4.5 6.5-4.5 8 0" fill="none" stroke="#181816" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M37 36.5c1.5-4.5 6.5-4.5 8 0" fill="none" stroke="#181816" stroke-width="3.2" stroke-linecap="round"/>
+  <!-- Rosy blush -->
+  <ellipse cx="18.5" cy="41.5" rx="3.2" ry="1.8" fill="#e87a7a" fill-opacity="0.75"/>
+  <ellipse cx="45.5" cy="41.5" rx="3.2" ry="1.8" fill="#e87a7a" fill-opacity="0.75"/>
+  <!-- Kawaii mouth -->
+  <path d="M29 41.2q3 3.8 6 0" fill="none" stroke="#181816" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- Power LED dot -->
+  <circle cx="48" cy="54.5" r="2.3" fill="#c94436"/>
+</svg>

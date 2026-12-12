@@ -41,6 +41,7 @@ A few notes before opening a PR:
 - Plain HTML works as-is: drop `index.html` and `hakki.json` and omit `install`, `build`, and `dist`.
 - If a project needs a backend, host it elsewhere and set `"url"` in `hakki.json` so the portal links to it.
 - Use relative asset paths (`base: './'` in Vite, `./file`) so subpath hosting does not break.
+- Projects automatically inherit the shared HAKKI favicon during the Pages build; include your own `<link rel="icon" ...>` in `index.html` to override it.
 - Keep tracked files at or under 10 MiB. Put larger weights or datasets on GitHub Releases or Hugging Face with a small fetch script.
 - Coding agents are fine for building the repo; keep the apps themselves free of runtime LLM API calls (local models you train yourself are welcome).
 
