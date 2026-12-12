@@ -1,0 +1,169 @@
+/* Wiring board: reticle, neurons and wires. */
+
+.node:focus-visible {
+  outline: 2px solid var(--flash);
+  outline-offset: 2px;
+}
+
+.board {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: var(--board-min, 240px);
+  border: 1px solid var(--scope-rule);
+  border-radius: var(--r);
+  /* Fine reticle. */
+  background-image:
+    linear-gradient(var(--scope-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--scope-grid) 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-position: -1px -1px;
+  background-color: var(--scope);
+  overflow: visible;
+  touch-action: manipulation;
+}
+
+.wires {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.wire {
+  cursor: pointer;
+  outline: none;
+}
+
+.wire .wire-hit {
+  pointer-events: stroke;
+}
+
+.wire.dim {
+  opacity: 0.3;
+}
+
+.wire-line,
+.wire-end {
+  opacity: 0.45;
+}
+
+/* A spike on the source: the wire shows at full strength for a moment, colour kept. */
+.wire.is-hot .wire-line,
+.wire.is-hot .wire-end {
+  opacity: 1;
+}
+
+.wire:focus-visible .wire-line,
+.wire.editing .wire-line {
+  stroke: var(--flash);
+  opacity: 1;
+}
+
+.wire:focus-visible .wire-badge,
+.wire.editing .wire-badge {
+  stroke: var(--flash);
+  stroke-width: 2;
+}
+
+.wire-badge-text {
+  font-family: var(--mono);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.nodes {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.node {
+  --kc: var(--sensor);
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: 3px;
+  border: 1px solid var(--kc);
+  background: var(--scope-2);
+  color: var(--scope-text);
+  font-size: 14px;
+  pointer-events: auto;
+  white-space: nowrap;
+  justify-content: flex-start;
+}
+
+.node-inter {
+  --kc: var(--inter);
+  justify-content: center;
+}
+
+.node-muscle {
+  --kc: var(--muscle);
+  flex-direction: row-reverse;
+}
+
+.soma {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--kc);
+}
+
+.node-sensor .soma {
+  order: 2;
+  margin-left: auto;
+}
+
+.node-muscle .soma {
+  order: 2;
+  margin-right: auto;
+}
+
+.node-muscle .node-name {
+  order: 1;
+}
+
+.node-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A spike: a flat fill for a moment. */
+.node.is-hot {
+  background: var(--kc);
+  color: var(--scope);
+}
+
+.node.is-hot .soma {
+  background: var(--scope);
+  border-color: var(--scope);
+}
+
+.node.is-source {
+  border-width: 2px;
+  background: var(--scope);
+  color: var(--flash);
+}
+
+.node.is-source .soma {
+  background: var(--kc);
+}
+
+.node.is-target {
+  border-style: dashed;
+  border-width: 1.5px;
+}
+
+.node.is-muted {
+  opacity: 0.35;
+}
+
+@media (max-width: 899px) {
+  .node {
+    font-size: 13px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+}
