@@ -62,7 +62,7 @@ describe('determinism', () => {
   });
 
   it('different seeds can differ', () => {
-    const level = puzzles[0];
+    const level = puzzles[1];
     if (!level) throw new Error('missing level');
     const a = runHeadless(level, level.solution, 1, { record: true });
     const b = runHeadless(level, level.solution, 2, { record: true });
