@@ -15,7 +15,7 @@ class BioSynthEngine {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : this.volume;
-      this.masterGain.connect(this.out);
+      this.masterGain.connect(this.ctx.destination);
       this.noiseBuffer = this.createNoiseBuffer(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
