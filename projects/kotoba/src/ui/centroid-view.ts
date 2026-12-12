@@ -114,7 +114,7 @@ function renderResultPanel(puzzle: CentroidPuzzle, result: CentroidScoreResult):
       ? `
         <details class="hints-drawer">
           <summary class="hints-summary">
-            <span>${ja ? 'オフライン検証済みサンプル解答を表示' : 'REVEAL VERIFIED EXAMPLE PHRASES'} (${puzzle.verifiedSolutions.length})</span>
+            <span>${ja ? '解答例' : 'examples'} (${puzzle.verifiedSolutions.length})</span>
             <span class="hints-chevron">▸</span>
           </summary>
           <ul class="hints-list">
@@ -158,10 +158,10 @@ function renderResultPanel(puzzle: CentroidPuzzle, result: CentroidScoreResult):
       <div class="section-head">
         <span class="eyebrow">
           <span class="led ${hardRejected ? 'led--led' : result.score >= 70 ? 'led--ok' : 'led--warn'}"></span>
-          ${ja ? 'OLED 類似度テレメトリ' : 'OLED CALIBRATED TELEMETRY'}
+          ${ja ? 'スコア' : 'SCORE'}
         </span>
         <span class="mono muted" style="font-size: 11px;">
-          ${ja ? `トラップ重み ×${puzzle.trapWeight.toFixed(2)}` : `TRAP WEIGHT ×${puzzle.trapWeight.toFixed(2)}`}
+          ${ja ? `罠 ×${puzzle.trapWeight.toFixed(2)}` : `trap ×${puzzle.trapWeight.toFixed(2)}`}
         </span>
       </div>
 
@@ -202,7 +202,7 @@ function renderResultPanel(puzzle: CentroidPuzzle, result: CentroidScoreResult):
           <div class="meter-group">
             <span class="eyebrow">
               <span class="led led--ok"></span>
-              ${ja ? 'ターゲット類似度 (0–100)' : 'TARGET SIMILARITY (0–100)'}
+              ${ja ? 'ターゲット' : 'TARGETS'}
             </span>
             <div class="meter-list">
               ${renderMeterRows(result.targetDetails, 'target', weakestIdx, ja)}
@@ -212,7 +212,7 @@ function renderResultPanel(puzzle: CentroidPuzzle, result: CentroidScoreResult):
           <div class="meter-group">
             <span class="eyebrow">
               <span class="led led--led"></span>
-              ${ja ? 'トラップ近接度 (25超で減点)' : 'TRAP PROXIMITY (>25 PENALIZED)'}
+              ${ja ? '罠 (>25で減点)' : 'TRAPS (>25 penalty)'}
             </span>
             <div class="meter-list">
               ${renderMeterRows(result.trapDetails, 'trap', closestTrapIdx, ja)}
@@ -234,7 +234,7 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
   const targetsHtml = puzzle.targets
     .map(
       (t) => `
-        <article class="concept-card concept-card--target">
+        <article class="concept-card concept-card--target" title="${escapeHtml(t.description)}">
           <div class="concept-card-head">
             <h3 class="concept-label">
               <span class="led led--ok"></span>
@@ -242,7 +242,6 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
             </h3>
             <span class="concept-cat">${escapeHtml(t.category)}</span>
           </div>
-          <p class="concept-desc">${escapeHtml(t.description)}</p>
         </article>
       `,
     )
@@ -251,7 +250,7 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
   const trapsHtml = puzzle.traps
     .map(
       (t) => `
-        <article class="concept-card concept-card--trap">
+        <article class="concept-card concept-card--trap" title="${escapeHtml(t.description)}">
           <div class="concept-card-head">
             <h3 class="concept-label">
               <span class="led led--led"></span>
@@ -259,7 +258,6 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
             </h3>
             <span class="concept-cat">${escapeHtml(t.category)}</span>
           </div>
-          <p class="concept-desc">${escapeHtml(t.description)}</p>
         </article>
       `,
     )
@@ -268,14 +266,14 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
   const submitLabel = isScoring
     ? !modelReady
       ? ja
-        ? 'モデル待機中…'
-        : 'LOADING MODEL…'
+        ? '読込中…'
+        : 'loading…'
       : ja
         ? '判定中…'
-        : 'SCORING…'
+        : 'scoring…'
     : ja
-      ? 'フレーズを判定'
-      : 'SCORE PHRASE';
+      ? '判定'
+      : 'score';
 
   container.innerHTML = `
     <div class="view-root" data-view="centroid">
@@ -284,22 +282,22 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
           <div>
             <div class="eyebrow">
               <span class="led led--ok"></span>
-              ${ja ? 'MODE 01 · 重心＋罠 (CENTROID + TRAPS)' : 'MODE 01 · CENTROID + TRAPS'}
+              ${ja ? '01 · 重心＋罠' : '01 · CENTROID + TRAPS'}
             </div>
             <h2 class="view-title">
-              ${ja ? 'すべてのターゲットの重心に立ち、罠を避けるひと言' : 'Bridge every target concept while steering clear of traps'}
+              ${ja ? '直接言わずに言い当てる' : 'Say it without saying it'}
             </h2>
           </div>
           <button type="button" class="btn btn--ghost btn--sm" data-action="new-seed">
-            ${ja ? '↻ 別の問題' : '↻ NEW SEED'}
+            ${ja ? '↻ 別の問題' : '↻ new'}
           </button>
         </div>
 
         <p class="view-subtitle">
           ${
             ja
-              ? `各ターゲットとトラップのルート語を直接使わず、${puzzle.budget}文字以内の自然なフレーズで表現してください。スコアは「最弱ターゲット − トラップ減点」のミニマックス方式です。`
-              : `Write a natural phrase within ${puzzle.budget} ${unitLabel} without using any literal target or trap root words. Scored minimax: weakest target minus closest trap penalty.`
+              ? `ターゲットに寄せつつ罠を避ける。${puzzle.budget}文字以内、ルート語なし。`
+              : `Hit the targets, dodge the traps. Max ${puzzle.budget} ${unitLabel}, no literal roots.`
           }
         </p>
 
@@ -307,7 +305,7 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
           <div class="concept-column">
             <div class="eyebrow">
               <span class="led led--ok"></span>
-              ${ja ? `ターゲット概念 (${puzzle.targets.length})` : `TARGET CONCEPTS (${puzzle.targets.length})`}
+              ${ja ? `ターゲット (${puzzle.targets.length})` : `TARGETS (${puzzle.targets.length})`}
             </div>
             <div class="concept-grid">${targetsHtml}</div>
           </div>
@@ -315,7 +313,7 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
           <div class="concept-column">
             <div class="eyebrow">
               <span class="led led--led"></span>
-              ${ja ? `トラップ・回避 (${puzzle.traps.length})` : `TRAP CONCEPTS · AVOID (${puzzle.traps.length})`}
+              ${ja ? `罠 (${puzzle.traps.length})` : `AVOID (${puzzle.traps.length})`}
             </div>
             <div class="concept-grid">${trapsHtml}</div>
           </div>
@@ -330,8 +328,8 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
               value="${escapeHtml(draftText)}"
               placeholder="${escapeHtml(
                 ja
-                  ? `自然な日本語フレーズを入力（最大${puzzle.budget}文字・ルート語禁止）`
-                  : `Type a concise natural phrase (max ${puzzle.budget} words, no root words)…`,
+                  ? `短いフレーズ（${puzzle.budget}文字まで）`
+                  : `Short phrase (max ${puzzle.budget} words)…`,
               )}"
               autocomplete="off"
               spellcheck="false"
@@ -355,7 +353,7 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
               </span>
             </div>
             <span class="mono dim" style="font-size: 10.5px;">
-              ${ja ? 'Enter で送信 · 助詞のある自然な文が有利' : 'Press Enter to score · concise natural phrases earn brevity bonus'}
+              ${ja ? 'Enter で判定 · 短いほど加点' : 'Enter · shorter scores higher'}
             </span>
           </div>
 

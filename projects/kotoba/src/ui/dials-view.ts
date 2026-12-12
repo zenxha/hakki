@@ -201,7 +201,7 @@ function renderDraftHistory(puzzle: DialsPuzzle, drafts: readonly DialsDraftResu
       <div class="section-head">
         <span class="eyebrow">
           <span class="led led--ok"></span>
-          ${ja ? `下書き履歴ログ (${drafts.length} / ${puzzle.maxDrafts})` : `DRAFT HISTORY LOG (${drafts.length} / ${puzzle.maxDrafts})`}
+          ${ja ? `下書き (${drafts.length} / ${puzzle.maxDrafts})` : `DRAFTS (${drafts.length} / ${puzzle.maxDrafts})`}
         </span>
       </div>
       <div class="history-list">
@@ -258,8 +258,8 @@ export function renderDialsView(container: HTMLElement, opts: DialsViewOptions):
         <span>
           ${
             ja
-              ? `全 ${puzzle.maxDrafts} 回のドラフトが完了しました。最高スコア: ${bestValid ? `${bestValid.totalScore} / 100` : '0 / 100'}。「別の問題」で次へ進めます。`
-              : `All ${puzzle.maxDrafts} drafts completed. Best score: ${bestValid ? `${bestValid.totalScore} / 100` : '0 / 100'}. Start a new seed to play again.`
+              ? `終了 · 最高 ${bestValid ? `${bestValid.totalScore}/100` : '0/100'}`
+              : `Done · best ${bestValid ? `${bestValid.totalScore}/100` : '0/100'}`
           }
         </span>
       </div>
@@ -269,14 +269,14 @@ export function renderDialsView(container: HTMLElement, opts: DialsViewOptions):
   const submitLabel = isScoring
     ? !modelReady
       ? ja
-        ? 'モデル待機中…'
-        : 'LOADING MODEL…'
+        ? '読込中…'
+        : 'loading…'
       : ja
         ? '計測中…'
-        : 'MEASURING…'
+        : 'checking…'
     : ja
-      ? `下書き #${activeDraftNum} を計測`
-      : `SCORE DRAFT #${activeDraftNum}`;
+      ? `計測 #${activeDraftNum}`
+      : `draft #${activeDraftNum}`;
 
   const gaugesHtml = puzzle.dials
     .map((d) => renderDialGauge(puzzle, d.axisId, d.target, drafts))
@@ -289,10 +289,10 @@ export function renderDialsView(container: HTMLElement, opts: DialsViewOptions):
           <div>
             <div class="eyebrow">
               <span class="led led--warn"></span>
-              ${ja ? 'MODE 02 · 語調ダイヤル (PRAGMATIC DIALS)' : 'MODE 02 · PRAGMATIC DIALS'}
+              ${ja ? '02 · 語調ダイヤル' : '02 · PRAGMATIC DIALS'}
             </div>
             <h2 class="view-title">
-              ${ja ? '指定されたトーンの許容帯に針を合わせる' : 'Tune every pragmatic dial inside the target tolerance band'}
+              ${ja ? 'ちょうどいい語調に合わせる' : 'Hit the exact vibe'}
             </h2>
           </div>
           <div class="composer-actions">
@@ -300,22 +300,22 @@ export function renderDialsView(container: HTMLElement, opts: DialsViewOptions):
               ${
                 draftsExhausted
                   ? ja
-                    ? `下書き ${draftsUsed} / ${puzzle.maxDrafts} · 終了`
-                    : `DRAFT ${draftsUsed} / ${puzzle.maxDrafts} · DONE`
+                    ? `${draftsUsed}/${puzzle.maxDrafts} · 終了`
+                    : `${draftsUsed}/${puzzle.maxDrafts} · done`
                   : ja
-                    ? `下書き ${activeDraftNum} / ${puzzle.maxDrafts}`
-                    : `DRAFT ${activeDraftNum} / ${puzzle.maxDrafts}`
+                    ? `下書き ${activeDraftNum}/${puzzle.maxDrafts}`
+                    : `draft ${activeDraftNum}/${puzzle.maxDrafts}`
               }
             </span>
             <button type="button" class="btn btn--ghost btn--sm" data-action="new-seed">
-              ${ja ? '↻ 別の問題' : '↻ NEW SEED'}
+              ${ja ? '↻ 別の問題' : '↻ new'}
             </button>
           </div>
         </div>
 
         <div class="oled-panel">
           <div class="eyebrow" style="margin-bottom: 6px;">
-            ${ja ? 'シチュエーション' : 'SCENARIO BRIEF'}
+            ${ja ? 'シチュエーション' : 'SCENARIO'}
           </div>
           <p class="scenario-prompt">${escapeHtml(puzzle.scenario.prompt)}</p>
         </div>
@@ -326,13 +326,13 @@ export function renderDialsView(container: HTMLElement, opts: DialsViewOptions):
           <div class="section-head" style="margin-bottom: 10px;">
             <span class="eyebrow">
               <span class="led ${latest?.allWithinTolerance ? 'led--ok' : 'led--warn'}"></span>
-              ${ja ? 'アナログ語調メーター' : 'ANALOG PRAGMATIC GAUGES'}
+              ${ja ? 'ダイヤル' : 'DIALS'}
             </span>
             <span class="mono muted" style="font-size: 10.5px;">
               ${
                 ja
-                  ? `許容半径 ±${puzzle.toleranceRadius} · 意味保持下限 ${Math.round(puzzle.meaningFloor * 100)}%`
-                  : `TOLERANCE ±${puzzle.toleranceRadius} · MEANING FLOOR ${Math.round(puzzle.meaningFloor * 100)}%`
+                  ? `±${puzzle.toleranceRadius} · 意味保持 ≥${Math.round(puzzle.meaningFloor * 100)}%`
+                  : `±${puzzle.toleranceRadius} · on-topic ≥${Math.round(puzzle.meaningFloor * 100)}%`
               }
             </span>
           </div>
@@ -352,8 +352,8 @@ export function renderDialsView(container: HTMLElement, opts: DialsViewOptions):
             rows="3"
             placeholder="${escapeHtml(
               ja
-                ? `シチュエーションに沿った自然なメッセージを入力（最大${puzzle.budget}文字）…`
-                : `Write your response for this scenario (max ${puzzle.budget} words)…`,
+                ? `返事を書く（${puzzle.budget}文字まで）…`
+                : `Draft a reply (max ${puzzle.budget} words)…`,
             )}"
             ${isScoring || draftsExhausted ? 'disabled' : ''}
           >${escapeHtml(draftText)}</textarea>

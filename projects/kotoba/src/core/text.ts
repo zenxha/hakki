@@ -157,8 +157,8 @@ export function assessKeywordSalad(text: string, lang: Lang): KeywordSaladCheck 
         isSalad: true,
         penalty: 0.45,
         reason: lang === 'en'
-          ? 'Looks like a comma/slash keyword list rather than a cohesive phrase.'
-          : '単語の羅列（区切り記号リスト）ではなく、自然なひと続きの表現にしてください。',
+          ? 'Use a phrase, not a keyword list.'
+          : '単語の羅列ではなく、自然なフレーズにしてください。',
       };
     }
   }
@@ -183,14 +183,14 @@ export function assessKeywordSalad(text: string, lang: Lang): KeywordSaladCheck 
         return {
           isSalad: true,
           penalty: 0.55,
-          reason: 'Phrase reads like unlinked keywords — connect them into a natural expression.',
+          reason: 'Reads like loose keywords — write a normal phrase.',
         };
       }
       if (tokens.length >= 6 && funcCount === 0) {
         return {
           isSalad: true,
           penalty: 0.65,
-          reason: 'Low syntactic cohesion (keyword list suspected).',
+          reason: 'Reads like a keyword list.',
         };
       }
     }
@@ -203,7 +203,7 @@ export function assessKeywordSalad(text: string, lang: Lang): KeywordSaladCheck 
         return {
           isSalad: true,
           penalty: 0.48,
-          reason: 'スペース区切りのキーワード羅列ではなく、自然な日本語のフレーズにしてください。',
+          reason: 'スペース区切りの羅列ではなく、自然なフレーズにしてください。',
         };
       }
     }
@@ -213,7 +213,7 @@ export function assessKeywordSalad(text: string, lang: Lang): KeywordSaladCheck 
       return {
         isSalad: true,
         penalty: 0.62,
-        reason: '助詞や活用のない名詞の羅列に見えます。自然な表現にしてください。',
+        reason: '名詞の羅列に見えます。自然な表現にしてください。',
       };
     }
   }

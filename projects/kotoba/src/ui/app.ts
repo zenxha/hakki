@@ -204,13 +204,13 @@ export function mountKotobaApp(root: HTMLElement): void {
 
     if (text) {
       if (embedderProgress.status === 'ready') {
-        text.textContent = ja ? 'E5 ローカル準備完了' : 'E5 LOCAL READY';
+        text.textContent = ja ? '準備完了' : 'ready';
       } else if (embedderProgress.status === 'error') {
-        text.textContent = ja ? 'モデル読込エラー' : 'MODEL ERROR';
+        text.textContent = ja ? '読込エラー' : 'model error';
       } else if (embedderProgress.status === 'loading') {
-        text.textContent = ja ? 'E5 モデル読込中' : 'LOADING E5-SMALL';
+        text.textContent = ja ? 'モデル読込中' : 'loading model';
       } else {
-        text.textContent = ja ? 'E5 待機中' : 'E5 STANDBY';
+        text.textContent = ja ? '待機中' : 'standby';
       }
       text.title = embedderProgress.message ?? '';
     }
@@ -295,19 +295,19 @@ export function mountKotobaApp(root: HTMLElement): void {
       <div class="section-head">
         <span class="eyebrow">
           <span class="led led--ok"></span>
-          ${ja ? 'シェアカード · チャレンジ共有' : 'SHARE CARD · DETERMINISTIC CHALLENGE'}
+          ${ja ? 'シェア' : 'SHARE'}
         </span>
         <span class="mono muted" style="font-size: 10.5px;">
-          ${isDailySeed(sharePayload.seed) ? `DAILY ${escapeHtml(sharePayload.seed)}` : `SEED #${escapeHtml(sharePayload.seed)}`}
+          ${isDailySeed(sharePayload.seed) ? `${escapeHtml(sharePayload.seed)}` : `#${escapeHtml(sharePayload.seed)}`}
         </span>
       </div>
       <pre class="share-pre">${escapeHtml(cardText)}</pre>
       <div class="share-actions">
         <button type="button" class="btn btn--sm btn--primary" data-action="copy-card">
-          ${ja ? 'スコアカードをコピー' : 'COPY CARD'}
+          ${ja ? '結果をコピー' : 'COPY RESULT'}
         </button>
         <button type="button" class="btn btn--sm btn--ghost" data-action="copy-link">
-          ${ja ? 'チャレンジURLをコピー' : 'COPY CHALLENGE LINK'}
+          ${ja ? 'リンクをコピー' : 'COPY LINK'}
         </button>
       </div>
     `;
@@ -317,11 +317,11 @@ export function mountKotobaApp(root: HTMLElement): void {
       showToast(
         ok
           ? ja
-            ? 'シェアカードをコピーしました'
-            : 'SHARE CARD COPIED'
+            ? 'コピーしました'
+            : 'copied'
           : ja
-            ? 'コピーに失敗しました'
-            : 'CLIPBOARD COPY FAILED',
+            ? 'コピー失敗'
+            : 'copy failed',
       );
     });
 
@@ -330,11 +330,11 @@ export function mountKotobaApp(root: HTMLElement): void {
       showToast(
         ok
           ? ja
-            ? 'チャレンジリンクをコピーしました'
-            : 'CHALLENGE LINK COPIED'
+            ? 'リンクをコピーしました'
+            : 'link copied'
           : ja
-            ? 'コピーに失敗しました'
-            : 'CLIPBOARD COPY FAILED',
+            ? 'コピー失敗'
+            : 'copy failed',
       );
     });
   };
@@ -365,7 +365,7 @@ export function mountKotobaApp(root: HTMLElement): void {
             <span>KOTOBA</span>
           </div>
           <span class="brand-sub">
-            ${ja ? 'ローカル意味空間パズル' : 'BILINGUAL SEMANTIC DECK'}
+            ${ja ? 'ことばパズル' : 'language puzzles'}
           </span>
         </div>
 
@@ -709,8 +709,8 @@ export function mountKotobaApp(root: HTMLElement): void {
             );
             showToast(
               params.lang === 'ja'
-                ? 'SRS 復習キューをすべて完了しました'
-                : 'SRS REVIEW QUEUE CLEARED',
+                ? '復習おわり'
+                : 'review queue done',
             );
           }
         } else {
@@ -749,7 +749,7 @@ export function mountKotobaApp(root: HTMLElement): void {
             qdCard = dueCard;
           } else {
             showToast(
-              params.lang === 'ja' ? '復習待ちのカードはありません' : 'NO SRS CARDS DUE',
+              params.lang === 'ja' ? '復習なし' : 'nothing due',
             );
           }
         }

@@ -275,8 +275,8 @@ export function validateCentroidPhrase(
       code: 'root_word',
       message:
         puzzle.lang === 'ja'
-          ? `禁止ルート語「${blocked}」を含んでいます。言い換えてください。`
-          : `Contains blocked root word "${blocked}". Say it without saying it.`,
+          ? `「${blocked}」は使えません。`
+          : `Can’t use "${blocked}".`,
       detail: blocked,
     });
   }

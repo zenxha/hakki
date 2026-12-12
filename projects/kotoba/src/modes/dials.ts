@@ -213,8 +213,8 @@ export async function scoreDialsDraft(
       code: 'banned_word',
       message:
         puzzle.lang === 'ja'
-          ? `禁止語「${banned}」が使われています。別の表現にしてください。`
-          : `Banned word "${banned}" detected. Rephrase without it.`,
+          ? `「${banned}」は禁止語です。`
+          : `Can’t use "${banned}".`,
       detail: banned,
     });
   }

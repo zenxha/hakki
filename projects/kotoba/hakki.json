@@ -1,6 +1,6 @@
 {
   "title": "Kotoba",
-  "tagline": "Bilingual (EN/JA) semantic puzzle lab: Centroid + Traps, Pragmatic Dials, and Quick-Draw Nuance powered by local multilingual embeddings.",
+  "tagline": "Three EN/JA language puzzles — Centroid + Traps, Pragmatic Dials, Quick-Draw — scored locally in the browser.",
   "kind": "web",
   "status": "live",
   "tags": ["nlp", "bilingual", "puzzles", "onnx", "wasm"],

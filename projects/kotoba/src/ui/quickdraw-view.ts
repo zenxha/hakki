@@ -36,16 +36,16 @@ function escapeHtml(text: string): string {
 function tierLabel(tier: QuickDrawSubmissionResult['tier'], ja: boolean): string {
   switch (tier) {
     case 'bullseye':
-      return ja ? '◎ ど真ん中 (BULLSEYE)' : '◎ BULLSEYE';
+      return ja ? '◎ ど真ん中' : '◎ bullseye';
     case 'close':
-      return ja ? '● 惜しい・高適合 (CLOSE)' : '● CLOSE HIT';
+      return ja ? '● 惜しい' : '● close';
     case 'partial':
-      return ja ? '◐ 部分一致 (PARTIAL)' : '◐ PARTIAL';
+      return ja ? '◐ 近い' : '◐ partial';
     case 'timeout':
-      return ja ? '× 時間切れ (TIMEOUT)' : '× TIMEOUT';
+      return ja ? '× 時間切れ' : '× timeout';
     case 'miss':
     default:
-      return ja ? '× ミス (MISS)' : '× MISS';
+      return ja ? '× はずれ' : '× miss';
   }
 }
 
@@ -64,8 +64,8 @@ function renderRejectionBanner(result: QuickDrawSubmissionResult, ja: boolean): 
         <span>
           ${
             ja
-              ? `禁止された妥協ワード「${escapeHtml(detail)}」が使用されました。より精密な表現を狙いましょう。`
-              : `Rejected: banned compromise word "${escapeHtml(detail)}" detected.`
+              ? `禁止ワード「${escapeHtml(detail)}」が入っています。`
+              : `Uses banned word "${escapeHtml(detail)}".`
           }
         </span>
       </div>
@@ -79,8 +79,8 @@ function renderRejectionBanner(result: QuickDrawSubmissionResult, ja: boolean): 
         <span>
           ${
             ja
-              ? `文字数オーバー（${escapeHtml(detail)}）。短い的確な語句で答えてください。`
-              : `Rejected: over length budget (${escapeHtml(detail)}).`
+              ? `文字数オーバー（${escapeHtml(detail)}）。`
+              : `Over budget (${escapeHtml(detail)}).`
           }
         </span>
       </div>
@@ -91,7 +91,7 @@ function renderRejectionBanner(result: QuickDrawSubmissionResult, ja: boolean): 
       <div class="alert-banner alert-banner--error" role="alert">
         <span class="led led--led banner-dot"></span>
         <span>
-          ${ja ? '制限時間に達しました。正解ニュアンスを確認して次へ進みましょう。' : 'Time expired before submission. Review the target nuance below.'}
+          ${ja ? '時間切れ。' : 'Time’s up.'}
         </span>
       </div>
     `;
@@ -101,7 +101,7 @@ function renderRejectionBanner(result: QuickDrawSubmissionResult, ja: boolean): 
       <div class="alert-banner alert-banner--error" role="alert">
         <span class="led led--led banner-dot"></span>
         <span>
-          ${ja ? '空欄で送信されました。' : 'Empty answer submitted.'}
+          ${ja ? '空欄です。' : 'Empty answer.'}
         </span>
       </div>
     `;
@@ -137,11 +137,11 @@ function renderRevealCard(
           ${
             result.srsQuality < 3
               ? ja
-                ? `SRS 復習キューに追加済み（失敗回数 ${srsState.lapses} · 次回すぐ出題）`
-                : `QUEUED FOR SRS REVIEW · LAPSES ${srsState.lapses} · RESURFACES IMMEDIATELY`
+                ? `復習キューに追加（ミス ${srsState.lapses}）`
+                : `queued for review · lapses ${srsState.lapses}`
               : ja
-                ? `SRS 記録済み · 次回復習: ${srsState.intervalDays}日後 (EF ${srsState.easeFactor.toFixed(2)})`
-                : `SRS UPDATED · NEXT REVIEW IN ${srsState.intervalDays}D (EF ${srsState.easeFactor.toFixed(2)})`
+                ? `次回復習: ${srsState.intervalDays}日後`
+                : `next review in ${srsState.intervalDays}d`
           }
         </span>
         <span class="mono">Q=${result.srsQuality}/5</span>
@@ -176,7 +176,7 @@ function renderRevealCard(
                 ? 'led--warn'
                 : 'led--led'
           }"></span>
-          ${ja ? 'リビールカード · ニュアンス解説' : 'REVEAL CARD · NUANCE TELEMETRY'}
+          ${ja ? '答え合わせ' : 'REVEAL'}
         </span>
         <span class="tier-badge tier-badge--${result.tier}">${escapeHtml(tierLabel(result.tier, ja))}</span>
       </div>
@@ -203,11 +203,11 @@ function renderRevealCard(
               }">${result.semanticScore}</span>
             </div>
             <div class="stat-cell">
-              <span class="stat-label">${ja ? 'スピード加点' : 'Speed Bonus'}</span>
+              <span class="stat-label">${ja ? 'スピード' : 'Speed'}</span>
               <span class="stat-value ${result.speedBonus > 0 ? 'stat-value--ok' : ''}">+${result.speedBonus}</span>
             </div>
             <div class="stat-cell">
-              <span class="stat-label">${ja ? '回答時間' : 'Elapsed'}</span>
+              <span class="stat-label">${ja ? '時間' : 'Time'}</span>
               <span class="stat-value">${sec}s / ${result.timerSeconds}s</span>
             </div>
           </div>
@@ -217,7 +217,7 @@ function renderRevealCard(
           <div>
             <div class="eyebrow" style="margin-bottom: 6px;">
               <span class="led led--ok"></span>
-              ${ja ? 'ど真ん中ターゲット (BULLSEYE)' : 'BULLSEYE TARGETS'}
+              ${ja ? '正解' : 'BULLSEYE'}
             </div>
             <div class="bullseye-list">${bullseyesHtml}</div>
           </div>
@@ -226,7 +226,7 @@ function renderRevealCard(
 
           <div>
             <div class="eyebrow" style="margin-bottom: 6px;">
-              ${ja ? 'ニュアンス対比表' : 'NUANCE CONTRASTS'}
+              ${ja ? '近い表現' : 'NEARBY'}
             </div>
             <table class="contrast-table">
               <thead>
@@ -287,20 +287,22 @@ export function renderQuickDrawView(
   const submitLabel = isScoring
     ? !modelReady
       ? ja
-        ? 'モデル待機中…'
-        : 'LOADING MODEL…'
+        ? '読込中…'
+        : 'loading…'
       : ja
         ? '判定中…'
-        : 'SCORING…'
+        : 'scoring…'
     : ja
-      ? '瞬発回答'
-      : 'FIRE ANSWER';
+      ? '回答'
+      : 'submit';
 
   const srsBtnLabel = srsReviewMode
     ? ja
-      ? `← 通常シードへ戻る (復習残 ${srsDueCount})`
-      : `← EXIT SRS REVIEW (${srsDueCount} DUE)`
-    : `SRS DUE: ${srsDueCount}`;
+      ? `← 通常へ (${srsDueCount})`
+      : `← exit review (${srsDueCount})`
+    : ja
+      ? `復習 ${srsDueCount}`
+      : `review ${srsDueCount}`;
 
   container.innerHTML = `
     <div class="view-root" data-view="quickdraw">
@@ -312,15 +314,15 @@ export function renderQuickDrawView(
               ${
                 srsReviewMode
                   ? ja
-                    ? 'MODE 03 · 瞬発ニュアンス · SRS復習キュー'
-                    : 'MODE 03 · QUICK-DRAW · SRS REVIEW QUEUE'
+                    ? '03 · 瞬発ニュアンス · 復習'
+                    : '03 · QUICK-DRAW · REVIEW'
                   : ja
-                    ? `MODE 03 · 瞬発ニュアンス · カード #${roundIndex + 1}`
-                    : `MODE 03 · QUICK-DRAW NUANCE · CARD #${roundIndex + 1}`
+                    ? `03 · 瞬発ニュアンス · #${roundIndex + 1}`
+                    : `03 · QUICK-DRAW · #${roundIndex + 1}`
               }
             </div>
             <h2 class="view-title">
-              ${ja ? '妥協ワードを使わず、秒速で最適語を引き抜く' : 'Draw the exact nuance before the tape runs out'}
+              ${ja ? '妥協せず、ぴったりの一語を出す' : 'Say the exact word, not the lazy one'}
             </h2>
           </div>
 
@@ -347,15 +349,15 @@ export function renderQuickDrawView(
               ${
                 lastResult
                   ? ja
-                    ? 'タイム記録済み'
-                    : 'TIMER LOCKED'
+                    ? '停止'
+                    : 'stopped'
                   : isScoring
                     ? ja
-                      ? 'タイム固定・判定中'
-                      : 'CLOCK FROZEN · SCORING'
+                      ? '判定中'
+                      : 'scoring'
                     : ja
-                      ? 'カウントダウン'
-                      : 'COUNTDOWN'
+                      ? 'タイマー'
+                      : 'timer'
               }
             </span>
             <span
@@ -374,7 +376,7 @@ export function renderQuickDrawView(
 
         <div class="oled-panel">
           <div class="eyebrow" style="margin-bottom: 6px;">
-            ${ja ? 'マイクロ・シチュエーション' : 'MICRO-SCENARIO'}
+            ${ja ? 'お題' : 'PROMPT'}
           </div>
           <p class="qd-prompt">${escapeHtml(card.prompt)}</p>
         </div>
@@ -382,7 +384,7 @@ export function renderQuickDrawView(
         <div class="qd-compromise-row">
           <span class="eyebrow">
             <span class="led led--led"></span>
-            ${ja ? '妥協ワード（禁止）' : 'BANNED COMPROMISE WORDS'}
+            ${ja ? '禁止ワード' : 'DON’T USE'}
           </span>
           ${compromiseHtml}
         </div>
@@ -396,8 +398,8 @@ export function renderQuickDrawView(
               value="${escapeHtml(lastResult?.answer ?? '')}"
               placeholder="${escapeHtml(
                 ja
-                  ? `的確な一語・短い句を入力（最大${budget}文字）…`
-                  : `Type the exact word or short phrase (max ${budget} words)…`,
+                  ? `一語・短い句（${budget}文字まで）…`
+                  : `Exact word or phrase (max ${budget} words)…`,
               )}"
               autocomplete="off"
               spellcheck="false"
@@ -428,7 +430,7 @@ export function renderQuickDrawView(
                 data-action="reset-timer"
                 ${isScoring ? 'disabled' : ''}
               >
-                ${ja ? '↺ タイマーリセット' : '↺ RESET TIMER'}
+                ${ja ? '↺ やり直す' : '↺ reset'}
               </button>
               <button
                 type="button"
@@ -439,11 +441,11 @@ export function renderQuickDrawView(
                 ${
                   srsReviewMode
                     ? ja
-                      ? '次の復習カード →'
-                      : 'NEXT DUE CARD →'
+                      ? '次の復習 →'
+                      : 'next due →'
                     : ja
-                      ? '次のカード →'
-                      : 'NEXT CARD →'
+                      ? '次へ →'
+                      : 'next →'
                 }
               </button>
             </div>
