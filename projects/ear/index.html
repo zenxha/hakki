@@ -104,11 +104,11 @@
             </div>
           </div>
 
-          <!-- Clean Inline Tonal Center Control (I = ...) -->
+          <!-- Stateless Harmony Controls: Recording I vs Transpose (no hidden mode toggles) -->
           <div class="tonic-bar">
-            <label class="tonic-picker" for="tonic-select">
-              <span class="tonic-prefix">I =</span>
-              <select id="tonic-select" class="tonic-select" aria-label="Select tonal center I">
+            <label class="tonic-group" for="recording-tonic-select" title="Which note is I in the original recording (changes Roman numerals)">
+              <span class="tonic-label">RECORDING I</span>
+              <select id="recording-tonic-select" class="tonic-select" aria-label="Original recording tonic I">
                 <option value="0">C</option>
                 <option value="1">D♭</option>
                 <option value="2">D</option>
@@ -124,13 +124,30 @@
               </select>
             </label>
 
-            <div class="tonic-behavior" role="group" aria-label="Changing I behavior">
-              <button id="btn-mode-transpose" class="seg seg-sm active" type="button" title="Keep Roman numerals fixed and transpose chord symbols & playback">TRANSPOSE CHORDS</button>
-              <button id="btn-mode-recenter" class="seg seg-sm" type="button" title="Keep original recording chords fixed and re-label Roman numerals relative to I">RE-LABEL I</button>
+            <span class="bar-divider" aria-hidden="true"></span>
+
+            <div class="tonic-group" title="Move chords &amp; playback to another key while keeping Roman numerals fixed">
+              <span class="tonic-label">TRANSPOSE</span>
+              <button id="btn-transpose-down" class="step-btn" type="button" aria-label="Transpose down 1 semitone">−</button>
+              <select id="transpose-tonic-select" class="tonic-select tonic-select-teal" aria-label="Transpose target tonal center">
+                <option value="0">I = C</option>
+                <option value="1">I = D♭</option>
+                <option value="2">I = D</option>
+                <option value="3">I = E♭</option>
+                <option value="4">I = E</option>
+                <option value="5">I = F</option>
+                <option value="6">I = G♭</option>
+                <option value="7">I = G</option>
+                <option value="8">I = A♭</option>
+                <option value="9">I = A</option>
+                <option value="10">I = B♭</option>
+                <option value="11">I = B</option>
+              </select>
+              <button id="btn-transpose-up" class="step-btn" type="button" aria-label="Transpose up 1 semitone">+</button>
+              <span id="transpose-offset" class="offset-pill hidden">0 st</span>
             </div>
 
             <button id="btn-reset-tonic" class="seg seg-sm hidden" type="button">RESET</button>
-            <span class="tonic-note" id="tonic-note">Changing I transposes the chords while keeping the Roman numerals fixed.</span>
           </div>
 
           <!-- Hero Progression Display -->
