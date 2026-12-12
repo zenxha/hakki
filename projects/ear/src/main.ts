@@ -9,7 +9,7 @@ import type { AnalysisResult, HarmonyResult, ModeSelection, MonoAudio } from './
 import { analyzeAudio, DEMO_TRACKS } from './analyze';
 import { decodeAudioFile, MicRecorder, StudioPlayer } from './audio/io';
 import { encodeMidi } from './piano/midi';
-import { prefersFlats, recenterHarmony, transposeHarmony } from './harmony/roman';
+import { prefersFlats, transposeHarmony } from './harmony/roman';
 import {
   drawChromagram,
   drawOscilloscope,
@@ -28,8 +28,6 @@ let rawHarmony: HarmonyResult | null = null;
 let currentAnalysis: AnalysisResult | null = null;
 let modeSelection: ModeSelection = 'auto';
 let notationStyle: NotationStyle = 'roman';
-/** Pure, orthogonal state: recordingTonic defines I in the original audio; transposeSemitones shifts output chords */
-let recordingTonic = 0;
 let transposeSemitones = 0;
 let selectedChordIdx = -1;
 let pianoHits: PianoRollHitNote[] = [];
@@ -56,8 +54,7 @@ const el = {
   btnDownloadMid: document.getElementById('btn-download-mid') as HTMLButtonElement,
   keyHeading: document.getElementById('key-heading') as HTMLHeadingElement,
   chordsEyebrow: document.getElementById('chords-eyebrow') as HTMLDivElement,
-  recordingTonicSelect: document.getElementById('recording-tonic-select') as HTMLSelectElement,
-  transposeTonicSelect: document.getElementById('transpose-tonic-select') as HTMLSelectElement,
+  tonicSelect: document.getElementById('tonic-select') as HTMLSelectElement,
   btnTransposeDown: document.getElementById('btn-transpose-down') as HTMLButtonElement,
   btnTransposeUp: document.getElementById('btn-transpose-up') as HTMLButtonElement,
   transposeOffset: document.getElementById('transpose-offset') as HTMLSpanElement,
@@ -97,10 +94,9 @@ function formatChordLabel(chord: AnalysisResult['harmony']['chords'][number]): {
 
 function recomputeDerivedHarmony(): void {
   if (!currentAnalysis || !rawHarmony) return;
-  const recentered = recenterHarmony(rawHarmony, recordingTonic);
-  const targetTonic = (((recordingTonic + transposeSemitones) % 12) + 12) % 12;
+  const targetTonic = (((rawHarmony.key.tonic + transposeSemitones) % 12) + 12) % 12;
   const finalHarmony =
-    transposeSemitones === 0 ? recentered : transposeHarmony(recentered, targetTonic);
+    transposeSemitones === 0 ? rawHarmony : transposeHarmony(rawHarmony, targetTonic);
   currentAnalysis = {
     ...currentAnalysis,
     harmony: finalHarmony,
@@ -114,7 +110,6 @@ function runAnalysis(audio: MonoAudio, sourceLabel: string): void {
   const t0 = performance.now();
   currentAnalysis = analyzeAudio(audio, modeSelection);
   rawHarmony = currentAnalysis.harmony;
-  recordingTonic = rawHarmony.key.tonic;
   transposeSemitones = 0;
   const elapsedMs = Math.round(performance.now() - t0);
 
@@ -157,8 +152,6 @@ function renderAll(): void {
   el.pianoSummary.textContent = `${a.notes.length} notes extracted · range ${lowNote}–${highNote}`;
 
   const { key, chords } = a.harmony;
-  const detectedChanged = rawHarmony !== null && recordingTonic !== rawHarmony.key.tonic;
-  const isModified = detectedChanged || transposeSemitones !== 0;
   const transposeTag =
     transposeSemitones !== 0
       ? ` (${transposeSemitones > 0 ? '+' : ''}${transposeSemitones} st)`
@@ -167,11 +160,10 @@ function renderAll(): void {
   el.keyHeading.textContent = `I = ${key.label}${transposeTag} · ${chords.length} chord${chords.length === 1 ? '' : 's'}`;
   el.chordsEyebrow.textContent = `TONIC-RELATIVE HARMONY · CONFIDENCE ${Math.round(key.confidence * 100)}%`;
 
-  el.recordingTonicSelect.value = String(recordingTonic);
-  el.transposeTonicSelect.value = String(key.tonic);
+  el.tonicSelect.value = String(key.tonic);
   el.transposeOffset.textContent = `${transposeSemitones > 0 ? '+' : ''}${transposeSemitones} st`;
   el.transposeOffset.classList.toggle('hidden', transposeSemitones === 0);
-  el.btnResetTonic.classList.toggle('hidden', !isModified);
+  el.btnResetTonic.classList.toggle('hidden', transposeSemitones === 0);
 
   const a4Hz = 440 * Math.pow(2, a.pitchgram.tuningCents / 1200);
   el.durationLabel.textContent = `${a.durationSec.toFixed(2)}s · A4 ≈ ${a4Hz.toFixed(1)} Hz (${a.pitchgram.tuningCents >= 0 ? '+' : ''}${a.pitchgram.tuningCents.toFixed(0)}¢)`;
@@ -365,26 +357,16 @@ el.notationButtons.forEach((btn) => {
   });
 });
 
-el.recordingTonicSelect.addEventListener('change', () => {
+el.tonicSelect.addEventListener('change', () => {
   if (!currentAnalysis || !rawHarmony) return;
-  recordingTonic = Number(el.recordingTonicSelect.value);
-  recomputeDerivedHarmony();
-  renderAll();
-  const h = currentAnalysis.harmony;
-  const recLabel = el.recordingTonicSelect.selectedOptions[0]?.textContent || h.key.label;
-  showToast(`Recording I = ${recLabel} → ${h.progression}`);
-});
-
-el.transposeTonicSelect.addEventListener('change', () => {
-  if (!currentAnalysis || !rawHarmony) return;
-  const target = Number(el.transposeTonicSelect.value);
-  let diff = ((target - recordingTonic) % 12 + 12) % 12;
-  if (diff > 6) diff -= 12; // shortest signed semitone distance [-5, +6]
+  const target = Number(el.tonicSelect.value);
+  let diff = ((target - rawHarmony.key.tonic) % 12 + 12) % 12;
+  if (diff > 6) diff -= 12;
   transposeSemitones = diff;
   recomputeDerivedHarmony();
   renderAll();
   const h = currentAnalysis.harmony;
-  showToast(`Transposed to I = ${h.key.label}: ${h.chords.map((c) => c.symbol).join(' → ')}`);
+  showToast(`I = ${h.key.label}: ${h.chords.map((c) => c.symbol).join(' → ')}`);
 });
 
 el.btnTransposeDown.addEventListener('click', () => stepTranspose(-1));
@@ -392,11 +374,10 @@ el.btnTransposeUp.addEventListener('click', () => stepTranspose(1));
 
 el.btnResetTonic.addEventListener('click', () => {
   if (!currentAnalysis || !rawHarmony) return;
-  recordingTonic = rawHarmony.key.tonic;
   transposeSemitones = 0;
   recomputeDerivedHarmony();
   renderAll();
-  showToast(`Reset to detected I = ${rawHarmony.key.label}`);
+  showToast(`Reset to I = ${rawHarmony.key.label}`);
 });
 
 el.btnPlayOrigP.addEventListener('click', () => {
