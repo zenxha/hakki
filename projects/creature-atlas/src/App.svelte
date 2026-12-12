@@ -59,6 +59,7 @@
   let phoneHomeIndex = $state(0);
   let mapZoomIdx = $state(0);
   let clockEditing = $state(false);
+  let lanternPlacedDist = $state<number | null>(null);
 
   let catalog = $state<Record<string, CatalogEntry>>(loadCatalog());
   let currentTarget = $state<TargetHit | null>(null);
@@ -150,11 +151,13 @@
     worldSeed = newSeed;
     const spawn = findSpawnPoint(newSeed);
     placePlayer(newSeed, spawn.x, spawn.z);
-    const nextSim = new EcosystemSim(newSeed, { x: playerPos.x, z: playerPos.z });
+    const nextSim = new EcosystemSim(newSeed, { x: playerPos.x, z: playerPos.z }, timeOfDay);
     sim = nextSim;
     combat.projectiles = [];
     combat.fx = [];
     combat.grappleHook = null;
+    combat.placedLantern = null;
+    lanternPlacedDist = null;
     isSwinging = false;
     guitarNote = '';
     combat.reelFeed.clear();
@@ -185,7 +188,7 @@
 
     try {
       const gpu = await initWebGpu();
-      const ecosystem = new EcosystemSim(initial.seed, { x: playerPos.x, z: playerPos.z });
+      const ecosystem = new EcosystemSim(initial.seed, { x: playerPos.x, z: playerPos.z }, timeOfDay);
       const worldRenderer = new WorldRenderer(gpu, canvasEl, initial.seed, ecosystem);
       sim = ecosystem;
       renderer = worldRenderer;
@@ -446,7 +449,7 @@
 
         const activeSim = sim ?? ecosystem;
 
-        // Update ecosystem & enraged attacks
+        // Update ecosystem & enraged attacks (timeOfDay drives sleeping & nocturnal activity)
         activeSim.update(
           dt,
           elapsed,
@@ -462,6 +465,7 @@
             screenShake = 0.65;
             bioSynth.playHitImpact(true);
           },
+          timeOfDay,
         );
 
         // Soft body-collision clearance so camera cannot clip inside creatures
@@ -565,6 +569,15 @@
           hudUpdateAccum = 0;
           currentBiome = terrain.biome;
           playerCoords = { x: playerPos.x, z: playerPos.z };
+          if (combat.placedLantern) {
+            lanternPlacedDist = Math.hypot(
+              combat.placedLantern.x - playerPos.x,
+              combat.placedLantern.y - playerPos.y,
+              combat.placedLantern.z - playerPos.z,
+            );
+          } else {
+            lanternPlacedDist = null;
+          }
         }
 
         const fogTint = BIOMES[terrain.biome].fogTint;
@@ -681,6 +694,23 @@
     const sy = Math.sin(yaw);
     const cy = Math.cos(yaw);
     const dir: [number, number, number] = [sy * cp, sp, cy * cp];
+    if (activeWeapon === 'lantern') {
+      if (combat.cooldownTimer > 0) return;
+      if (combat.placedLantern) {
+        combat.recallLantern();
+        lanternPlacedDist = null;
+      } else {
+        combat.placeLantern([playerPos.x, playerPos.y, playerPos.z], dir, worldSeed);
+        if (combat.placedLantern) {
+          lanternPlacedDist = Math.hypot(
+            combat.placedLantern.x - playerPos.x,
+            combat.placedLantern.y - playerPos.y,
+            combat.placedLantern.z - playerPos.z,
+          );
+        }
+      }
+      return;
+    }
     if (activeWeapon === 'guitar') {
       if (combat.cooldownTimer > 0) return;
       const power = keys.has('ShiftLeft') || keys.has('ShiftRight');
@@ -855,6 +885,11 @@
       else if (e.code === 'Digit5') activeWeapon = 'grapple';
       else if (e.code === 'Digit6') activeWeapon = 'guitar';
       else if (e.code === 'Digit7') activeWeapon = 'phone';
+      else if (e.code === 'Digit8') activeWeapon = 'lantern';
+      else if (e.code === 'KeyR' && !e.repeat && combat.placedLantern) {
+        combat.recallLantern();
+        lanternPlacedDist = null;
+      }
       else if (e.code === 'KeyE' && !e.repeat && activeWeapon === 'phone' && combat.phoneApp === 'clock') {
         combat.clockEditing = !combat.clockEditing;
         combat.phoneScreenForce = true;
@@ -998,6 +1033,9 @@
           sim,
           latestTime,
         );
+      } else if (activeWeapon === 'lantern' && combat.placedLantern) {
+        combat.recallLantern();
+        lanternPlacedDist = null;
       } else if (activeWeapon === 'phone') {
         if (combat.phoneApp === 'home') {
           combat.cycleHomeApp();
@@ -1074,8 +1112,8 @@
         <div><strong>WASD</strong> Move / Swim</div>
         <div><strong>Shift</strong> Sprint / Swim Fast</div>
         <div><strong>Space / C</strong> Jump / Ascend & Dive</div>
-        <div><strong>1–7 / Scroll</strong> Hotbar Tools</div>
-        <div><strong>Hold E / Click</strong> Scan, Fire, Grapple, Play, or Phone</div>
+        <div><strong>1–8 / Scroll</strong> Hotbar Tools (8: Lantern)</div>
+        <div><strong>Hold E / Click</strong> Scan, Fire, Grapple, Place Lantern, or Phone</div>
         <div><strong>Esc</strong> Phone Menu (Seed, Audio, Studio)</div>
         <div><strong>Tab / F</strong> Open Field Atlas</div>
         <div><strong>M</strong> Mute Audio</div>
@@ -1104,6 +1142,7 @@
     {phoneHomeIndex}
     {mapZoomIdx}
     {clockEditing}
+    {lanternPlacedDist}
     {isZooming}
     {isCrouching}
     {isSprinting}

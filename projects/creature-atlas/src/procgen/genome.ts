@@ -18,6 +18,7 @@ export type Locomotion = 'slither' | 'stride' | 'hover' | 'hop' | 'swim';
 export type Temperament = 'skittish' | 'curious' | 'territorial' | 'serene' | '???';
 export type Diet = 'filter-feeder' | 'spore-grazer' | 'lithovore' | 'photovore' | 'pelagic-hunter';
 export type Habitat = 'terrestrial' | 'amphibious' | 'aquatic';
+export type ActivityCycle = 'diurnal' | 'nocturnal' | 'crepuscular';
 export type SocialStructure = 'solitary' | 'pair' | 'pack' | 'school' | 'herd';
 export type PinnaType = 'none' | 'swept' | 'upright' | 'cupped' | 'tufted';
 export type CoatType = 'fur' | 'hide' | 'chitin' | 'scales';
@@ -33,7 +34,8 @@ export type BehaviorState =
   | 'investigating'
   | 'displaying'
   | 'calling'
-  | 'enraged';
+  | 'enraged'
+  | 'sleeping';
 
 export interface VocalProfile {
   baseFreq: number;
@@ -50,6 +52,7 @@ export interface CreatureGenome {
   seed: number;
   biome: BiomeId;
   habitat: Habitat;
+  activityCycle: ActivityCycle;
   isGargantuan: boolean;
   unindexable: boolean;
   socialStructure: SocialStructure;
@@ -140,6 +143,7 @@ const PREFIXES: Record<BiomeId, string[]> = {
 };
 
 const AQUATIC_PREFIXES = ['Abyss', 'Batho', 'Pelag', 'Naut', 'Ript', 'Coral', 'Hydro', 'Deep', 'Trench'];
+const NOCTURNAL_PREFIXES = ['Noct', 'Umbr', 'Vesp', 'Nyx', 'Lune', 'Dusk', 'Gloom', 'Stell', 'Moth', 'Shad'];
 const GARGANTUAN_PREFIXES = ['Titan', 'Behem', 'Coloss', 'Elder', 'Archon', 'Sover', 'Monolith', 'Aegis'];
 
 const SUFFIXES: Record<BodyPlan, string[]> = {
@@ -278,11 +282,18 @@ export function generateRegionalSpecies(
   regionX: number,
   regionZ: number,
   slot: number,
-  options: { aquatic?: boolean; gargantuan?: boolean; anomaly?: boolean; abyssTier?: 0 | 1 | 2 } = {},
+  options: {
+    aquatic?: boolean;
+    gargantuan?: boolean;
+    anomaly?: boolean;
+    nocturnal?: boolean;
+    abyssTier?: 0 | 1 | 2;
+  } = {},
 ): CreatureGenome {
   const aquatic = Boolean(options.aquatic);
   const isGargantuan = Boolean(options.gargantuan);
   const isAnomaly = Boolean(options.anomaly);
+  const isNocturnal = Boolean(options.nocturnal);
   const abyssTier = options.abyssTier ?? 0;
   const biomeSalt =
     biome === 'tidal' ? 101 : biome === 'meadow' ? 202 : biome === 'forest' ? 303 : biome === 'canyon' ? 404 : 505;
@@ -297,10 +308,11 @@ export function generateRegionalSpecies(
       (aquatic ? 0x55aa55aa : 0) ^
       (isGargantuan ? 0xdeadbeef : 0) ^
       (isAnomaly ? 0x7a11f00d : 0) ^
+      (isNocturnal ? 0x4e4f4354 : 0) ^
       Math.imul(abyssTier, 0x3c6ef372)) >>>
     0;
 
-  return generateSpeciesFromSeed(seed, biome, aquatic, isGargantuan, isAnomaly, abyssTier);
+  return generateSpeciesFromSeed(seed, biome, aquatic, isGargantuan, isAnomaly, abyssTier, isNocturnal);
 }
 
 /** Generate a completely self-contained species directly from an arbitrary seed. */
@@ -311,11 +323,20 @@ export function generateSpeciesFromSeed(
   isGargantuan = false,
   forceAnomaly = false,
   abyssTier: 0 | 1 | 2 = 0,
+  forceNocturnal = false,
 ): CreatureGenome {
   const rng = createRng(seed >>> 0);
   const habitat: Habitat = aquatic ? 'aquatic' : biome === 'tidal' ? 'amphibious' : 'terrestrial';
 
-  const isAnomaly = forceAnomaly || (!aquatic && !isGargantuan && rng() < 0.015);
+  const isAnomaly = forceAnomaly || (!aquatic && !isGargantuan && !forceNocturnal && rng() < 0.015);
+  const activityCycle: ActivityCycle = isAnomaly
+    ? 'nocturnal'
+    : forceNocturnal
+      ? 'nocturnal'
+      : rng() < 0.22
+        ? 'crepuscular'
+        : 'diurnal';
+  const isNocturnal = activityCycle === 'nocturnal' && !isAnomaly;
   const bodyPlan: BodyPlan = isAnomaly
     ? 'anomaly'
     : isGargantuan
@@ -601,17 +622,17 @@ export function generateSpeciesFromSeed(
   const hornSpread = range(rng, 0.55, 1.85);
 
   const pinnaType: PinnaType =
-    !isAnomaly && !aquatic && bodyPlan !== 'jelly' && rng() < 0.42
-      ? pick(rng, ['swept', 'upright', 'cupped', 'tufted'] as const)
+    !isAnomaly && !aquatic && bodyPlan !== 'jelly' && rng() < (isNocturnal ? 0.74 : 0.42)
+      ? pick(rng, isNocturnal ? (['upright', 'cupped', 'tufted', 'swept'] as const) : (['swept', 'upright', 'cupped', 'tufted'] as const))
       : 'none';
   const pinnaLength =
-    pinnaType === 'none'
+    (pinnaType === 'none'
       ? 0
       : pinnaType === 'swept'
         ? range(rng, 0.3, 0.7)
         : pinnaType === 'cupped'
           ? range(rng, 0.15, 0.32)
-          : range(rng, 0.2, 0.48);
+          : range(rng, 0.2, 0.48)) * (isNocturnal ? 1.28 : 1.0);
   const pinnaSweep = range(rng, -0.58, 0.12);
 
   const tailLength = !isAnomaly && !isHumanoid && (isCrawlerType || isBenthic) && locomotion !== 'swim' && rng() < 0.72 ? range(rng, 0.18, 0.98) : 0;
@@ -637,20 +658,25 @@ export function generateSpeciesFromSeed(
     }
   }
 
-  // Varied eyes across all species (including eyeless = 0); anomaly lacks multi-eye/compound animal traits
+  // Varied eyes across all species (nocturnal species favor large glowing/ringed night-adapted eyes)
   const eyeStyle: EyeStyle = isAnomaly
     ? pick(rng, ['beady', 'ringed', 'glowing'] as const)
-    : pick(rng, ['realistic', 'realistic', 'beady', 'beady', 'glowing', 'compound', 'ringed']);
+    : isNocturnal
+      ? pick(rng, ['glowing', 'glowing', 'glowing', 'ringed', 'ringed', 'realistic', 'compound'] as const)
+      : pick(rng, ['realistic', 'realistic', 'beady', 'beady', 'glowing', 'compound', 'ringed']);
   const eyeCount = isAnomaly
     ? rng() < 0.55
       ? 0
       : 2
-    : pick(rng, [0, 2, 2, 2, 4, 6]);
-  const eyeScale = isAnomaly
-    ? range(rng, 0.036, 0.056)
-    : eyeStyle === 'beady'
-      ? range(rng, 0.048, 0.088)
-      : range(rng, 0.058, 0.145);
+    : isNocturnal
+      ? pick(rng, [2, 2, 2, 4, 6])
+      : pick(rng, [0, 2, 2, 2, 4, 6]);
+  const eyeScale =
+    (isAnomaly
+      ? range(rng, 0.036, 0.056)
+      : eyeStyle === 'beady'
+        ? range(rng, 0.048, 0.088)
+        : range(rng, 0.058, 0.145)) * (isNocturnal ? 1.28 : 1.0);
   const eyeOffsetZ = isAnomaly ? range(rng, 0.84, 0.89) : range(rng, 0.76, 0.91);
   const isPredator = temperament === 'territorial' || diet === 'pelagic-hunter';
   const eyeSpread = isAnomaly
@@ -663,7 +689,7 @@ export function generateSpeciesFromSeed(
     : isPredator
       ? range(rng, 0.58, 0.88)
       : range(rng, 0.24, 0.56);
-  const slitPupil = isAnomaly ? rng() < 0.25 : rng() < 0.42;
+  const slitPupil = isAnomaly ? rng() < 0.25 : isNocturnal ? rng() < 0.68 : rng() < 0.42;
 
   const palette = isAnomaly
     ? {
@@ -671,7 +697,18 @@ export function generateSpeciesFromSeed(
         colorB: hslToRgb(range(rng, 0.05, 0.12), range(rng, 0.04, 0.16), range(rng, 0.18, 0.56)),
         glowColor: hslToRgb(pick(rng, [0.02, 0.12, 0.56]), range(rng, 0.35, 0.7), range(rng, 0.4, 0.62)),
       }
-    : generateWildPalette(biome, aquatic, coatType, rng);
+    : isNocturnal
+      ? (() => {
+          // Dark nocturnal camouflage coat paired with vivid night-signaling bioluminescence
+          const hueA = pick(rng, [0.62, 0.68, 0.75, 0.54, 0.82]) + range(rng, -0.08, 0.08);
+          const glowHue = pick(rng, [0.48, 0.55, 0.78, 0.88, 0.34, 0.12]);
+          return {
+            colorA: hslToRgb(hueA, range(rng, 0.18, 0.52), range(rng, 0.07, 0.20)),
+            colorB: hslToRgb(hueA + range(rng, -0.15, 0.18), range(rng, 0.25, 0.68), range(rng, 0.16, 0.34)),
+            glowColor: hslToRgb(glowHue, range(rng, 0.88, 1.0), range(rng, 0.56, 0.78)),
+          };
+        })()
+      : generateWildPalette(biome, aquatic, coatType, rng);
   const iridescence =
     isAnomaly
       ? 0.0
@@ -682,9 +719,11 @@ export function generateSpeciesFromSeed(
           : range(rng, 0.04, 0.5);
   const patternType = isAnomaly
     ? 2
-    : aquatic && (abyssTier >= 2 || (abyssTier === 1 && rng() < 0.72) || (isGargantuan && rng() < 0.8))
+    : isNocturnal && rng() < 0.72
       ? 3
-      : intRange(rng, 0, 3);
+      : aquatic && (abyssTier >= 2 || (abyssTier === 1 && rng() < 0.72) || (isGargantuan && rng() < 0.8))
+        ? 3
+        : intRange(rng, 0, 3);
   const patternScale = range(rng, 2.0, 11.5);
 
   let hoverHeight = 0;
@@ -711,20 +750,22 @@ export function generateSpeciesFromSeed(
 
   const prefix = isGargantuan
     ? pick(rng, GARGANTUAN_PREFIXES)
-    : aquatic
-      ? pick(rng, AQUATIC_PREFIXES)
-      : pick(rng, PREFIXES[biome]);
+    : isNocturnal && !aquatic
+      ? pick(rng, NOCTURNAL_PREFIXES)
+      : aquatic
+        ? pick(rng, AQUATIC_PREFIXES)
+        : pick(rng, PREFIXES[biome]);
   const suffix = pick(rng, SUFFIXES[bodyPlan]);
   const commonName = isAnomaly ? '???' : `${prefix}${suffix}`;
-  const binomial = isAnomaly ? 'incognita' : `${prefix}us ${pick(rng, LATIN_ROOTS)}`;
+  const binomial = isAnomaly ? 'incognita' : `${prefix}us ${isNocturnal ? 'noctis' : pick(rng, LATIN_ROOTS)}`;
 
   const sizePitchScale = isGargantuan ? 0.28 : 1.35 / (0.55 + size * 0.55);
-  const baseFreq = range(rng, 160, 580) * sizePitchScale;
+  const baseFreq = range(rng, 160, 580) * sizePitchScale * (isNocturnal ? 0.88 : 1.0);
   const endFreq = baseFreq * (temperament === 'skittish' ? range(rng, 1.25, 1.85) : range(rng, 0.45, 1.25));
   const waveform: VocalProfile['waveform'] =
     isGargantuan || temperament === 'territorial'
       ? 'sawtooth'
-      : temperament === 'serene' || aquatic
+      : temperament === 'serene' || aquatic || isNocturnal
         ? 'triangle'
         : 'square';
 
@@ -733,16 +774,17 @@ export function generateSpeciesFromSeed(
     endFreq,
     waveform,
     chirps: isGargantuan ? 1 : intRange(rng, 1, 3),
-    chirpDuration: isGargantuan ? range(rng, 0.35, 0.65) : range(rng, 0.06, 0.17),
+    chirpDuration: isGargantuan ? range(rng, 0.35, 0.65) : isNocturnal ? range(rng, 0.14, 0.28) : range(rng, 0.06, 0.17),
     noiseMix: isAnomaly ? 0.02 : isGargantuan ? 0.35 : temperament === 'territorial' ? range(rng, 0.22, 0.5) : range(rng, 0.03, 0.16),
-    vibratoHz: bodyPlan === 'glider' || aquatic || bodyPlan === 'jelly' ? range(rng, 8, 22) : range(rng, 0, 10),
+    vibratoHz: bodyPlan === 'glider' || aquatic || bodyPlan === 'jelly' || isNocturnal ? range(rng, 10, 24) : range(rng, 0, 10),
   };
 
   return {
-    id: `${isAnomaly ? 'anom' : isGargantuan ? 'giant' : aquatic ? 'aqua' : biome}-${seed.toString(36)}`,
+    id: `${isAnomaly ? 'anom' : isGargantuan ? 'giant' : isNocturnal ? 'noct' : aquatic ? 'aqua' : biome}-${seed.toString(36)}`,
     seed,
     biome,
     habitat,
+    activityCycle,
     isGargantuan,
     unindexable: isAnomaly,
     socialStructure: social.structure,

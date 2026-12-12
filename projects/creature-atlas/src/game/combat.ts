@@ -12,7 +12,15 @@ import {
 import { ReelFeedGenerator } from './reelGenerator';
 import type { CatalogEntry } from './storage';
 
-export type WeaponId = 'magnifier' | 'sword' | 'shotgun' | 'bazooka' | 'grapple' | 'guitar' | 'phone';
+export type WeaponId =
+  | 'magnifier'
+  | 'sword'
+  | 'shotgun'
+  | 'bazooka'
+  | 'grapple'
+  | 'guitar'
+  | 'phone'
+  | 'lantern';
 
 export interface WeaponDef {
   id: WeaponId;
@@ -71,6 +79,13 @@ export const WEAPONS: WeaponDef[] = [
     name: 'Phone',
     cooldown: 0.16,
     accent: '#38bdf8',
+  },
+  {
+    id: 'lantern',
+    slot: 8,
+    name: 'Lantern',
+    cooldown: 0.2,
+    accent: '#fbbf24',
   },
 ];
 
@@ -211,6 +226,56 @@ export class CombatManager {
   reelScroll = 1.0;
   likeBurst = 0;
   likedReels = new Set<number>();
+
+  // Placeable & globally recallable field lantern
+  placedLantern: { x: number; y: number; z: number } | null = null;
+
+  placeLantern(
+    origin: [number, number, number],
+    dir: [number, number, number],
+    worldSeed: number,
+  ): { x: number; y: number; z: number } {
+    const hit = raycastTerrain(origin, dir, 7.5, worldSeed);
+    let lx: number;
+    let ly: number;
+    let lz: number;
+    if (hit) {
+      lx = hit.x + hit.nx * 0.26;
+      ly = hit.y + Math.max(0.28, hit.ny * 0.30);
+      lz = hit.z + hit.nz * 0.26;
+    } else {
+      const fx = origin[0] + dir[0] * 2.4;
+      const fy = origin[1] + dir[1] * 2.4;
+      const fz = origin[2] + dir[2] * 2.4;
+      const downHit = raycastTerrain([fx, fy, fz], [0, -1, 0], 6.0, worldSeed);
+      if (downHit) {
+        lx = downHit.x;
+        ly = downHit.y + 0.32;
+        lz = downHit.z;
+      } else {
+        lx = fx;
+        ly = fy - 0.3;
+        lz = fz;
+      }
+    }
+    this.placedLantern = { x: lx, y: ly, z: lz };
+    this.cooldownTimer = 0.2;
+    this.recoilAnim = 0.35;
+    this.spawnBioSplatter(lx, ly + 0.1, lz, [1.0, 0.78, 0.35], 6);
+    bioSynth.playUiConfirm(true);
+    return this.placedLantern;
+  }
+
+  recallLantern(): boolean {
+    if (!this.placedLantern) return false;
+    const old = this.placedLantern;
+    this.placedLantern = null;
+    this.cooldownTimer = 0.2;
+    this.recoilAnim = 0.3;
+    this.spawnBioSplatter(old.x, old.y + 0.1, old.z, [1.0, 0.85, 0.48], 6);
+    bioSynth.playUiConfirm(false);
+    return true;
+  }
 
   cycleHomeApp(): number {
     this.phoneHomeIndex = (this.phoneHomeIndex + 1) % PHONE_HOME_APPS.length;
@@ -429,6 +494,7 @@ export class CombatManager {
       this.cooldownTimer = 0.72;
       this.recoilAnim = 1.0;
       bioSynth.playShotgunBlast();
+      sim.flushNearbyPerchers(origin[0], origin[1], origin[2], 36, time);
 
       this.fx.push({
         x: origin[0] + dir[0] * 1.1,
@@ -488,6 +554,7 @@ export class CombatManager {
       this.cooldownTimer = 1.15;
       this.recoilAnim = 1.0;
       bioSynth.playBazookaLaunch();
+      sim.flushNearbyPerchers(origin[0], origin[1], origin[2], 42, time);
 
       this.projectiles.push({
         kind: 'rocket',
@@ -558,6 +625,7 @@ export class CombatManager {
   ): void {
     bioSynth.playExplosion();
     onShake?.(0.95);
+    sim.flushNearbyPerchers(x, y, z, 48, time);
 
     this.fx.push({
       x,

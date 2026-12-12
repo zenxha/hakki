@@ -1,9 +1,11 @@
 struct FrameUniforms {
   viewProj: mat4x4<f32>,
   invViewProj: mat4x4<f32>,
+  lightViewProj: mat4x4<f32>,
   cameraPos: vec4<f32>,
   sunDir: vec4<f32>,
   fogColor: vec4<f32>,
+  lanternLight: vec4<f32>,
 };
 
 struct SporeParticle {

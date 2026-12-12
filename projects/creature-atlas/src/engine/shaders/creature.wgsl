@@ -1,9 +1,11 @@
 struct FrameUniforms {
   viewProj: mat4x4<f32>,
   invViewProj: mat4x4<f32>,
+  lightViewProj: mat4x4<f32>,
   cameraPos: vec4<f32>,
   sunDir: vec4<f32>,
   fogColor: vec4<f32>,
+  lanternLight: vec4<f32>, // xyz = world pos, w = intensity
 };
 
 struct CreatureInstance {
@@ -15,10 +17,13 @@ struct CreatureInstance {
   stateParams: vec4<f32>, // x = hitFlash, y = injury, z = enraged, w = iridescence
   poseParams: vec4<f32>,  // x = headYaw, y = headPitch, z = limbPose (-1:jelly, 0:ground, 1:tuck, 2:talon), w = injuredSide
   pivotParams: vec4<f32>, // x = neckPivotY, y = neckPivotZ, z = neckStartT, w = bodyKind (0:std, 1:jelly, 2:anomaly)
+  extraParams: vec4<f32>, // x = turnBend, y = juvenileFactor (0..1), z = sleepAmt (0..1), w = unused
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var<storage, read> instances: array<CreatureInstance>;
+@group(2) @binding(0) var shadowMap: texture_depth_2d;
+@group(2) @binding(1) var shadowSampler: sampler_comparison;
 
 struct VertexIn {
   @location(0) pos: vec3<f32>,
@@ -37,8 +42,12 @@ struct VertexOut {
   @location(5) boneData: vec4<f32>,
 };
 
-@vertex
-fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
+struct CreatureWorldPos {
+  worldPos: vec3<f32>,
+  worldNormal: vec3<f32>,
+};
+
+fn computeCreatureWorld(in: VertexIn, instIdx: u32) -> CreatureWorldPos {
   let inst = instances[instIdx];
   let phase = inst.animParams.x;
   let speed = inst.animParams.y;
@@ -54,6 +63,9 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   let neckPivotZ = inst.pivotParams.y;
   let neckStartT = inst.pivotParams.z;
   let bodyKind = inst.pivotParams.w;
+  let turnBend = inst.extraParams.x;
+  let juvenileFactor = inst.extraParams.y;
+  let sleepAmt = inst.extraParams.z;
   let t = frame.cameraPos.w;
 
   var p = in.pos;
@@ -61,10 +73,10 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   let tag = in.partInfo.y;
   let isJelly = bodyKind > 0.5 && bodyKind < 1.5;
 
-  // Gentle breathing expansion + vocalizing puff (labored faster breathing when heavily injured)
+  // Gentle breathing expansion + vocalizing puff (slow deep breaths when asleep; faster labored breaths when injured)
   if (tag < 2.95 || tag > 3.5) {
-    let breathRate = 2.3 + injury * 3.8;
-    let breathAmp = 0.012 + injury * 0.014;
+    let breathRate = mix(2.3 + injury * 3.8, 1.05, sleepAmt);
+    let breathAmp = mix(0.012 + injury * 0.014, 0.024, sleepAmt);
     let breath = sin(t * breathRate + f32(instIdx) * 1.9) * breathAmp;
     let puff = callPulse * 0.055 * sin(t * 22.0);
     p *= 1.0 + breath + puff;
@@ -217,6 +229,14 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
       p.y = max(hip.y - limbLen * 1.01, hip.y + rotY + liftY * lowerMask);
       p.z = hip.z + rotZ + kneeBendZ;
 
+      // Tuck legs neatly beneath belly when curled up sleeping
+      if (sleepAmt > 0.01) {
+        let tuckY = sleepAmt * dropNorm * limbLen * 0.58;
+        let tuckX = -select(-1.0, 1.0, hip.x >= 0.0) * sleepAmt * lowerMask * limbLen * 0.16;
+        p.y += tuckY;
+        p.x += tuckX;
+      }
+
       nrm = normalize(vec3<f32>(nrm.x, nrm.y * ca - nrm.z * sa, nrm.y * sa + nrm.z * ca));
     }
   } else if (tag >= 2.0 && tag < 3.0) {
@@ -242,8 +262,8 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
     }
   }
 
-  // Cohesive independent Head & Neck rotation around (0, neckPivotY, neckPivotZ)
-  if (neckStartT < 1.5 && (abs(headYaw) > 0.001 || abs(headPitch) > 0.001)) {
+  // Cohesive independent Head & Neck rotation + Juvenile larger-head neoteny scaling around (0, neckPivotY, neckPivotZ)
+  if (neckStartT < 1.5 && (abs(headYaw) > 0.001 || abs(headPitch) > 0.001 || juvenileFactor > 0.01)) {
     var headW = 0.0;
     if (tag < 0.15) {
       if (bodyKind > 1.5) {
@@ -253,15 +273,22 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
         headW = smoothstep(neckStartT, min(0.92, neckStartT + 0.16), in.partInfo.x);
       }
     } else if ((tag >= 0.18 && tag < 0.35) || (tag >= 0.50 && tag < 0.62) || (tag >= 2.95 && tag < 3.5) || tag >= 4.1) {
-      // Ears, mouth/beak/teeth/mandibles, eyes, and head-mounted horns rotate rigidly with the cranium
+      // Ears, mouth/beak/teeth/mandibles, eyes, and head-mounted horns rotate/scale rigidly with the cranium
       headW = 1.0;
     }
 
     if (headW > 0.001) {
-      let hYaw = headYaw * headW;
-      let hPitch = headPitch * headW;
       let piv = vec3<f32>(0.0, neckPivotY, neckPivotZ);
       var rel = p - piv;
+
+      // Juveniles have proportionately larger heads & eyes relative to their compact bodies
+      if (juvenileFactor > 0.01) {
+        let headGrow = 1.0 + juvenileFactor * 0.44 * headW;
+        rel *= headGrow;
+      }
+
+      let hYaw = headYaw * headW;
+      let hPitch = headPitch * headW;
 
       // Apply local Rx(hPitch) then Ry(hYaw) matching world rotation conventions
       let cp = cos(hPitch);
@@ -283,6 +310,20 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
     }
   }
 
+  // Smooth articulated spine turn-arc curvature (lets gargantuans & flyers flex organically into sweeping turns)
+  if (!isJelly && bodyKind < 1.5 && abs(turnBend) > 0.005) {
+    let refLen = max(0.55, abs(neckPivotZ) + 0.25);
+    let zNorm = clamp(p.z / refLen, -1.5, 1.5);
+    let curveX = turnBend * 0.26 * (zNorm * zNorm - 0.25) * refLen;
+    p.x += curveX;
+  }
+
+  // Lower whole curled body gently toward the ground when asleep
+  if (sleepAmt > 0.01 && !isJelly) {
+    let dropRef = max(0.32, abs(neckPivotZ) * 0.42);
+    p.y -= sleepAmt * dropRef * 0.65;
+  }
+
   // Subtle physical tremor/shudder when critically injured
   if (injury > 0.60 && (tag < 2.95 || tag > 3.5)) {
     let tremor = (injury - 0.60) * 0.032;
@@ -292,16 +333,47 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
 
   let world = inst.model * vec4<f32>(p, 1.0);
   let worldNormal = normalize((inst.model * vec4<f32>(nrm, 0.0)).xyz);
+  return CreatureWorldPos(world.xyz, worldNormal);
+}
 
+@vertex
+fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
+  let cw = computeCreatureWorld(in, instIdx);
   var out: VertexOut;
-  out.clipPos = frame.viewProj * world;
-  out.worldPos = world.xyz;
-  out.worldNormal = worldNormal;
+  out.clipPos = frame.viewProj * vec4<f32>(cw.worldPos, 1.0);
+  out.worldPos = cw.worldPos;
+  out.worldNormal = cw.worldNormal;
   out.localPos = in.pos;
   out.partInfo = in.partInfo;
   out.instIdx = instIdx;
   out.boneData = in.boneData;
   return out;
+}
+
+@vertex
+fn vs_shadow(in: VertexIn, @builtin(instance_index) instIdx: u32) -> @builtin(position) vec4<f32> {
+  let cw = computeCreatureWorld(in, instIdx);
+  return frame.lightViewProj * vec4<f32>(cw.worldPos, 1.0);
+}
+
+fn sampleCreatureShadow(worldPos: vec3<f32>, n: vec3<f32>, sun: vec3<f32>, dayFactor: f32) -> f32 {
+  let biased = worldPos + n * 0.18 + sun * 0.12;
+  let ls = frame.lightViewProj * vec4<f32>(biased, 1.0);
+  let ndc = ls.xyz / max(0.0001, ls.w);
+  let rawUv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let uv = clamp(rawUv, vec2<f32>(0.002), vec2<f32>(0.998));
+  let depth = clamp(ndc.z - 0.0014, 0.0, 1.0);
+  let t = 1.0 / 2048.0;
+
+  var acc = textureSampleCompare(shadowMap, shadowSampler, uv, depth) * 0.28;
+  acc += textureSampleCompare(shadowMap, shadowSampler, uv + vec2<f32>(t * 1.4, t * 1.4), depth) * 0.18;
+  acc += textureSampleCompare(shadowMap, shadowSampler, uv + vec2<f32>(-t * 1.4, t * 1.4), depth) * 0.18;
+  acc += textureSampleCompare(shadowMap, shadowSampler, uv + vec2<f32>(t * 1.4, -t * 1.4), depth) * 0.18;
+  acc += textureSampleCompare(shadowMap, shadowSampler, uv + vec2<f32>(-t * 1.4, -t * 1.4), depth) * 0.18;
+
+  let edgeDist = max(abs(ndc.x), abs(ndc.y));
+  let inRange = (1.0 - smoothstep(0.84, 0.99, edgeDist)) * f32(ndc.z >= 0.0 && ndc.z <= 1.0) * f32(frame.fogColor.w > 0.0);
+  return mix(1.0, acc, inRange * dayFactor);
 }
 
 fn hash3(p: vec3<f32>) -> f32 {
@@ -344,6 +416,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let injury = inst.stateParams.y;
   let enraged = inst.stateParams.z;
   let iridescence = inst.stateParams.w;
+  let sleepAmt = inst.extraParams.z;
 
   var patternMask = 0.0;
   if (pType == 0) {
@@ -425,12 +498,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
       specBoost = 1.6;
       emissive = inst.glowColor.rgb * cellHi * (0.12 + enraged * 0.35);
     } else if (styleIdx == 3) {
-      // Bioluminescent slit/orb eye
+      // Bioluminescent slit/orb eye (dims softly when asleep)
       let pDist = select(length(uv), length(vec2<f32>(uv.x * 2.8, uv.y * 0.72)), isSlit);
       let slitCore = 1.0 - smoothstep(0.14, 0.26, pDist);
       albedo = vec3<f32>(0.04, 0.05, 0.08);
-      specBoost = 1.1;
-      emissive = activeGlow * mix(0.65, 0.15, slitCore);
+      specBoost = 1.1 * (1.0 - sleepAmt * 0.8);
+      emissive = activeGlow * mix(0.65, 0.15, slitCore) * (1.0 - sleepAmt * 0.85);
     } else if (styleIdx == 4) {
       // Stark concentric ringed alien eye
       let ringDist = length(uv);
@@ -438,13 +511,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
       let coreDot = 1.0 - smoothstep(0.18, 0.24, ringDist);
       albedo = mix(inst.colorB.rgb * 0.9, vec3<f32>(0.02, 0.02, 0.03), coreDot);
       albedo = mix(albedo, activeGlow, outerRing * 0.7);
-      specBoost = 1.4;
-      emissive = activeGlow * outerRing * 0.35;
+      specBoost = 1.4 * (1.0 - sleepAmt * 0.8);
+      emissive = activeGlow * outerRing * 0.35 * (1.0 - sleepAmt * 0.85);
     } else {
-      // Realistic spherical eye with sclera, striated iris, round/slit pupil & blink
+      // Realistic spherical eye with sclera, striated iris, round/slit pupil, blink & closed eyelids when sleeping
       let blinkCycle = fract(t * 0.22 + f32(in.instIdx) * 0.37);
       let blinkClose = smoothstep(0.955, 0.978, blinkCycle) * (1.0 - smoothstep(0.982, 0.998, blinkCycle));
-      let lidLimit = mix(0.68, 0.02, blinkClose);
+      let closeAmt = max(blinkClose, smoothstep(0.25, 0.85, sleepAmt));
+      let lidLimit = mix(0.68, 0.0, closeAmt);
       let inLid = abs(uv.y) > lidLimit || gazeCos < 0.38;
 
       if (inLid) {
@@ -509,28 +583,43 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     emissive += vec3<f32>(0.22, 0.02, 0.03) * woundMask * (injury - 0.5) * 1.6;
   }
 
-  // Wrap-diffuse lighting softens harsh polygon facets for fur & organic hide
+  // Wrap-diffuse lighting softens harsh polygon facets (true dark nights + tree/cliff shadows + lantern)
   let rawNdl = dot(n, sun);
   let wrapNdl = max(0.0, (rawNdl + 0.25) / 1.25);
   let hemi = 0.5 + 0.5 * n.y;
   let waterLightAtten = clamp(exp(min(0.0, in.worldPos.y) * 0.038), 0.14, 1.0);
-  let ambient = mix(vec3<f32>(0.14, 0.18, 0.27), vec3<f32>(0.36, 0.41, 0.48), dayFactor) * hemi * waterLightAtten;
-  let sunLight = mix(vec3<f32>(0.25, 0.34, 0.55), vec3<f32>(1.0, 0.95, 0.88), dayFactor) * wrapNdl * waterLightAtten;
+  let shadow = sampleCreatureShadow(in.worldPos, n, sun, dayFactor);
+  let ambient = mix(vec3<f32>(0.024, 0.034, 0.058), vec3<f32>(0.25, 0.30, 0.37), dayFactor) * hemi * waterLightAtten;
+  let sunLight = mix(vec3<f32>(0.042, 0.062, 0.110), vec3<f32>(1.06, 0.99, 0.90), dayFactor) * wrapNdl * waterLightAtten * mix(1.0, shadow, dayFactor);
   let rim = pow(max(0.0001, 1.0 - max(dot(viewDir, n), 0.0)), 3.0);
+
+  // Dynamic warm lantern light illuminates creatures in caves and dark nights
+  var lanternContrib = vec3<f32>(0.0);
+  if (frame.lanternLight.w > 0.01) {
+    let toL = frame.lanternLight.xyz - in.worldPos;
+    let dL = length(toL);
+    let atten = frame.lanternLight.w / (1.0 + dL * dL * 0.0085 + dL * 0.035);
+    let rangeFade = 1.0 - smoothstep(34.0, 62.0, dL);
+    let lDir = toL / max(0.001, dL);
+    let lWrap = clamp((dot(n, lDir) + 0.38) / 1.38, 0.0, 1.0);
+    let flicker = 0.96 + 0.04 * sin(t * 9.5) * cos(t * 14.3);
+    let rawL = atten * rangeFade * (0.30 + 0.70 * lWrap) * flicker * 1.65;
+    lanternContrib = vec3<f32>(1.0, 0.78, 0.44) * min(2.4, rawL);
+  }
 
   // Specular highlights (strong glossy catchlight on wet eyes/noses, gentle velvet fur sheen on mammals)
   let halfVec = normalize(sun + viewDir);
   let specPower = select(24.0, 56.0, specBoost > 1.0);
-  let spec = pow(max(dot(n, halfVec), 0.0001), specPower) * specBoost * (0.4 + 0.6 * dayFactor);
-  let furSheen = pow(max(0.0001, 1.0 - max(dot(viewDir, n), 0.0)), 2.2) * (1.0 - iridescence) * 0.14;
+  let spec = pow(max(dot(n, halfVec), 0.0001), specPower) * specBoost * (0.12 + 0.88 * dayFactor * shadow);
+  let furSheen = pow(max(0.0001, 1.0 - max(dot(viewDir, n), 0.0)), 2.2) * (1.0 - iridescence) * (0.04 + 0.12 * dayFactor);
   let iridShift = 0.5 + 0.5 * sin(vec3<f32>(0.0, 2.1, 4.2) + dot(viewDir, n) * 5.5 + in.localPos.z * 2.5);
 
   var col =
-    albedo * (ambient + sunLight + furSheen) +
+    albedo * (ambient + sunLight + lanternContrib + furSheen) +
     vec3<f32>(1.0, 0.98, 0.95) * spec +
     emissive +
-    activeGlow * rim * (0.14 + enraged * 0.42 + smoothstep(-8.0, -52.0, in.worldPos.y) * 0.65) +
-    iridShift * rim * iridescence * 0.48;
+    activeGlow * rim * (0.06 + enraged * 0.42 + smoothstep(-8.0, -52.0, in.worldPos.y) * 0.65) +
+    iridShift * rim * iridescence * (0.12 + 0.38 * dayFactor);
 
   // Underwater caustics on submerged creatures
   if (in.worldPos.y < 0.0 && frame.fogColor.w > 0.0) {

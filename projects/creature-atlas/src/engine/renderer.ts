@@ -2,9 +2,15 @@ import { mat4 } from 'wgpu-matrix';
 import type { CombatManager, WeaponId } from '../game/combat';
 import type { EcosystemSim } from '../game/ecosystem';
 import type { CatalogEntry } from '../game/storage';
+import { type BiomeId, sampleTerrain } from '../procgen/biomes';
 import type { CreatureGenome } from '../procgen/genome';
-import type { BiomeId } from '../procgen/biomes';
 import type { ProceduralMesh } from '../procgen/meshBuilder';
+import {
+  generateRegionalMicroSpecies,
+  MICRO_SPECIES_BYTES,
+  MICRO_SPECIES_COUNT,
+  packMicroSpeciesBuffer,
+} from '../procgen/microFauna';
 import {
   ALL_FLORA_KINDS,
   createFloraMeshes,
@@ -18,6 +24,8 @@ import creatureWgsl from './shaders/creature.wgsl?raw';
 import floraWgsl from './shaders/flora.wgsl?raw';
 import fxWgsl from './shaders/fx.wgsl?raw';
 import gibWgsl from './shaders/gib.wgsl?raw';
+import microfaunaComputeWgsl from './shaders/microfaunaCompute.wgsl?raw';
+import microfaunaRenderWgsl from './shaders/microfaunaRender.wgsl?raw';
 import skyWgsl from './shaders/sky.wgsl?raw';
 import sporesComputeWgsl from './shaders/sporesCompute.wgsl?raw';
 import sporesRenderWgsl from './shaders/sporesRender.wgsl?raw';
@@ -36,18 +44,81 @@ import {
 import { createWeaponMeshes, type WeaponGpuMesh } from './weaponMeshes';
 
 const SPORE_COUNT = 2048;
+const MICROFAUNA_COUNT = 136;
+const MICRO_HEIGHT_GRID_N = 64;
+const MICRO_HEIGHT_GRID_SPAN = 104;
+const MICRO_REGION_SIZE = 240;
 const MAX_INSTANCES_PER_SPECIES = 48;
-const CREATURE_INSTANCE_FLOATS = 44;
+const CREATURE_INSTANCE_FLOATS = 48;
 const CREATURE_INSTANCE_BYTES = CREATURE_INSTANCE_FLOATS * 4;
+const FRAME_UNIFORM_FLOATS = 64;
+const FRAME_UNIFORM_BYTES = FRAME_UNIFORM_FLOATS * 4;
+const SHADOW_MAP_SIZE = 2048;
+const SHADOW_HALF_EXTENT = 95;
 const MAX_FX_INSTANCES = 256;
 const MAX_GIBS = 256;
+
+function createShadowBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
+  return device.createBindGroupLayout({
+    entries: [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.FRAGMENT,
+        texture: { sampleType: 'depth' },
+      },
+      {
+        binding: 1,
+        visibility: GPUShaderStage.FRAGMENT,
+        sampler: { type: 'comparison' },
+      },
+    ],
+  });
+}
+
+function createDummyShadowResources(
+  device: GPUDevice,
+  shadowLayout: GPUBindGroupLayout,
+): { texture: GPUTexture; bindGroup: GPUBindGroup } {
+  const texture = device.createTexture({
+    size: [1, 1],
+    format: 'depth32float',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  });
+  const sampler = device.createSampler({
+    compare: 'less',
+    magFilter: 'linear',
+    minFilter: 'linear',
+  });
+  // Clear once to 1.0 so unshadowed previews always read valid depth
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginRenderPass({
+    colorAttachments: [],
+    depthStencilAttachment: {
+      view: texture.createView(),
+      depthClearValue: 1.0,
+      depthLoadOp: 'clear',
+      depthStoreOp: 'store',
+    },
+  });
+  pass.end();
+  device.queue.submit([enc.finish()]);
+
+  const bindGroup = device.createBindGroup({
+    layout: shadowLayout,
+    entries: [
+      { binding: 0, resource: texture.createView() },
+      { binding: 1, resource: sampler },
+    ],
+  });
+  return { texture, bindGroup };
+}
 
 function createCreatureRenderPipeline(
   device: GPUDevice,
   format: GPUTextureFormat,
   layout: GPUPipelineLayout,
 ): GPURenderPipeline {
-  const creatureModule = device.createShaderModule({ code: creatureWgsl });
+  const creatureModule = device.createShaderModule({ label: 'creature.wgsl', code: creatureWgsl });
   return device.createRenderPipeline({
     layout,
     vertex: {
@@ -102,6 +173,7 @@ function packPreviewInstance(
   const bodyKind = g.bodyPlan === 'jelly' ? 1 : g.bodyPlan === 'anomaly' ? 2 : 0;
   inst.set([0, 0, limbPose, 1], 36);
   inst.set([mesh?.neckPivotY ?? 0, mesh?.neckPivotZ ?? 0, mesh?.neckStartT ?? 2.0, bodyKind], 40);
+  inst.set([0, 0, 0, 0], 44);
   return inst;
 }
 
@@ -209,20 +281,33 @@ export class WorldRenderer {
   private frameBindGroup: GPUBindGroup;
   private frameLayout: GPUBindGroupLayout;
   private storageReadLayout: GPUBindGroupLayout;
+  private shadowBindGroupLayout: GPUBindGroupLayout;
+  private shadowDepthTex: GPUTexture;
+  private shadowSampler: GPUSampler;
+  private shadowBindGroup: GPUBindGroup;
+  private dummyShadowTex: GPUTexture;
+  private dummyShadowBindGroup: GPUBindGroup;
 
   private skyPipeline: GPURenderPipeline;
   private terrainPipeline: GPURenderPipeline;
   private waterPipeline: GPURenderPipeline;
   private floraPipeline: GPURenderPipeline;
   readonly creaturePipeline: GPURenderPipeline;
+  private shadowTerrainPipeline: GPURenderPipeline;
+  private shadowFloraPipeline: GPURenderPipeline;
+  private shadowCreaturePipeline: GPURenderPipeline;
   private fxPipeline: GPURenderPipeline;
   private gibPipeline: GPURenderPipeline;
   private viewmodelPipeline: GPURenderPipeline;
   private sporesComputePipeline: GPUComputePipeline;
   private sporesRenderPipeline: GPURenderPipeline;
+  private microfaunaComputePipeline: GPUComputePipeline;
+  private microfaunaRenderPipeline: GPURenderPipeline;
 
   private viewmodelUniformBuffer: GPUBuffer;
   private viewmodelBindGroup: GPUBindGroup;
+  private worldLanternUniformBuffer: GPUBuffer;
+  private worldLanternBindGroup: GPUBindGroup;
   private weaponMeshes: Partial<Record<WeaponId, WeaponGpuMesh>>;
 
   private phoneSampler: GPUSampler;
@@ -253,6 +338,17 @@ export class WorldRenderer {
   private sporesSimUniformBuffer: GPUBuffer;
   private sporesComputeBindGroup: GPUBindGroup;
   private sporesRenderBindGroup: GPUBindGroup;
+
+  private microfaunaBuffer: GPUBuffer;
+  private microfaunaSpeciesBuffer: GPUBuffer;
+  private microfaunaHeightBuffer: GPUBuffer;
+  private microfaunaSimUniformBuffer: GPUBuffer;
+  private microfaunaComputeBindGroup: GPUBindGroup;
+  private microfaunaRenderBindGroup: GPUBindGroup;
+  private microfaunaHeightScratch = new Float32Array(4 + MICRO_HEIGHT_GRID_N * MICRO_HEIGHT_GRID_N);
+  private lastMicroRegionKey = '';
+  private lastMicroHeightX = Number.NaN;
+  private lastMicroHeightZ = Number.NaN;
 
   private floraMeshes: Record<FloraKind, FloraMeshAsset>;
   private floraInstanceBuffers: Record<FloraKind, GPUBuffer | null> = floraRecord(() => null);
@@ -316,8 +412,32 @@ export class WorldRenderer {
       entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }],
     });
 
+    this.shadowBindGroupLayout = createShadowBindGroupLayout(device);
+    this.shadowDepthTex = device.createTexture({
+      size: [SHADOW_MAP_SIZE, SHADOW_MAP_SIZE],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.shadowSampler = device.createSampler({
+      compare: 'less',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
+    this.shadowBindGroup = device.createBindGroup({
+      layout: this.shadowBindGroupLayout,
+      entries: [
+        { binding: 0, resource: this.shadowDepthTex.createView() },
+        { binding: 1, resource: this.shadowSampler },
+      ],
+    });
+    const dummyShadow = createDummyShadowResources(device, this.shadowBindGroupLayout);
+    this.dummyShadowTex = dummyShadow.texture;
+    this.dummyShadowBindGroup = dummyShadow.bindGroup;
+
     this.frameUniformBuffer = device.createBuffer({
-      size: 176,
+      size: FRAME_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -327,12 +447,26 @@ export class WorldRenderer {
     });
 
     const frameOnlyLayout = device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout] });
+    const framePlusShadowLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.frameLayout, this.shadowBindGroupLayout],
+    });
     const framePlusStorageLayout = device.createPipelineLayout({
       bindGroupLayouts: [this.frameLayout, this.storageReadLayout],
     });
+    const framePlusStorageShadowLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.frameLayout, this.storageReadLayout, this.shadowBindGroupLayout],
+    });
+
+    const shadowDepthState: GPUDepthStencilState = {
+      format: 'depth32float',
+      depthWriteEnabled: true,
+      depthCompare: 'less',
+      depthBias: 2,
+      depthBiasSlopeScale: 1.8,
+    };
 
     // Sky pipeline
-    const skyModule = device.createShaderModule({ code: skyWgsl });
+    const skyModule = device.createShaderModule({ label: 'sky.wgsl', code: skyWgsl });
     this.skyPipeline = device.createRenderPipeline({
       layout: frameOnlyLayout,
       vertex: { module: skyModule, entryPoint: 'vs_main' },
@@ -341,31 +475,42 @@ export class WorldRenderer {
       depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' },
     });
 
-    // Terrain pipeline
-    const terrainModule = device.createShaderModule({ code: terrainWgsl });
+    // Terrain pipeline & shadow caster
+    const terrainModule = device.createShaderModule({ label: 'terrain.wgsl', code: terrainWgsl });
+    const terrainVertexBuffers: GPUVertexBufferLayout[] = [
+      {
+        arrayStride: 40,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' },
+          { shaderLocation: 2, offset: 24, format: 'float32x4' },
+        ],
+      },
+    ];
     this.terrainPipeline = device.createRenderPipeline({
-      layout: frameOnlyLayout,
+      layout: framePlusShadowLayout,
       vertex: {
         module: terrainModule,
         entryPoint: 'vs_main',
-        buffers: [
-          {
-            arrayStride: 40,
-            attributes: [
-              { shaderLocation: 0, offset: 0, format: 'float32x3' },
-              { shaderLocation: 1, offset: 12, format: 'float32x3' },
-              { shaderLocation: 2, offset: 24, format: 'float32x4' },
-            ],
-          },
-        ],
+        buffers: terrainVertexBuffers,
       },
       fragment: { module: terrainModule, entryPoint: 'fs_main', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     });
+    this.shadowTerrainPipeline = device.createRenderPipeline({
+      layout: frameOnlyLayout,
+      vertex: {
+        module: terrainModule,
+        entryPoint: 'vs_shadow',
+        buffers: terrainVertexBuffers,
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: shadowDepthState,
+    });
 
     // Water pipeline
-    const waterModule = device.createShaderModule({ code: waterWgsl });
+    const waterModule = device.createShaderModule({ label: 'water.wgsl', code: waterWgsl });
     this.waterPipeline = device.createRenderPipeline({
       layout: frameOnlyLayout,
       vertex: {
@@ -398,34 +543,66 @@ export class WorldRenderer {
       depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
     });
 
-    // Flora pipeline
-    const floraModule = device.createShaderModule({ code: floraWgsl });
+    // Flora pipeline & shadow caster
+    const floraModule = device.createShaderModule({ label: 'flora.wgsl', code: floraWgsl });
+    const floraVertexBuffers: GPUVertexBufferLayout[] = [
+      {
+        arrayStride: 28,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' },
+          { shaderLocation: 2, offset: 24, format: 'float32' },
+        ],
+      },
+    ];
     this.floraPipeline = device.createRenderPipeline({
-      layout: framePlusStorageLayout,
+      layout: framePlusStorageShadowLayout,
       vertex: {
         module: floraModule,
         entryPoint: 'vs_main',
-        buffers: [
-          {
-            arrayStride: 28,
-            attributes: [
-              { shaderLocation: 0, offset: 0, format: 'float32x3' },
-              { shaderLocation: 1, offset: 12, format: 'float32x3' },
-              { shaderLocation: 2, offset: 24, format: 'float32' },
-            ],
-          },
-        ],
+        buffers: floraVertexBuffers,
       },
       fragment: { module: floraModule, entryPoint: 'fs_main', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     });
+    this.shadowFloraPipeline = device.createRenderPipeline({
+      layout: framePlusStorageLayout,
+      vertex: {
+        module: floraModule,
+        entryPoint: 'vs_shadow',
+        buffers: floraVertexBuffers,
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: shadowDepthState,
+    });
 
-    // Creature pipeline
-    this.creaturePipeline = createCreatureRenderPipeline(device, format, framePlusStorageLayout);
+    // Creature pipeline & shadow caster
+    this.creaturePipeline = createCreatureRenderPipeline(device, format, framePlusStorageShadowLayout);
+    const creatureShadowModule = device.createShaderModule({ label: 'creature.wgsl (shadow)', code: creatureWgsl });
+    this.shadowCreaturePipeline = device.createRenderPipeline({
+      layout: framePlusStorageLayout,
+      vertex: {
+        module: creatureShadowModule,
+        entryPoint: 'vs_shadow',
+        buffers: [
+          {
+            arrayStride: 48,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+              { shaderLocation: 2, offset: 24, format: 'float32x2' },
+              { shaderLocation: 3, offset: 32, format: 'float32x4' },
+            ],
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: shadowDepthState,
+    });
 
     // FX & Projectiles pipeline
-    const fxModule = device.createShaderModule({ code: fxWgsl });
+    const fxModule = device.createShaderModule({ label: 'fx.wgsl', code: fxWgsl });
     this.fxPipeline = device.createRenderPipeline({
       layout: framePlusStorageLayout,
       vertex: {
@@ -472,7 +649,7 @@ export class WorldRenderer {
     });
 
     // Solid creature gibs pipeline
-    const gibModule = device.createShaderModule({ code: gibWgsl });
+    const gibModule = device.createShaderModule({ label: 'gib.wgsl', code: gibWgsl });
     this.gibPipeline = device.createRenderPipeline({
       layout: framePlusStorageLayout,
       vertex: {
@@ -507,13 +684,13 @@ export class WorldRenderer {
     });
 
     // Compute & Render Spores pipelines
-    const sporesComputeModule = device.createShaderModule({ code: sporesComputeWgsl });
+    const sporesComputeModule = device.createShaderModule({ label: 'sporesCompute.wgsl', code: sporesComputeWgsl });
     this.sporesComputePipeline = device.createComputePipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, sporesComputeLayout] }),
       compute: { module: sporesComputeModule, entryPoint: 'cs_main' },
     });
 
-    const sporesRenderModule = device.createShaderModule({ code: sporesRenderWgsl });
+    const sporesRenderModule = device.createShaderModule({ label: 'sporesRender.wgsl', code: sporesRenderWgsl });
     this.sporesRenderPipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, sporesRenderLayout] }),
       vertex: { module: sporesRenderModule, entryPoint: 'vs_main' },
@@ -573,6 +750,110 @@ export class WorldRenderer {
       entries: [{ binding: 0, resource: { buffer: this.sporesBuffer } }],
     });
 
+    // GPU-instanced procedural regional micro-fauna (aerial, terrestrial land, and aquatic)
+    const microComputeLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+    const microRenderLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+
+    const microComputeModule = device.createShaderModule({
+      label: 'microfaunaCompute.wgsl',
+      code: microfaunaComputeWgsl,
+    });
+    this.microfaunaComputePipeline = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, microComputeLayout] }),
+      compute: { module: microComputeModule, entryPoint: 'cs_main' },
+    });
+    const microRenderModule = device.createShaderModule({
+      label: 'microfaunaRender.wgsl',
+      code: microfaunaRenderWgsl,
+    });
+    this.microfaunaRenderPipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, microRenderLayout] }),
+      vertex: { module: microRenderModule, entryPoint: 'vs_main' },
+      fragment: { module: microRenderModule, entryPoint: 'fs_main', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+
+    const initialMicro = new Float32Array(MICROFAUNA_COUNT * 12);
+    for (let i = 0; i < MICROFAUNA_COUNT; i++) {
+      const b = i * 12;
+      // Sparse regional ambient micro-life: 54 aerial (0..2), 54 land (3..5), 28 aquatic (6..7)
+      const spIdx =
+        i < 54
+          ? i % 3
+          : i < 108
+            ? 3 + (i % 3)
+            : 6 + (i % 2);
+      initialMicro[b + 0] = (Math.random() - 0.5) * 92;
+      initialMicro[b + 1] = spIdx >= 6 ? -1.0 - Math.random() * 5.0 : spIdx >= 3 ? 0.5 : 1.5 + Math.random() * 6.5;
+      initialMicro[b + 2] = (Math.random() - 0.5) * 92;
+      initialMicro[b + 3] = Math.random() * Math.PI * 2;
+      initialMicro[b + 4] = (Math.random() - 0.5) * 1.4;
+      initialMicro[b + 5] = 0;
+      initialMicro[b + 6] = (Math.random() - 0.5) * 1.4;
+      initialMicro[b + 7] = 0.78 + Math.random() * 0.46; // sizeJitter
+      initialMicro[b + 8] = spIdx;
+      initialMicro[b + 9] = 1.0; // habitatVis (refined immediately by compute heightfield)
+      initialMicro[b + 10] = 0.0; // hopFrac
+      initialMicro[b + 11] = Math.random(); // rngSeed
+    }
+    this.microfaunaBuffer = device.createBuffer({
+      size: initialMicro.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      mappedAtCreation: true,
+    });
+    new Float32Array(this.microfaunaBuffer.getMappedRange()).set(initialMicro);
+    this.microfaunaBuffer.unmap();
+
+    const defaultMicroSpecies = packMicroSpeciesBuffer(
+      generateRegionalMicroSpecies(worldSeed, 0, 0, 'meadow'),
+    );
+    this.microfaunaSpeciesBuffer = device.createBuffer({
+      size: MICRO_SPECIES_COUNT * MICRO_SPECIES_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      mappedAtCreation: true,
+    });
+    new Float32Array(this.microfaunaSpeciesBuffer.getMappedRange()).set(defaultMicroSpecies);
+    this.microfaunaSpeciesBuffer.unmap();
+
+    this.microfaunaHeightBuffer = device.createBuffer({
+      size: this.microfaunaHeightScratch.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+
+    this.microfaunaSimUniformBuffer = device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.microfaunaComputeBindGroup = device.createBindGroup({
+      layout: microComputeLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.microfaunaBuffer } },
+        { binding: 1, resource: { buffer: this.microfaunaSimUniformBuffer } },
+        { binding: 2, resource: { buffer: this.microfaunaSpeciesBuffer } },
+        { binding: 3, resource: { buffer: this.microfaunaHeightBuffer } },
+      ],
+    });
+    this.microfaunaRenderBindGroup = device.createBindGroup({
+      layout: microRenderLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.microfaunaBuffer } },
+        { binding: 1, resource: { buffer: this.microfaunaSpeciesBuffer } },
+      ],
+    });
+
     this.floraMeshes = createFloraMeshes(device);
     this.waterMesh = buildWaterPlane(device, worldSeed, WATER_HALF_SPAN, WATER_SUBDIVS);
 
@@ -599,7 +880,7 @@ export class WorldRenderer {
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
     this.phoneCreatureFrameBuffer = device.createBuffer({
-      size: 192,
+      size: FRAME_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.phoneCreatureFrameBindGroup = device.createBindGroup({
@@ -639,7 +920,7 @@ export class WorldRenderer {
         },
       ],
     });
-    const vmModule = device.createShaderModule({ code: viewmodelWgsl });
+    const vmModule = device.createShaderModule({ label: 'viewmodel.wgsl', code: viewmodelWgsl });
     this.viewmodelPipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [vmLayout] }),
       vertex: {
@@ -669,6 +950,19 @@ export class WorldRenderer {
       layout: vmLayout,
       entries: [
         { binding: 0, resource: { buffer: this.viewmodelUniformBuffer } },
+        { binding: 1, resource: this.phoneSampler },
+        { binding: 2, resource: this.phoneAtlasTex.createView() },
+        { binding: 3, resource: this.phoneCreatureTex.createView() },
+      ],
+    });
+    this.worldLanternUniformBuffer = device.createBuffer({
+      size: 128,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.worldLanternBindGroup = device.createBindGroup({
+      layout: vmLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.worldLanternUniformBuffer } },
         { binding: 1, resource: this.phoneSampler },
         { binding: 2, resource: this.phoneAtlasTex.createView() },
         { binding: 3, resource: this.phoneCreatureTex.createView() },
@@ -727,7 +1021,49 @@ export class WorldRenderer {
     this.chunks.clear();
     this.lastChunkKey = '';
     this.waterCenterKey = '';
+    this.lastMicroRegionKey = '';
+    this.lastMicroHeightX = Number.NaN;
+    this.lastMicroHeightZ = Number.NaN;
     this.uploadSpeciesMeshes(sim);
+  }
+
+  private ensureMicroFaunaContext(px: number, pz: number, biome: BiomeId): void {
+    // 1. Procedurally regenerate local micro-species when crossing region or biome boundaries
+    const rx = Math.floor(px / MICRO_REGION_SIZE);
+    const rz = Math.floor(pz / MICRO_REGION_SIZE);
+    const regionKey = `${rx},${rz},${biome}`;
+    if (regionKey !== this.lastMicroRegionKey) {
+      this.lastMicroRegionKey = regionKey;
+      const packed = packMicroSpeciesBuffer(generateRegionalMicroSpecies(this.worldSeed, rx, rz, biome));
+      this.gpu.device.queue.writeBuffer(this.microfaunaSpeciesBuffer, 0, packed);
+    }
+
+    // 2. Refresh 64x64 local terrain heightfield lazily when camera moves > 5m
+    const moved =
+      Number.isNaN(this.lastMicroHeightX) ||
+      Math.hypot(px - this.lastMicroHeightX, pz - this.lastMicroHeightZ) > 5.0;
+    if (!moved) return;
+    this.lastMicroHeightX = px;
+    this.lastMicroHeightZ = pz;
+
+    const n = MICRO_HEIGHT_GRID_N;
+    const half = MICRO_HEIGHT_GRID_SPAN * 0.5;
+    const minX = px - half;
+    const minZ = pz - half;
+    const cellSize = MICRO_HEIGHT_GRID_SPAN / (n - 1);
+    const buf = this.microfaunaHeightScratch;
+    buf[0] = minX;
+    buf[1] = minZ;
+    buf[2] = 1 / cellSize;
+    buf[3] = n;
+    let outIdx = 4;
+    for (let iz = 0; iz < n; iz++) {
+      const wz = minZ + iz * cellSize;
+      for (let ix = 0; ix < n; ix++) {
+        buf[outIdx++] = sampleTerrain(minX + ix * cellSize, wz, this.worldSeed).height;
+      }
+    }
+    this.gpu.device.queue.writeBuffer(this.microfaunaHeightBuffer, 0, buf);
   }
 
   resize(clientWidth: number, clientHeight: number): void {
@@ -857,6 +1193,7 @@ export class WorldRenderer {
     biomeId: BiomeId = 'meadow',
   ): void {
     this.ensureChunksAround(camPos[0], camPos[2]);
+    this.ensureMicroFaunaContext(camPos[0], camPos[2], biomeId);
 
     const aspect = this.width / this.height;
     const proj = mat4.perspective((fovDeg * Math.PI) / 180, aspect, 0.14, 420);
@@ -881,20 +1218,75 @@ export class WorldRenderer {
     const sunY = Math.sin(sunAngle);
     const sunZ = 0.45;
     const sunLen = Math.hypot(sunX, sunY, sunZ) || 1;
-    const dayScale = Math.max(0.14, Math.min(1, (sunY / sunLen + 0.18) * 1.4));
+    const dayScale = Math.max(0.032, Math.min(1, (sunY / sunLen + 0.14) * 1.4));
 
-    const frameData = new Float32Array(44);
+    // Active lantern light source: placed world lantern (persists across weapons!) or held lantern in hand
+    let lanternX = 0;
+    let lanternY = 0;
+    let lanternZ = 0;
+    let lanternIntensity = 0;
+    const placedLantern = combat?.placedLantern ?? null;
+    if (placedLantern) {
+      lanternX = placedLantern.x;
+      lanternY = placedLantern.y + 0.18;
+      lanternZ = placedLantern.z;
+      lanternIntensity = 2.65;
+    } else if (activeWeapon === 'lantern') {
+      lanternX = camPos[0] + forward[0] * 0.6 - cy * 0.28;
+      lanternY = camPos[1] + forward[1] * 0.6 - 0.12;
+      lanternZ = camPos[2] + forward[2] * 0.6 + sy * 0.28;
+      lanternIntensity = 2.40;
+    }
+
+    const sunNormX = sunX / sunLen;
+    const sunNormY = sunY / sunLen;
+    const sunNormZ = sunZ / sunLen;
+
+    // Texel-snapped orthographic directional shadow frustum centered around player
+    const sDirY = Math.max(0.18, sunNormY);
+    const sDirLen = Math.hypot(sunNormX, sDirY, sunNormZ) || 1;
+    const sxLight = sunNormX / sDirLen;
+    const syLight = sDirY / sDirLen;
+    const szLight = sunNormZ / sDirLen;
+    const shadowDist = 155;
+    const rawLightView = mat4.lookAt(
+      [camPos[0] + sxLight * shadowDist, camPos[1] + syLight * shadowDist, camPos[2] + szLight * shadowDist],
+      [camPos[0], camPos[1], camPos[2]],
+      Math.abs(syLight) > 0.96 ? [0, 0, 1] : [0, 1, 0],
+    );
+    const texelWorld = (SHADOW_HALF_EXTENT * 2) / SHADOW_MAP_SIZE;
+    const lightView = mat4.clone(rawLightView);
+    lightView[12] = Math.round(rawLightView[12] / texelWorld) * texelWorld;
+    lightView[13] = Math.round(rawLightView[13] / texelWorld) * texelWorld;
+    const lightProj = mat4.ortho(
+      -SHADOW_HALF_EXTENT,
+      SHADOW_HALF_EXTENT,
+      -SHADOW_HALF_EXTENT,
+      SHADOW_HALF_EXTENT,
+      1.0,
+      360.0,
+    );
+    const lightViewProj = mat4.multiply(lightProj, lightView);
+
+    const frameData = new Float32Array(FRAME_UNIFORM_FLOATS);
     frameData.set(viewProj, 0);
     frameData.set(invViewProj, 16);
-    frameData.set([camPos[0], camPos[1], camPos[2], time], 32);
-    frameData.set([sunX / sunLen, sunY / sunLen, sunZ / sunLen, timeOfDay], 36);
-    frameData.set([fogTint[0] * dayScale, fogTint[1] * dayScale, fogTint[2] * dayScale, 0.0068], 40);
+    frameData.set(lightViewProj, 32);
+    frameData.set([camPos[0], camPos[1], camPos[2], time], 48);
+    frameData.set([sunNormX, sunNormY, sunNormZ, timeOfDay], 52);
+    frameData.set([fogTint[0] * dayScale, fogTint[1] * dayScale, fogTint[2] * dayScale, 0.0068], 56);
+    frameData.set([lanternX, lanternY, lanternZ, lanternIntensity], 60);
     this.gpu.device.queue.writeBuffer(this.frameUniformBuffer, 0, frameData);
 
     this.gpu.device.queue.writeBuffer(
       this.sporesSimUniformBuffer,
       0,
       new Float32Array([Math.min(dt, 0.05), time, 68, 0]),
+    );
+    this.gpu.device.queue.writeBuffer(
+      this.microfaunaSimUniformBuffer,
+      0,
+      new Float32Array([Math.min(dt, 0.05), time, 46, MICRO_SPECIES_COUNT]),
     );
 
     // Group creatures by species for instanced drawing
@@ -937,30 +1329,31 @@ export class WorldRenderer {
         const cr = Math.cos(c.roll);
         const sr = Math.sin(c.roll);
 
-        // Column 0: Ry * Rx * Rz * (1, 0, 0)
+        // Column 0: Ry * Rx * Rz * (1, 0, 0) * juvenileScale
+        const sc = c.juvenileScale;
         const c0x = cr;
         const c0y = sr * cp;
         const c0z = sr * sp;
-        this.speciesScratch[base + 0] = cy * c0x + sy * c0z;
-        this.speciesScratch[base + 1] = c0y;
-        this.speciesScratch[base + 2] = -sy * c0x + cy * c0z;
+        this.speciesScratch[base + 0] = (cy * c0x + sy * c0z) * sc;
+        this.speciesScratch[base + 1] = c0y * sc;
+        this.speciesScratch[base + 2] = (-sy * c0x + cy * c0z) * sc;
         this.speciesScratch[base + 3] = 0;
 
-        // Column 1: Ry * Rx * Rz * (0, 1, 0)
+        // Column 1: Ry * Rx * Rz * (0, 1, 0) * juvenileScale
         const c1x = -sr;
         const c1y = cr * cp;
         const c1z = cr * sp;
-        this.speciesScratch[base + 4] = cy * c1x + sy * c1z;
-        this.speciesScratch[base + 5] = c1y;
-        this.speciesScratch[base + 6] = -sy * c1x + cy * c1z;
+        this.speciesScratch[base + 4] = (cy * c1x + sy * c1z) * sc;
+        this.speciesScratch[base + 5] = c1y * sc;
+        this.speciesScratch[base + 6] = (-sy * c1x + cy * c1z) * sc;
         this.speciesScratch[base + 7] = 0;
 
-        // Column 2: Ry * Rx * Rz * (0, 0, 1)
+        // Column 2: Ry * Rx * Rz * (0, 0, 1) * juvenileScale
         const c2y = -sp;
         const c2z = cp;
-        this.speciesScratch[base + 8] = sy * c2z;
-        this.speciesScratch[base + 9] = c2y;
-        this.speciesScratch[base + 10] = cy * c2z;
+        this.speciesScratch[base + 8] = sy * c2z * sc;
+        this.speciesScratch[base + 9] = c2y * sc;
+        this.speciesScratch[base + 10] = cy * c2z * sc;
         this.speciesScratch[base + 11] = 0;
 
         this.speciesScratch[base + 12] = c.x;
@@ -1014,6 +1407,11 @@ export class WorldRenderer {
         this.speciesScratch[base + 41] = meshInfo.neckPivotZ;
         this.speciesScratch[base + 42] = meshInfo.neckStartT;
         this.speciesScratch[base + 43] = bodyKind;
+
+        this.speciesScratch[base + 44] = c.turnBend;
+        this.speciesScratch[base + 45] = c.isJuvenile ? 1 : 0;
+        this.speciesScratch[base + 46] = c.sleepAmt;
+        this.speciesScratch[base + 47] = 0;
       }
       this.gpu.device.queue.writeBuffer(
         gpuEntry.instanceBuffer,
@@ -1116,6 +1514,25 @@ export class WorldRenderer {
         fxCount++;
       }
 
+      // Soft glowing beacon halo around placed world lantern
+      if (placedLantern && fxCount < MAX_FX_INSTANCES) {
+        const bl = fxCount * 12;
+        const pulse = 0.82 + Math.sin(time * 6.5) * 0.06;
+        this.fxScratch[bl + 0] = placedLantern.x;
+        this.fxScratch[bl + 1] = placedLantern.y + 0.04;
+        this.fxScratch[bl + 2] = placedLantern.z;
+        this.fxScratch[bl + 3] = pulse;
+        this.fxScratch[bl + 4] = 1.0;
+        this.fxScratch[bl + 5] = 0.76;
+        this.fxScratch[bl + 6] = 0.32;
+        this.fxScratch[bl + 7] = 0.34;
+        this.fxScratch[bl + 8] = 0;
+        this.fxScratch[bl + 9] = 0;
+        this.fxScratch[bl + 10] = 0;
+        this.fxScratch[bl + 11] = 0;
+        fxCount++;
+      }
+
       if (fxCount > 0) {
         this.gpu.device.queue.writeBuffer(this.fxInstanceBuffer, 0, this.fxScratch.buffer, 0, fxCount * 48);
       }
@@ -1150,13 +1567,66 @@ export class WorldRenderer {
 
     const encoder = this.gpu.device.createCommandEncoder();
 
-    // 1. Compute pass for ambient spores
+    // 1. Compute pass for ambient spores & micro-fauna swarms
     const cPass = encoder.beginComputePass();
     cPass.setPipeline(this.sporesComputePipeline);
     cPass.setBindGroup(0, this.frameBindGroup);
     cPass.setBindGroup(1, this.sporesComputeBindGroup);
     cPass.dispatchWorkgroups(Math.ceil(SPORE_COUNT / 64));
+
+    cPass.setPipeline(this.microfaunaComputePipeline);
+    cPass.setBindGroup(0, this.frameBindGroup);
+    cPass.setBindGroup(1, this.microfaunaComputeBindGroup);
+    cPass.dispatchWorkgroups(Math.ceil(MICROFAUNA_COUNT / 64));
     cPass.end();
+
+    // 1b. Directional sun shadow depth pass (2048x2048)
+    const sPass = encoder.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: this.shadowDepthTex.createView(),
+        depthClearValue: 1.0,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+      },
+    });
+    if (sunNormY > -0.06) {
+      // Terrain shadow casters (hills, cliffs, cave overhangs)
+      sPass.setPipeline(this.shadowTerrainPipeline);
+      sPass.setBindGroup(0, this.frameBindGroup);
+      for (const chunk of this.chunks.values()) {
+        sPass.setVertexBuffer(0, chunk.vertexBuffer);
+        sPass.setIndexBuffer(chunk.indexBuffer, 'uint32');
+        sPass.drawIndexed(chunk.indexCount);
+      }
+
+      // Flora shadow casters (trees, canopies, giant mushrooms)
+      sPass.setPipeline(this.shadowFloraPipeline);
+      sPass.setBindGroup(0, this.frameBindGroup);
+      for (const kind of ALL_FLORA_KINDS) {
+        const count = this.floraCounts[kind];
+        const bg = this.floraBindGroups[kind];
+        if (!bg || count === 0) continue;
+        const asset = this.floraMeshes[kind];
+        sPass.setBindGroup(1, bg);
+        sPass.setVertexBuffer(0, asset.vertexBuffer);
+        sPass.setIndexBuffer(asset.indexBuffer, 'uint16');
+        sPass.drawIndexed(asset.indexCount, count);
+      }
+
+      // Creature shadow casters
+      sPass.setPipeline(this.shadowCreaturePipeline);
+      sPass.setBindGroup(0, this.frameBindGroup);
+      for (const [speciesId, list] of grouped) {
+        const gpuEntry = this.speciesGpu.get(speciesId);
+        if (!gpuEntry || list.length === 0) continue;
+        sPass.setBindGroup(1, gpuEntry.bindGroup);
+        sPass.setVertexBuffer(0, gpuEntry.vertexBuffer);
+        sPass.setIndexBuffer(gpuEntry.indexBuffer, 'uint16');
+        sPass.drawIndexed(gpuEntry.indexCount, list.length);
+      }
+    }
+    sPass.end();
 
     // 2. Main render pass
     const viewTex = this.context.getCurrentTexture().createView();
@@ -1185,6 +1655,7 @@ export class WorldRenderer {
     // Terrain chunks
     rPass.setPipeline(this.terrainPipeline);
     rPass.setBindGroup(0, this.frameBindGroup);
+    rPass.setBindGroup(1, this.shadowBindGroup);
     for (const chunk of this.chunks.values()) {
       rPass.setVertexBuffer(0, chunk.vertexBuffer);
       rPass.setIndexBuffer(chunk.indexBuffer, 'uint32');
@@ -1194,6 +1665,7 @@ export class WorldRenderer {
     // Flora
     rPass.setPipeline(this.floraPipeline);
     rPass.setBindGroup(0, this.frameBindGroup);
+    rPass.setBindGroup(2, this.shadowBindGroup);
     for (const kind of ALL_FLORA_KINDS) {
       const count = this.floraCounts[kind];
       const bg = this.floraBindGroups[kind];
@@ -1208,6 +1680,7 @@ export class WorldRenderer {
     // Creatures
     rPass.setPipeline(this.creaturePipeline);
     rPass.setBindGroup(0, this.frameBindGroup);
+    rPass.setBindGroup(2, this.shadowBindGroup);
     for (const [speciesId, list] of grouped) {
       const gpuEntry = this.speciesGpu.get(speciesId);
       if (!gpuEntry || list.length === 0) continue;
@@ -1226,6 +1699,31 @@ export class WorldRenderer {
       rPass.setIndexBuffer(this.gibIndexBuffer, 'uint16');
       rPass.drawIndexed(this.gibIndexCount, gibCount);
     }
+
+    // Solid placed 3D Lantern in the world (with warm ember glow)
+    const lanternMesh = placedLantern ? this.weaponMeshes['lantern'] : undefined;
+    if (placedLantern && lanternMesh) {
+      let lModel = mat4.translation([placedLantern.x, placedLantern.y, placedLantern.z]);
+      lModel = mat4.multiply(lModel, mat4.scaling([2.15, 2.15, 2.15]));
+      const lMvp = mat4.multiply(viewProj, lModel);
+      const lData = new Float32Array(32);
+      lData.set(lMvp, 0);
+      lData.set([0.4, 0.8, 0.3, placedLantern.y < 0 ? 1 : 0], 16);
+      lData.set([1.0, 0.78, 0.36, 0.35 + Math.sin(time * 9.5) * 0.08], 20);
+      this.gpu.device.queue.writeBuffer(this.worldLanternUniformBuffer, 0, lData);
+
+      rPass.setPipeline(this.viewmodelPipeline);
+      rPass.setBindGroup(0, this.worldLanternBindGroup);
+      rPass.setVertexBuffer(0, lanternMesh.vertexBuffer);
+      rPass.setIndexBuffer(lanternMesh.indexBuffer, 'uint16');
+      rPass.drawIndexed(lanternMesh.indexCount);
+    }
+
+    // GPU-instanced procedural micro-fauna (aerial, terrestrial land, and aquatic)
+    rPass.setPipeline(this.microfaunaRenderPipeline);
+    rPass.setBindGroup(0, this.frameBindGroup);
+    rPass.setBindGroup(1, this.microfaunaRenderBindGroup);
+    rPass.draw(24, MICROFAUNA_COUNT);
 
     // Water plane
     rPass.setPipeline(this.waterPipeline);
@@ -1301,12 +1799,14 @@ export class WorldRenderer {
       const pProj = mat4.perspective((42 * Math.PI) / 180, 1, 0.1, 80);
       const pVp = mat4.multiply(pProj, pView);
 
-      const pfData = new Float32Array(48);
+      const pfData = new Float32Array(FRAME_UNIFORM_FLOATS);
       pfData.set(pVp, 0);
       pfData.set(mat4.inverse(pVp), 16);
-      pfData.set([0, targetY + safeRadius * 0.28, camD, time], 32);
-      pfData.set([0.45, 0.82, 0.38, 0.0], 36);
-      pfData.set([0, 0, 0, 0], 40);
+      pfData.set(mat4.identity(), 32);
+      pfData.set([0, targetY + safeRadius * 0.28, camD, time], 48);
+      pfData.set([0.45, 0.82, 0.38, 0.0], 52);
+      pfData.set([0, 0, 0, 0], 56);
+      pfData.set([0, 0, 0, 0], 60);
       this.gpu.device.queue.writeBuffer(this.phoneCreatureFrameBuffer, 0, pfData);
 
       let pm = mat4.rotationY(pose.yaw);
@@ -1327,6 +1827,7 @@ export class WorldRenderer {
       inst.set([0, 0, pose.enraged, pose.iridescence], 32);
       inst.set([0, 0, pLimbPose, 1], 36);
       inst.set([0, 0, 2.0, pBodyKind], 40);
+      inst.set([0, 0, 0, 0], 44);
       this.gpu.device.queue.writeBuffer(this.phoneCreatureInstanceBuffer, 0, inst);
 
       if (reel.format === 'caught-3am' || reel.format === 'fact-cap' || reel.format === 'sigma-edit') {
@@ -1354,6 +1855,7 @@ export class WorldRenderer {
       pPass.setPipeline(this.creaturePipeline);
       pPass.setBindGroup(0, this.phoneCreatureFrameBindGroup);
       pPass.setBindGroup(1, this.phoneCreatureInstanceBindGroup);
+      pPass.setBindGroup(2, this.dummyShadowBindGroup);
       pPass.setVertexBuffer(0, gpuEntry.vertexBuffer);
       pPass.setIndexBuffer(gpuEntry.indexBuffer, 'uint16');
       pPass.drawIndexed(gpuEntry.indexCount, 1);
@@ -1363,7 +1865,12 @@ export class WorldRenderer {
 
     // 4. Held weapon viewmodel pass (clean depth so weapons never clip terrain)
     const drawEscapePhone = escapeBlend > 0.005;
-    const weaponMesh = drawEscapePhone ? this.weaponMeshes['phone'] : this.weaponMeshes[activeWeapon];
+    const hidePlacedLanternVm = !drawEscapePhone && activeWeapon === 'lantern' && Boolean(placedLantern);
+    const weaponMesh = hidePlacedLanternVm
+      ? undefined
+      : drawEscapePhone
+        ? this.weaponMeshes['phone']
+        : this.weaponMeshes[activeWeapon];
     if (weaponMesh) {
       const vmProj = mat4.perspective((56 * Math.PI) / 180, aspect, 0.04, 8);
       const swing = combat?.swingAnim ?? 0;
@@ -1421,6 +1928,14 @@ export class WorldRenderer {
         rx = -0.08 + scrollBump * 0.05;
         ry = -0.18;
         rz = 0.04;
+      } else if (activeWeapon === 'lantern') {
+        const pendulum = Math.sin(time * 2.8) * 0.045 + Math.sin(time * 6.5) * moveBob * 0.08;
+        tx = 0.28 + swayX * 1.1;
+        ty = -0.14 + swayY * 1.1 - recoil * 0.04;
+        tz = -0.46;
+        rx = -0.06 + recoil * 0.22;
+        ry = 0.24;
+        rz = pendulum;
       }
 
       if (drawEscapePhone) {
@@ -1486,12 +2001,15 @@ export class WorldRenderer {
       canvas,
       this.frameLayout,
       this.storageReadLayout,
+      this.dummyShadowBindGroup,
       this.creaturePipeline,
     );
   }
 
   destroy(): void {
     this.depthTexture?.destroy();
+    this.shadowDepthTex.destroy();
+    this.dummyShadowTex.destroy();
     this.phoneAtlasTex.destroy();
     this.phoneCreatureTex.destroy();
     this.phoneCreatureDepthTex.destroy();
@@ -1499,6 +2017,7 @@ export class WorldRenderer {
     this.phoneCreatureInstanceBuffer.destroy();
     this.frameUniformBuffer.destroy();
     this.viewmodelUniformBuffer.destroy();
+    this.worldLanternUniformBuffer.destroy();
     for (const w of Object.values(this.weaponMeshes)) {
       w?.vertexBuffer.destroy();
       w?.indexBuffer.destroy();
@@ -1511,6 +2030,10 @@ export class WorldRenderer {
     this.gibInstanceBuffer.destroy();
     this.sporesBuffer.destroy();
     this.sporesSimUniformBuffer.destroy();
+    this.microfaunaBuffer.destroy();
+    this.microfaunaSpeciesBuffer.destroy();
+    this.microfaunaHeightBuffer.destroy();
+    this.microfaunaSimUniformBuffer.destroy();
     this.waterMesh.vertexBuffer.destroy();
     this.waterMesh.indexBuffer.destroy();
     for (const kind of ALL_FLORA_KINDS) {
@@ -1539,6 +2062,7 @@ export class SpecimenPreviewRenderer {
   private frameBindGroup: GPUBindGroup;
   private instanceBuffer: GPUBuffer;
   private instanceBindGroup: GPUBindGroup;
+  private shadowBindGroup: GPUBindGroup;
 
   private vertexBuffer: GPUBuffer | null = null;
   private indexBuffer: GPUBuffer | null = null;
@@ -1551,10 +2075,12 @@ export class SpecimenPreviewRenderer {
     canvas: HTMLCanvasElement,
     frameLayout: GPUBindGroupLayout,
     storageReadLayout: GPUBindGroupLayout,
+    shadowBindGroup: GPUBindGroup,
     pipeline: GPURenderPipeline,
   ) {
     this.gpu = gpu;
     this.pipeline = pipeline;
+    this.shadowBindGroup = shadowBindGroup;
     const ctx = canvas.getContext('webgpu');
     if (!ctx) throw new Error('Could not initialize specimen preview canvas.');
     this.context = ctx;
@@ -1571,7 +2097,7 @@ export class SpecimenPreviewRenderer {
     });
 
     this.frameUniformBuffer = gpu.device.createBuffer({
-      size: 176,
+      size: FRAME_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.frameBindGroup = gpu.device.createBindGroup({
@@ -1614,12 +2140,14 @@ export class SpecimenPreviewRenderer {
     const viewProj = mat4.multiply(proj, view);
     const invViewProj = mat4.inverse(viewProj);
 
-    const frameData = new Float32Array(44);
+    const frameData = new Float32Array(FRAME_UNIFORM_FLOATS);
     frameData.set(viewProj, 0);
     frameData.set(invViewProj, 16);
-    frameData.set([camX, camY, camZ, time], 32);
-    frameData.set([0.55, 0.72, 0.42, 0.25], 36);
-    frameData.set([0.05, 0.08, 0.12, 0.0], 40); // fogDensity = 0
+    frameData.set(mat4.identity(), 32);
+    frameData.set([camX, camY, camZ, time], 48);
+    frameData.set([0.55, 0.72, 0.42, 0.25], 52);
+    frameData.set([0.05, 0.08, 0.12, 0.0], 56); // fogDensity = 0
+    frameData.set([0, 0, 0, 0], 60);
     this.gpu.device.queue.writeBuffer(this.frameUniformBuffer, 0, frameData);
 
     const g = this.genome;
@@ -1646,6 +2174,7 @@ export class SpecimenPreviewRenderer {
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.frameBindGroup);
     pass.setBindGroup(1, this.instanceBindGroup);
+    pass.setBindGroup(2, this.shadowBindGroup);
     pass.setVertexBuffer(0, this.vertexBuffer);
     pass.setIndexBuffer(this.indexBuffer, 'uint16');
     pass.drawIndexed(this.indexCount, 1);
@@ -1682,6 +2211,8 @@ export class CreatureStudioRenderer {
   private context: GPUCanvasContext;
   private frameLayout: GPUBindGroupLayout;
   private storageReadLayout: GPUBindGroupLayout;
+  private dummyShadowTex: GPUTexture;
+  private dummyShadowBindGroup: GPUBindGroup;
   private pipeline: GPURenderPipeline;
   private depthTexture!: GPUTexture;
   private width = 1;
@@ -1719,8 +2250,12 @@ export class CreatureStudioRenderer {
         },
       ],
     });
+    const shadowLayout = createShadowBindGroupLayout(device);
+    const dummyShadow = createDummyShadowResources(device, shadowLayout);
+    this.dummyShadowTex = dummyShadow.texture;
+    this.dummyShadowBindGroup = dummyShadow.bindGroup;
     const layout = device.createPipelineLayout({
-      bindGroupLayouts: [this.frameLayout, this.storageReadLayout],
+      bindGroupLayouts: [this.frameLayout, this.storageReadLayout, shadowLayout],
     });
     this.pipeline = createCreatureRenderPipeline(device, format, layout);
     this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
@@ -1753,7 +2288,7 @@ export class CreatureStudioRenderer {
     const { device } = this.gpu;
     this.cells = items.map(({ genome, mesh }) => {
       const frameUniformBuffer = device.createBuffer({
-        size: 176,
+        size: FRAME_UNIFORM_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
       const instanceBuffer = device.createBuffer({
@@ -1801,12 +2336,14 @@ export class CreatureStudioRenderer {
       const viewProj = mat4.multiply(proj, view);
       const invViewProj = mat4.inverse(viewProj);
 
-      const frameData = new Float32Array(44);
+      const frameData = new Float32Array(FRAME_UNIFORM_FLOATS);
       frameData.set(viewProj, 0);
       frameData.set(invViewProj, 16);
-      frameData.set([camX, camY, camZ, time], 32);
-      frameData.set([0.55, 0.72, 0.42, 0.25], 36);
-      frameData.set([0.05, 0.08, 0.12, 0.0], 40);
+      frameData.set(mat4.identity(), 32);
+      frameData.set([camX, camY, camZ, time], 48);
+      frameData.set([0.55, 0.72, 0.42, 0.25], 52);
+      frameData.set([0.05, 0.08, 0.12, 0.0], 56);
+      frameData.set([0, 0, 0, 0], 60);
       this.gpu.device.queue.writeBuffer(cell.frameUniformBuffer, 0, frameData);
 
       const inst = packPreviewInstance(cell.genome, time * (1.8 + animSpeed * 1.1) + idx * 0.7, animSpeed, 0);
@@ -1842,6 +2379,7 @@ export class CreatureStudioRenderer {
       pass.setScissorRect(x, y, cellW, cellH);
       pass.setBindGroup(0, cell.frameBindGroup);
       pass.setBindGroup(1, cell.instanceBindGroup);
+      pass.setBindGroup(2, this.dummyShadowBindGroup);
       pass.setVertexBuffer(0, cell.vertexBuffer);
       pass.setIndexBuffer(cell.indexBuffer, 'uint16');
       pass.drawIndexed(cell.indexCount, 1);
@@ -1859,5 +2397,6 @@ export class CreatureStudioRenderer {
       c.instanceBuffer.destroy();
     }
     this.depthTexture?.destroy();
+    this.dummyShadowTex.destroy();
   }
 }

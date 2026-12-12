@@ -1,9 +1,11 @@
 struct FrameUniforms {
   viewProj: mat4x4<f32>,
   invViewProj: mat4x4<f32>,
+  lightViewProj: mat4x4<f32>,
   cameraPos: vec4<f32>,
   sunDir: vec4<f32>,
   fogColor: vec4<f32>,
+  lanternLight: vec4<f32>, // xyz = world pos, w = intensity
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -105,10 +107,22 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let foamNoise = vnoise(p * 1.9 + vec2<f32>(t * 0.45, t * 0.35));
   let shorePulse = sin(in.depth * 14.0 - t * 2.8) * 0.5 + 0.5;
   let foamMask = (1.0 - smoothstep(0.0, 0.62, in.depth)) * smoothstep(0.32, 0.72, foamNoise + shorePulse * 0.35);
-  let foamCol = mix(vec3<f32>(0.55, 0.75, 0.78), vec3<f32>(0.92, 0.98, 1.0), dayFactor);
+  let foamCol = mix(vec3<f32>(0.10, 0.15, 0.22), vec3<f32>(0.92, 0.98, 1.0), dayFactor);
 
-  var col = mix(baseWater * (0.42 + 0.58 * dayFactor) + sssCol, skyRefl, fresnel * 0.78) + sunCol * spec * 1.35;
+  var col = mix(baseWater * (0.12 + 0.88 * dayFactor) + sssCol, skyRefl, fresnel * 0.78) + sunCol * spec * 1.35;
   col = mix(col, foamCol, clamp(foamMask * 0.82, 0.0, 1.0));
+
+  // Warm lantern reflection & water illumination
+  if (frame.lanternLight.w > 0.01) {
+    let toL = frame.lanternLight.xyz - in.worldPos;
+    let dL = length(toL);
+    let atten = frame.lanternLight.w / (1.0 + dL * dL * 0.0085 + dL * 0.035);
+    let rangeFade = 1.0 - smoothstep(34.0, 62.0, dL);
+    let lDir = toL / max(0.001, dL);
+    let hL = normalize(lDir + viewDir);
+    let lSpec = pow(max(dot(n, hL), 0.0001), 42.0);
+    col += vec3<f32>(1.0, 0.78, 0.44) * min(2.2, atten * rangeFade * (0.34 + 1.05 * lSpec));
+  }
 
   let abyssDepth = clamp(-frame.cameraPos.y / 36.0, 0.0, 1.0);
   let hadalDepth = clamp((-frame.cameraPos.y - 26.0) / 36.0, 0.0, 1.0);

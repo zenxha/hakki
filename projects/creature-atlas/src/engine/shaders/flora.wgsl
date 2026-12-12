@@ -1,9 +1,11 @@
 struct FrameUniforms {
   viewProj: mat4x4<f32>,
   invViewProj: mat4x4<f32>,
+  lightViewProj: mat4x4<f32>,
   cameraPos: vec4<f32>,
   sunDir: vec4<f32>,
   fogColor: vec4<f32>,
+  lanternLight: vec4<f32>, // xyz = world pos, w = intensity
 };
 
 struct FloraInstance {
@@ -51,6 +53,8 @@ fn swayFreqFor(kind: f32) -> f32 {
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var<storage, read> instances: array<FloraInstance>;
+@group(2) @binding(0) var shadowMap: texture_depth_2d;
+@group(2) @binding(1) var shadowSampler: sampler_comparison;
 
 struct VertexIn {
   @location(0) pos: vec3<f32>,
@@ -66,8 +70,13 @@ struct VertexOut {
   @location(3) @interpolate(flat) instIdx: u32,
 };
 
-@vertex
-fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
+struct FloraWorldPos {
+  wp: vec3<f32>,
+  wn: vec3<f32>,
+  tip: f32,
+};
+
+fn computeFloraWorldPos(in: VertexIn, instIdx: u32) -> FloraWorldPos {
   let inst = instances[instIdx];
   let t = frame.cameraPos.w;
   let yaw = inst.extra.x;
@@ -107,16 +116,46 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   let rx = lp.x * cy - lp.z * sy;
   let rz = lp.x * sy + lp.z * cy;
   let wp = vec3<f32>(rx, lp.y, rz) + inst.posScale.xyz;
-
   let wn = normalize(vec3<f32>(mn.x * cy - mn.z * sy, mn.y, mn.x * sy + mn.z * cy));
+  return FloraWorldPos(wp, wn, tip);
+}
 
+@vertex
+fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
+  let fw = computeFloraWorldPos(in, instIdx);
   var out: VertexOut;
-  out.clipPos = frame.viewProj * vec4<f32>(wp, 1.0);
-  out.worldPos = wp;
-  out.normal = wn;
-  out.tipMask = tip;
+  out.clipPos = frame.viewProj * vec4<f32>(fw.wp, 1.0);
+  out.worldPos = fw.wp;
+  out.normal = fw.wn;
+  out.tipMask = fw.tip;
   out.instIdx = instIdx;
   return out;
+}
+
+@vertex
+fn vs_shadow(in: VertexIn, @builtin(instance_index) instIdx: u32) -> @builtin(position) vec4<f32> {
+  let fw = computeFloraWorldPos(in, instIdx);
+  return frame.lightViewProj * vec4<f32>(fw.wp, 1.0);
+}
+
+fn sampleFloraShadow(worldPos: vec3<f32>, n: vec3<f32>, sun: vec3<f32>, dayFactor: f32) -> f32 {
+  let biased = worldPos + n * 0.22 + sun * 0.16;
+  let ls = frame.lightViewProj * vec4<f32>(biased, 1.0);
+  let ndc = ls.xyz / max(0.0001, ls.w);
+  let rawUv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let uv = clamp(rawUv, vec2<f32>(0.002), vec2<f32>(0.998));
+  let depth = clamp(ndc.z - 0.0014, 0.0, 1.0);
+  let t = 1.0 / 2048.0;
+
+  var acc = textureSampleCompare(shadowMap, shadowSampler, uv, depth) * 0.28;
+  acc += textureSampleCompare(shadowMap, shadowSampler, uv + vec2<f32>(t * 1.4, t * 1.4), depth) * 0.18;
+  acc += textureSampleCompare(shadowMap, shadowSampler, uv + vec2<f32>(-t * 1.4, t * 1.4), depth) * 0.18;
+  acc += textureSampleCompare(shadowMap, shadowSampler, uv + vec2<f32>(t * 1.4, -t * 1.4), depth) * 0.18;
+  acc += textureSampleCompare(shadowMap, shadowSampler, uv + vec2<f32>(-t * 1.4, -t * 1.4), depth) * 0.18;
+
+  let edgeDist = max(abs(ndc.x), abs(ndc.y));
+  let inRange = (1.0 - smoothstep(0.84, 0.99, edgeDist)) * f32(ndc.z >= 0.0 && ndc.z <= 1.0);
+  return mix(1.0, acc, inRange * dayFactor);
 }
 
 fn hash2(p: vec2<f32>) -> f32 {
@@ -179,15 +218,37 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   }
 
   let waterLightAtten = clamp(exp(min(0.0, in.worldPos.y) * 0.042), 0.12, 1.0);
-  let ambient = mix(vec3<f32>(0.10, 0.14, 0.22), vec3<f32>(0.28, 0.34, 0.42), dayFactor) * waterLightAtten;
-  let litBase = baseCol * (ambient + ndl * 0.85 * waterLightAtten);
-  let night = max(1.3 - dayFactor * 0.65, smoothstep(-3.0, -34.0, in.worldPos.y) * 1.85);
+  let shadow = sampleFloraShadow(in.worldPos, n, sun, dayFactor);
+  let ambient = mix(vec3<f32>(0.018, 0.026, 0.046), vec3<f32>(0.19, 0.25, 0.32), dayFactor) * waterLightAtten;
+  let sunLight = mix(vec3<f32>(0.024, 0.036, 0.068), vec3<f32>(1.04, 0.98, 0.88), dayFactor) * ndl * waterLightAtten * mix(1.0, shadow, dayFactor);
+
+  // Dynamic warm lantern point light illuminates dark trees & foliage at night
+  var lanternContrib = vec3<f32>(0.0);
+  if (frame.lanternLight.w > 0.01) {
+    let toL = frame.lanternLight.xyz - in.worldPos;
+    let dL = length(toL);
+    let atten = frame.lanternLight.w / (1.0 + dL * dL * 0.0085 + dL * 0.035);
+    let rangeFade = 1.0 - smoothstep(34.0, 62.0, dL);
+    let lDir = toL / max(0.001, dL);
+    let lWrap = clamp((dot(n, lDir) + 0.48) / 1.48, 0.0, 1.0);
+    let flicker = 0.96 + 0.04 * sin(frame.cameraPos.w * 9.5) * cos(frame.cameraPos.w * 14.3);
+    let rawL = atten * rangeFade * (0.32 + 0.68 * lWrap) * flicker * 1.65;
+    lanternContrib = vec3<f32>(1.0, 0.78, 0.44) * min(2.4, rawL);
+  }
+
+  let litBase = baseCol * (ambient + sunLight * 0.88 + lanternContrib);
+  let night = max(1.15 - dayFactor * 0.65, smoothstep(-3.0, -34.0, in.worldPos.y) * 1.85);
   var glowMask = in.tipMask;
   if (kind > 7.5 && kind < 17.5) {
-    // Bark stays dark; pods pulse slowly, each tree on its own phase.
-    glowMask = max(0.0, in.tipMask - 0.25) * 1.2;
+    // Only explicit emissive pods/rings/caps glow brightly; regular leafy canopies stay dark at night
+    let id = kindId(kind);
     if (in.tipMask > 1.05) {
-      glowMask *= 0.85 + 0.15 * sin(frame.cameraPos.w * 1.7 + inst.extra.y * 3.0 + in.worldPos.y);
+      glowMask = (in.tipMask - 0.55) * (0.85 + 0.15 * sin(frame.cameraPos.w * 1.7 + inst.extra.y * 3.0 + in.worldPos.y));
+    } else if (id == 14u) {
+      // Bellcap drifter fungal cap glows softly
+      glowMask = max(0.0, in.tipMask - 0.35) * 0.9;
+    } else {
+      glowMask = 0.0;
     }
   }
   let glow = inst.colorGlow.rgb * glowMask * inst.colorGlow.w * night + veinGlow * night;

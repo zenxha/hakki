@@ -1,9 +1,11 @@
 struct FrameUniforms {
   viewProj: mat4x4<f32>,
   invViewProj: mat4x4<f32>,
+  lightViewProj: mat4x4<f32>,
   cameraPos: vec4<f32>,
   sunDir: vec4<f32>,
   fogColor: vec4<f32>,
+  lanternLight: vec4<f32>,
 };
 
 struct GibInstance {
@@ -79,9 +81,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   // Mix outer creature skin and torn inner flesh/ichor
   let splitMask = smoothstep(-0.15, 0.22, in.localPos.y + in.localPos.x * 0.4);
   let albedo = mix(g.colorB.rgb, g.colorA.rgb, splitMask);
-  let ndl = max(dot(n, sun), 0.0);
-  let ambient = mix(vec3<f32>(0.12, 0.16, 0.24), vec3<f32>(0.32, 0.36, 0.44), dayFactor);
-  var col = albedo * (ambient + ndl * 0.9) + g.colorB.rgb * 0.14;
+  let ndl = max(dot(n, sun), 0.0) * dayFactor;
+  let ambient = mix(vec3<f32>(0.025, 0.036, 0.062), vec3<f32>(0.32, 0.36, 0.44), dayFactor);
+  var lanternContrib = vec3<f32>(0.0);
+  if (frame.lanternLight.w > 0.01) {
+    let toL = frame.lanternLight.xyz - in.worldPos;
+    let dL = length(toL);
+    let atten = frame.lanternLight.w / (1.0 + dL * dL * 0.0085 + dL * 0.035);
+    lanternContrib = vec3<f32>(1.0, 0.78, 0.44) * min(2.2, atten * (1.0 - smoothstep(34.0, 62.0, dL)) * 1.5);
+  }
+  var col = albedo * (ambient + ndl * 0.9 + lanternContrib) + g.colorB.rgb * (0.04 + 0.10 * dayFactor);
 
   let dist = length(in.worldPos - frame.cameraPos.xyz);
   let underwaterCam = frame.cameraPos.y < 0.0;

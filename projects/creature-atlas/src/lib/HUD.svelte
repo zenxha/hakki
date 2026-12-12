@@ -33,6 +33,7 @@
     phoneHomeIndex: number;
     mapZoomIdx: number;
     clockEditing: boolean;
+    lanternPlacedDist: number | null;
     isZooming: boolean;
     isCrouching: boolean;
     isSprinting: boolean;
@@ -73,6 +74,7 @@
     phoneHomeIndex,
     mapZoomIdx,
     clockEditing,
+    lanternPlacedDist,
     isZooming,
     isCrouching,
     isSprinting,
@@ -189,6 +191,12 @@
               <span class="beh-pill" class:angry={target.creature.behavior === 'enraged'}>{target.creature.behavior}</span>
               <span>{g.temperament}</span>
               <span>· {g.habitat}</span>
+              {#if target.creature.isJuvenile}
+                <span class="beh-pill">· juvenile</span>
+              {/if}
+              {#if g.activityCycle === 'nocturnal'}
+                <span class="beh-pill">· nocturnal</span>
+              {/if}
               {#if g.isGargantuan}
                 <span class="beh-pill">· gargantuan</span>
               {/if}
@@ -223,6 +231,12 @@
           <span class="stance sprint">GRAPPLED · M2 / Shift Reel · Space Detach</span>
         {:else if activeWeapon === 'guitar'}
           <span class="stance sprint">GUITAR · Aim Pitch = Fret · M1 Strum · M2 Riff · Shift Power{guitarNote ? ` · [${guitarNote}]` : ''}</span>
+        {:else if activeWeapon === 'lantern'}
+          {#if lanternPlacedDist !== null}
+            <span class="stance sprint">LANTERN PLACED ({lanternPlacedDist.toFixed(0)}m) · M1 / M2 / R Recall</span>
+          {:else}
+            <span class="stance sprint">LANTERN · M1 Place Down · Lights Caves & Night</span>
+          {/if}
         {:else if activeWeapon === 'phone'}
           {#if phoneApp === 'home'}
             <span class="stance sprint">PHONE HOME · M1 Open ({selectedHomeApp.label}) · M2 Cycle</span>
@@ -244,8 +258,11 @@
         {:else if isSprinting}
           <span class="stance sprint">SPRINTING</span>
         {/if}
+        {#if lanternPlacedDist !== null && activeWeapon !== 'lantern'}
+          <span class="stance stealth">LANTERN LIT ({lanternPlacedDist.toFixed(0)}m) · R Recall</span>
+        {/if}
         {#if !pointerLocked}
-          <span class="click-hint">Click world to engage · 1-7 tools · Esc Menu · Tab Atlas</span>
+          <span class="click-hint">Click world to engage · 1-8 tools · Esc Menu · Tab Atlas</span>
         {/if}
       </div>
 

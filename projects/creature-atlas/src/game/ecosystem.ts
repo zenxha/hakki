@@ -1,4 +1,5 @@
 import { bioSynth } from '../audio/bioSynth';
+import { getActiveTreeColliders, type TreeCollider } from '../engine/floraMesh';
 import { type BiomeId, sampleTerrain, sampleTerrainDensity, WATER_LEVEL } from '../procgen/biomes';
 import { type BehaviorState, type CreatureGenome, generateRegionalSpecies } from '../procgen/genome';
 import { buildCreatureMesh, type ProceduralMesh } from '../procgen/meshBuilder';
@@ -46,18 +47,26 @@ function isSeafloorDweller(g: CreatureGenome): boolean {
   return g.habitat === 'aquatic' && g.locomotion !== 'swim';
 }
 
+function getNightness(timeOfDay: number): number {
+  const sunAngle = (timeOfDay - 0.05) * Math.PI * 2;
+  const sunY = Math.sin(sunAngle);
+  return Math.max(0, Math.min(1, (0.08 - sunY) / 0.24));
+}
+
 function getFlyerMinClearY(
   g: CreatureGenome,
   mesh: ProceduralMesh,
   terrainY: number,
   allowPerch = false,
+  scale = 1.0,
 ): number {
   const groundRef = Math.max(WATER_LEVEL, terrainY);
+  const gOff = mesh.groundOffset * scale;
   if (allowPerch && terrainY >= WATER_LEVEL + 0.25 && g.bodyPlan === 'glider' && g.limbPairs > 0 && !g.isGargantuan) {
-    return terrainY + mesh.groundOffset;
+    return terrainY + gOff;
   }
   const margin = g.isGargantuan ? 1.45 : g.bodyPlan === 'jelly' ? 0.65 : 0.42;
-  return groundRef + mesh.groundOffset + margin;
+  return groundRef + gOff + margin;
 }
 
 function getPreferredFlyerBand(
@@ -65,8 +74,9 @@ function getPreferredFlyerBand(
   mesh: ProceduralMesh,
   terrainY: number,
   altBias: number,
+  scale = 1.0,
 ): { center: number; minPref: number; maxPref: number } {
-  const groundRef = Math.max(WATER_LEVEL, terrainY) + mesh.groundOffset;
+  const groundRef = Math.max(WATER_LEVEL, terrainY) + mesh.groundOffset * scale;
   const isLowCoastalSkimmer =
     terrainY < WATER_LEVEL &&
     !g.isGargantuan &&
@@ -94,7 +104,9 @@ function getSurfaceTargetY(
   terrainY: number,
   phase: number,
   climbOffset = 0,
+  scale = 1.0,
 ): number {
+  const gOff = mesh.groundOffset * scale;
   if (g.locomotion === 'hover') {
     if (terrainY < WATER_LEVEL) {
       const isLowCoastalSkimmer =
@@ -103,23 +115,23 @@ function getSurfaceTargetY(
         g.hoverHeight < 4.8 &&
         climbOffset < 0.5;
       if (isLowCoastalSkimmer) {
-        return WATER_LEVEL + mesh.groundOffset + 0.85 + Math.sin(phase * 1.2) * 0.2;
+        return WATER_LEVEL + gOff + 0.85 + Math.sin(phase * 1.2) * 0.2;
       }
-      return WATER_LEVEL + mesh.groundOffset + g.hoverHeight + climbOffset;
+      return WATER_LEVEL + gOff + g.hoverHeight + climbOffset;
     }
-    return terrainY + mesh.groundOffset + g.hoverHeight + climbOffset;
+    return terrainY + gOff + g.hoverHeight + climbOffset;
   }
   if (isSeafloorDweller(g)) {
-    return Math.min(WATER_LEVEL - 0.55, terrainY + mesh.groundOffset);
+    return Math.min(WATER_LEVEL - 0.55, terrainY + gOff);
   }
   if (g.habitat === 'amphibious' && terrainY < WATER_LEVEL - 0.35) {
-    return Math.max(WATER_LEVEL - 0.72, terrainY) + mesh.groundOffset;
+    return Math.max(WATER_LEVEL - 0.72, terrainY) + gOff;
   }
   if (terrainY < WATER_LEVEL - 0.5) {
     // Terrestrial creature briefly wading/swimming back toward shore buoys near surface
-    return WATER_LEVEL - 0.45 + mesh.groundOffset * 0.5 + Math.sin(phase * 1.4) * 0.08;
+    return WATER_LEVEL - 0.45 + gOff * 0.5 + Math.sin(phase * 1.4) * 0.08;
   }
-  return terrainY + mesh.groundOffset;
+  return terrainY + gOff;
 }
 
 export interface CreatureEntity {
@@ -142,11 +154,21 @@ export interface CreatureEntity {
   preferredAltOffset: number;
   headYaw: number;
   headPitch: number;
-  limbPose: number; // -1: jelly tentacles, 0: ground/perched, 0..1: aerial tucked, 1..2: aerial talon-strike
+  limbPose: number; // -2: sleeping curled, -1: jelly tentacles, 0: ground/perched, 0..1: aerial tucked, 1..2: aerial talon-strike
   injuredSide: number; // -1 or +1 asymmetric limp/wing-droop side
   bleedTimer: number;
   stumbleTimer: number;
+  isJuvenile: boolean;
+  juvenileScale: number; // 1.0 for adults, ~0.46..0.58 for juveniles
+  parentUid: number; // 0 for adults, parent uid for juveniles
+  sleepAmt: number; // 0..1 smooth sleep pose blend
+  turnBend: number; // -1..+1 smooth spine curvature during turns
   scanHighlight: number;
+  hasTreePerch: boolean;
+  perchX: number;
+  perchY: number;
+  perchZ: number;
+  glowRippleCooldown: number;
 
   alertTimer: number;
   fleeElapsed: number;
@@ -210,11 +232,11 @@ export class EcosystemSim {
   private rng = createRng(12345);
   private lastCryAt = 0;
 
-  constructor(worldSeed: number, spawnCenter: { x: number; z: number }) {
+  constructor(worldSeed: number, spawnCenter: { x: number; z: number }, initialTimeOfDay = 0.24) {
     this.worldSeed = worldSeed;
     this.rng = createRng(worldSeed ^ 0x9e3779b9);
 
-    this.populateAround(spawnCenter.x, spawnCenter.z, 34, 28);
+    this.populateAround(spawnCenter.x, spawnCenter.z, 34, 28, initialTimeOfDay);
   }
 
   getMesh(genome: CreatureGenome): ProceduralMesh {
@@ -235,6 +257,7 @@ export class EcosystemSim {
     anomaly = false,
     slotBase = 0,
     abyssTier: 0 | 1 | 2 = 0,
+    nocturnal = false,
   ): CreatureGenome {
     const rx = Math.floor(x / REGION_SIZE);
     const rz = Math.floor(z / REGION_SIZE);
@@ -244,6 +267,7 @@ export class EcosystemSim {
       gargantuan,
       anomaly,
       abyssTier,
+      nocturnal,
     });
   }
 
@@ -280,7 +304,14 @@ export class EcosystemSim {
     }
   }
 
-  private spawnLandGroup(cx: number, cz: number, minR: number, maxR: number, gargantuan = false): number {
+  private spawnLandGroup(
+    cx: number,
+    cz: number,
+    minR: number,
+    maxR: number,
+    gargantuan = false,
+    nightness = 0,
+  ): number {
     for (let attempt = 0; attempt < 12; attempt++) {
       const ang = this.rng() * Math.PI * 2;
       const dist = minR + this.rng() * (maxR - minR);
@@ -290,27 +321,44 @@ export class EcosystemSim {
 
       if (sample.height < WATER_LEVEL - 0.25 && sample.biome !== 'tidal') continue;
 
-      const genome = this.pickRegionalSpecies(x, z, sample.biome, false, gargantuan);
+      const wantNocturnal = !gargantuan && nightness > 0.35 && this.rng() < 0.32 + nightness * 0.34;
+      const genome = this.pickRegionalSpecies(x, z, sample.biome, false, gargantuan, false, 0, 0, wantNocturnal);
       if (genome.locomotion !== 'hover' && sample.height < WATER_LEVEL + 0.02) continue;
 
       const mesh = this.getMesh(genome);
       const baseYaw = this.rng() * Math.PI * 2;
       const leaderPhase = this.rng() * Math.PI * 2;
       const y = getSurfaceTargetY(genome, mesh, sample.height, leaderPhase);
-      this.pushEntity(genome, x, y, z, y, baseYaw, leaderPhase);
+      const leaderUid = this.pushEntity(genome, x, y, z, y, baseYaw, leaderPhase);
 
-      const groupCount = this.getGroupTargetSize(genome);
+      let groupCount = this.getGroupTargetSize(genome);
+      // Solitary parents occasionally spawn with 1 child; family groups often include 1-2 juveniles
+      const hasFamily = !gargantuan && !genome.unindexable && this.rng() < (groupCount > 1 ? 0.42 : 0.16);
+      if (hasFamily && groupCount === 1) groupCount = 2;
+      const juvenileCount = hasFamily ? (groupCount >= 4 && this.rng() < 0.45 ? 2 : 1) : 0;
+
       let spawned = 1;
       for (let k = 1; k < groupCount; k++) {
+        const isJuv = k >= groupCount - juvenileCount;
+        const juvScale = isJuv ? 0.46 + this.rng() * 0.12 : 1.0;
         const offAng = this.rng() * Math.PI * 2;
-        const offDist = 3.2 + this.rng() * 7.8;
+        const offDist = isJuv ? 1.8 + this.rng() * 2.8 : 3.2 + this.rng() * 7.8;
         const mx = x + Math.cos(offAng) * offDist;
         const mz = z + Math.sin(offAng) * offDist;
         const mSample = sampleTerrain(mx, mz, this.worldSeed);
         if (genome.locomotion !== 'hover' && mSample.height < WATER_LEVEL + 0.02) continue;
         const mPhase = leaderPhase + (this.rng() - 0.5) * 1.4;
-        const my = getSurfaceTargetY(genome, mesh, mSample.height, mPhase);
-        this.pushEntity(genome, mx, my, mz, my, baseYaw + (this.rng() - 0.5) * 0.45, mPhase);
+        const my = getSurfaceTargetY(genome, mesh, mSample.height, mPhase, 0, juvScale);
+        this.pushEntity(
+          genome,
+          mx,
+          my,
+          mz,
+          my,
+          baseYaw + (this.rng() - 0.5) * 0.45,
+          mPhase,
+          isJuv ? { parentUid: leaderUid, juvenileScale: juvScale } : undefined,
+        );
         spawned++;
       }
       return spawned;
@@ -419,7 +467,15 @@ export class EcosystemSim {
     return deepest;
   }
 
-  private spawnAquaticGroup(cx: number, cz: number, minR: number, maxR: number, gargantuan = false, giantSlot = 0): number {
+  private spawnAquaticGroup(
+    cx: number,
+    cz: number,
+    minR: number,
+    maxR: number,
+    gargantuan = false,
+    giantSlot = 0,
+    nightness = 0,
+  ): number {
     if (gargantuan) {
       // Sample multiple points and strongly favor the deepest trenches available
       const candidates: Array<{ x: number; z: number; sample: ReturnType<typeof sampleTerrain>; depth: number }> = [];
@@ -459,7 +515,18 @@ export class EcosystemSim {
       if (waterDepth < 1.5) continue;
 
       const abyssTier: 0 | 1 | 2 = waterDepth >= 36 ? 2 : waterDepth >= 14 ? 1 : 0;
-      const genome = this.pickRegionalSpecies(x, z, sample.biome, true, false, false, abyssTier > 0 ? 8 : 0, abyssTier);
+      const wantNocturnal = abyssTier === 0 && nightness > 0.35 && this.rng() < 0.25 + nightness * 0.28;
+      const genome = this.pickRegionalSpecies(
+        x,
+        z,
+        sample.biome,
+        true,
+        false,
+        false,
+        abyssTier > 0 ? 8 : 0,
+        abyssTier,
+        wantNocturnal,
+      );
       const mesh = this.getMesh(genome);
       const benthic = isSeafloorDweller(genome);
       const minSub = sample.height + 0.85;
@@ -470,13 +537,19 @@ export class EcosystemSim {
         ? getSurfaceTargetY(genome, mesh, sample.height, leaderPhase)
         : minSub + this.rng() * Math.max(0.2, safeMaxSub - minSub);
       const baseYaw = this.rng() * Math.PI * 2;
-      this.pushEntity(genome, x, swimY, z, swimY, baseYaw, leaderPhase);
+      const leaderUid = this.pushEntity(genome, x, swimY, z, swimY, baseYaw, leaderPhase);
 
-      const groupCount = this.getGroupTargetSize(genome);
+      let groupCount = this.getGroupTargetSize(genome);
+      const hasFamily = this.rng() < (groupCount > 1 ? 0.36 : 0.14);
+      if (hasFamily && groupCount === 1) groupCount = 2;
+      const juvenileCount = hasFamily ? (groupCount >= 4 && this.rng() < 0.4 ? 2 : 1) : 0;
+
       let spawned = 1;
       for (let k = 1; k < groupCount; k++) {
+        const isJuv = k >= groupCount - juvenileCount;
+        const juvScale = isJuv ? 0.46 + this.rng() * 0.12 : 1.0;
         const offAng = this.rng() * Math.PI * 2;
-        const offDist = 2.6 + this.rng() * 6.5;
+        const offDist = isJuv ? 1.6 + this.rng() * 2.4 : 2.6 + this.rng() * 6.5;
         const mx = x + Math.cos(offAng) * offDist;
         const mz = z + Math.sin(offAng) * offDist;
         const mSample = sampleTerrain(mx, mz, this.worldSeed);
@@ -485,7 +558,7 @@ export class EcosystemSim {
         const mMin = mSample.height + 0.75;
         const mMax = WATER_LEVEL - 0.55;
         const mSwimY = benthic
-          ? getSurfaceTargetY(genome, mesh, mSample.height, mPhase)
+          ? getSurfaceTargetY(genome, mesh, mSample.height, mPhase, 0, juvScale)
           : Math.min(mMax, Math.max(mMin, swimY + (this.rng() - 0.5) * 1.4));
         this.pushEntity(
           genome,
@@ -495,6 +568,7 @@ export class EcosystemSim {
           mSwimY,
           baseYaw + (this.rng() - 0.5) * 0.4,
           mPhase,
+          isJuv ? { parentUid: leaderUid, juvenileScale: juvScale } : undefined,
         );
         spawned++;
       }
@@ -511,9 +585,13 @@ export class EcosystemSim {
     targetDepthY: number,
     initialYaw?: number,
     initialPhase?: number,
-  ): void {
+    juvenile?: { parentUid: number; juvenileScale: number },
+  ): number {
     const yaw = initialYaw ?? this.rng() * Math.PI * 2;
     const uid = this.nextUid++;
+    const isJuvenile = Boolean(juvenile);
+    const juvenileScale = juvenile?.juvenileScale ?? 1.0;
+    const maxHp = isJuvenile ? Math.max(15, Math.round(genome.maxHp * 0.45)) : genome.maxHp;
     this.creatures.push({
       uid,
       genome,
@@ -541,14 +619,24 @@ export class EcosystemSim {
       injuredSide: uid % 2 === 0 ? 1 : -1,
       bleedTimer: 0.4 + this.rng() * 0.5,
       stumbleTimer: 0,
+      isJuvenile,
+      juvenileScale,
+      parentUid: juvenile?.parentUid ?? 0,
+      sleepAmt: 0,
+      turnBend: 0,
       scanHighlight: 0,
+      hasTreePerch: false,
+      perchX: 0,
+      perchY: 0,
+      perchZ: 0,
+      glowRippleCooldown: 0,
       alertTimer: 0,
       fleeElapsed: 0,
       fleeSpread: ((uid % 11) / 10 - 0.5) * 0.78,
       fleeSpeedMult: 0.88 + (uid % 7) * 0.045,
       coastTurnBias: uid % 2 === 0 ? 1 : -1,
-      hp: genome.maxHp,
-      maxHp: genome.maxHp,
+      hp: maxHp,
+      maxHp,
       knockVx: 0,
       knockVy: 0,
       knockVz: 0,
@@ -557,28 +645,30 @@ export class EcosystemSim {
       attackCooldown: 0,
       dead: false,
     });
+    return uid;
   }
 
-  private populateAround(px: number, pz: number, landTarget: number, aquaTarget: number): void {
+  private populateAround(px: number, pz: number, landTarget: number, aquaTarget: number, timeOfDay = 0.24): void {
+    const nightness = getNightness(timeOfDay);
     let landCount = 0;
     let safety = 0;
     while (landCount < landTarget && safety++ < landTarget * 2) {
-      landCount += this.spawnLandGroup(px, pz, 14, 92, false);
+      landCount += this.spawnLandGroup(px, pz, 14, 92, false, nightness);
     }
     let aquaCount = 0;
     safety = 0;
     while (aquaCount < aquaTarget && safety++ < aquaTarget * 3) {
-      aquaCount += this.spawnAquaticGroup(px, pz, 14, 96, false);
+      aquaCount += this.spawnAquaticGroup(px, pz, 14, 96, false, 0, nightness);
     }
     // Independently spawn 1 rare land gargantuan and 1..3 deep-ocean aquatic gargantuans depending on abyss depth
-    this.spawnLandGroup(px, pz, 74, 112, true);
+    this.spawnLandGroup(px, pz, 74, 112, true, nightness);
     const deepestOcean = this.estimateMaxOceanDepthNear(px, pz, 92);
     const initialAquaGiants = deepestOcean >= 46 ? 3 : deepestOcean >= 28 ? 2 : 1;
     for (let gIdx = 0; gIdx < initialAquaGiants; gIdx++) {
-      this.spawnAquaticGroup(px, pz, 62, 114, true, gIdx);
+      this.spawnAquaticGroup(px, pz, 62, 114, true, gIdx, nightness);
     }
-    // Very rare solitary unindexable figure spawns occasionally at far distance
-    if (this.rng() < 0.16) {
+    // Very rare solitary unindexable figure spawns occasionally at far distance (more likely at night)
+    if (this.rng() < (nightness > 0.5 ? 0.28 : 0.14)) {
       this.spawnAnomalyOne(px, pz, 56, 98);
     }
   }
@@ -614,8 +704,8 @@ export class EcosystemSim {
         stretchZ: 0.7 + Math.random() * 1.2,
         colorA: useFlesh ? [0.68, 0.12, 0.16] : g.colorA,
         colorB: useFlesh ? g.glowColor : [0.58, 0.10, 0.14],
-        life: 6.5,
-        maxLife: 6.5,
+        life: 14.0,
+        maxLife: 14.0,
       });
     }
     if (this.gibs.length > 240) {
@@ -709,7 +799,7 @@ export class EcosystemSim {
     if (idx === -1) return null;
     const c = this.creatures[idx];
 
-    const mass = 0.65 + c.genome.size * 0.62;
+    const mass = (0.65 + c.genome.size * 0.62) * c.juvenileScale;
     c.hp = Math.max(0, c.hp - damage);
     c.hitFlash = 1.0;
     c.knockVx += impulse[0] / mass;
@@ -717,6 +807,18 @@ export class EcosystemSim {
     c.knockVz += impulse[2] / mass;
     c.roll += (Math.random() - 0.5) * 0.9;
     c.pitch -= 0.28;
+
+    // Protective parent immediately enrages to defend an attacked child!
+    if (c.isJuvenile && c.parentUid > 0) {
+      const parent = this.creatures.find((item) => item.uid === c.parentUid && !item.dead);
+      if (parent && parent.genome.temperament !== '???') {
+        parent.behavior = 'enraged';
+        parent.enragedTimer = 14.0;
+        parent.stateTimer = 14.0;
+        parent.callPulse = 1.0;
+        this.tryPlayAmbientCry(parent, 12, time, true);
+      }
+    }
 
     if (c.hp <= 0) {
       c.dead = true;
@@ -738,7 +840,7 @@ export class EcosystemSim {
       // Uncanny figures show no outward panic or aggression when struck
       return { creature: c, reaction: 'fleeing' };
     }
-    const willEnrage = temp === 'territorial' || (temp === 'curious' && Math.random() < 0.65);
+    const willEnrage = !c.isJuvenile && (temp === 'territorial' || (temp === 'curious' && Math.random() < 0.65));
 
     if (willEnrage) {
       c.behavior = 'enraged';
@@ -806,7 +908,9 @@ export class EcosystemSim {
     playerSpeed: number,
     isCrouching: boolean,
     onPlayerHit?: (ev: PlayerHitEvent) => void,
+    timeOfDay = 0.24,
   ): void {
+    const nightness = getNightness(timeOfDay);
     // Update physical gib pieces
     for (let i = this.gibs.length - 1; i >= 0; i--) {
       const g = this.gibs[i];
@@ -861,8 +965,15 @@ export class EcosystemSim {
       const c = this.creatures[i];
       const dx = c.x - playerPos.x;
       const dz = c.z - playerPos.z;
+      const dist2 = dx * dx + dz * dz;
       const maxDist = c.genome.isGargantuan ? 156 : 118;
-      if (dx * dx + dz * dz > maxDist * maxDist || c.dead) {
+      // Nocturnal species retreat/despawn sooner when far away in bright daylight
+      const daylightRetreat =
+        nightness < 0.08 &&
+        c.genome.activityCycle === 'nocturnal' &&
+        !c.genome.unindexable &&
+        dist2 > 52 * 52;
+      if (dist2 > maxDist * maxDist || c.dead || daylightRetreat) {
         this.creatures.splice(i, 1);
       } else {
         if (c.genome.isGargantuan) {
@@ -877,31 +988,52 @@ export class EcosystemSim {
 
     let safety = 0;
     while (landCount < 34 && safety++ < 12) {
-      const added = this.spawnLandGroup(playerPos.x, playerPos.z, 52, 102, false);
+      const added = this.spawnLandGroup(playerPos.x, playerPos.z, 52, 102, false, nightness);
       if (added > 0) landCount += added;
     }
     safety = 0;
     while (aquaCount < 28 && safety++ < 20) {
-      const added = this.spawnAquaticGroup(playerPos.x, playerPos.z, 35, 98, false);
+      const added = this.spawnAquaticGroup(playerPos.x, playerPos.z, 35, 98, false, 0, nightness);
       if (added > 0) aquaCount += added;
     }
 
     // Independently spawn rare land gargantuans and depth-scaled deep-ocean aquatic gargantuans
     if (landGiantCount < 1 && Math.random() < dt * 0.35) {
-      this.spawnLandGroup(playerPos.x, playerPos.z, 72, 114, true);
+      this.spawnLandGroup(playerPos.x, playerPos.z, 72, 114, true, nightness);
     }
     const localMaxDepth = this.estimateMaxOceanDepthNear(playerPos.x, playerPos.z, 92);
     const targetAquaGiants = localMaxDepth >= 46 ? 3 : localMaxDepth >= 28 ? 2 : 1;
     if (aquaGiantCount < targetAquaGiants && Math.random() < dt * (localMaxDepth >= 36 ? 0.85 : 0.48)) {
-      this.spawnAquaticGroup(playerPos.x, playerPos.z, 62, 116, true, aquaGiantCount);
+      this.spawnAquaticGroup(playerPos.x, playerPos.z, 62, 116, true, aquaGiantCount, nightness);
     }
 
-    // Very rare solitary unindexable figure spawn far away (56..98m)
-    if (anomalyCount < 1 && Math.random() < dt * 0.025) {
+    // Very rare solitary unindexable figure spawn far away (more likely at night)
+    if (anomalyCount < 1 && Math.random() < dt * (nightness > 0.5 ? 0.045 : 0.022)) {
       this.spawnAnomalyOne(playerPos.x, playerPos.z, 56, 98);
     }
 
     const stealthMult = isCrouching ? 0.52 : playerSpeed > 10 ? 1.35 : 1.0;
+
+    // Gather up to 4 active kill-remains clusters for scavenger foraging
+    const carcassClusters: Array<{ x: number; y: number; z: number; inWater: boolean }> = [];
+    for (let gIdx = 0; gIdx < this.gibs.length && carcassClusters.length < 4; gIdx++) {
+      const gb = this.gibs[gIdx];
+      if (gb.maxLife < 5.0 || gb.life < 1.2) continue;
+      let duplicate = false;
+      for (let k = 0; k < carcassClusters.length; k++) {
+        const cl = carcassClusters[k];
+        if ((gb.x - cl.x) * (gb.x - cl.x) + (gb.z - cl.z) * (gb.z - cl.z) < 36) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (!duplicate) {
+        carcassClusters.push({ x: gb.x, y: gb.y, z: gb.z, inWater: gb.y < WATER_LEVEL - 0.15 });
+      }
+    }
+
+    // Cached nearby canopy trees for winged glider perching
+    const activeTrees: readonly TreeCollider[] = getActiveTreeColliders(playerPos.x, playerPos.z, this.worldSeed);
 
     for (let i = 0; i < this.creatures.length; i++) {
       const c = this.creatures[i];
@@ -912,6 +1044,7 @@ export class EcosystemSim {
       c.stateTimer -= dt;
       c.fleeElapsed = c.behavior === 'fleeing' ? c.fleeElapsed + dt : 0;
       c.callPulse = Math.max(0, c.callPulse - dt * 1.4);
+      c.glowRippleCooldown = Math.max(0, c.glowRippleCooldown - dt);
       c.scanHighlight = Math.max(0, c.scanHighlight - dt * 5.0);
       c.hitFlash = Math.max(0, c.hitFlash - dt * 5.5);
       c.enragedTimer = Math.max(0, c.enragedTimer - dt);
@@ -932,7 +1065,7 @@ export class EcosystemSim {
       if (isFlyer) {
         // Flyers experience aerodynamic drag on knockback and only clamp against real ground/water, not hoverHeight
         c.knockVy *= Math.exp(-3.4 * dt);
-        const minPhysicalY = getFlyerMinClearY(g, mesh, sampleNow.height, true);
+        const minPhysicalY = getFlyerMinClearY(g, mesh, sampleNow.height, true, c.juvenileScale);
         if (c.y < minPhysicalY) {
           c.y = minPhysicalY;
           if (c.knockVy < 0) c.knockVy = 0;
@@ -940,7 +1073,7 @@ export class EcosystemSim {
         }
       } else if (g.habitat !== 'aquatic' || seafloor) {
         c.knockVy -= (seafloor ? 9.5 : 22.0) * dt;
-        const standFloor = getSurfaceTargetY(g, mesh, sampleNow.height, c.phase);
+        const standFloor = getSurfaceTargetY(g, mesh, sampleNow.height, c.phase, 0, c.juvenileScale);
         if (c.y <= standFloor) {
           c.y = standFloor;
           c.knockVy = 0;
@@ -966,6 +1099,7 @@ export class EcosystemSim {
       let nearestRivalDist = 11;
       let alarmedKin: CreatureEntity | null = null;
       let packLeader: CreatureEntity | null = null;
+      let parentEntity: CreatureEntity | null = null;
       let flockCount = 0;
       let flockCenterX = 0;
       let flockCenterZ = 0;
@@ -979,6 +1113,9 @@ export class EcosystemSim {
         if (i === j) continue;
         const other = this.creatures[j];
         if (other.dead) continue;
+        if (c.parentUid > 0 && other.uid === c.parentUid) {
+          parentEntity = other;
+        }
         const dxO = c.x - other.x;
         const dzO = c.z - other.z;
         const d = Math.hypot(dxO, dzO);
@@ -1028,6 +1165,19 @@ export class EcosystemSim {
             packLeader = other;
           }
 
+          // Synchronized bioluminescent pulse wave across nocturnal flocks & deep-ocean schools
+          if (
+            (nightness > 0.42 || c.y < -9.5) &&
+            d < 17 &&
+            other.callPulse > 0.55 &&
+            c.callPulse < 0.08 &&
+            c.glowRippleCooldown <= 0 &&
+            c.behavior !== 'sleeping'
+          ) {
+            c.callPulse = 0.88;
+            c.glowRippleCooldown = 4.0 + (c.uid % 5) * 0.35;
+          }
+
           // Same-species call-and-response greeting
           if (
             d < 11 &&
@@ -1035,7 +1185,8 @@ export class EcosystemSim {
             c.callPulse < 0.05 &&
             c.attackCooldown <= 0 &&
             c.behavior !== 'fleeing' &&
-            c.behavior !== 'enraged'
+            c.behavior !== 'enraged' &&
+            c.behavior !== 'sleeping'
           ) {
             c.behavior = 'calling';
             c.callPulse = 0.85;
@@ -1084,6 +1235,42 @@ export class EcosystemSim {
         }
       }
 
+      // Spontaneous bioluminescent wave-starter in nocturnal flocks & abyssal schools
+      if (
+        (nightness > 0.48 || c.y < -10.5) &&
+        flockCount >= 1 &&
+        c.glowRippleCooldown <= 0 &&
+        c.callPulse < 0.05 &&
+        c.behavior !== 'sleeping' &&
+        this.rng() < dt * 0.09
+      ) {
+        c.callPulse = 0.92;
+        c.glowRippleCooldown = 6.2 + (c.uid % 4) * 0.6;
+      }
+
+      // Scavenger sensing around fresh creature remains (gibs)
+      let nearestCarcass: { x: number; y: number; z: number; inWater: boolean } | null = null;
+      let nearestCarcassDist = 26;
+      const isScavengerSpecies =
+        !g.isGargantuan &&
+        g.temperament !== '???' &&
+        g.temperament !== 'skittish' &&
+        (g.diet === 'pelagic-hunter' ||
+          g.diet === 'lithovore' ||
+          g.temperament === 'territorial' ||
+          g.temperament === 'curious');
+      if (isScavengerSpecies && carcassClusters.length > 0 && c.behavior !== 'sleeping') {
+        for (let k = 0; k < carcassClusters.length; k++) {
+          const cl = carcassClusters[k];
+          if ((g.habitat === 'aquatic') !== cl.inWater) continue;
+          const dc = Math.hypot(cl.x - c.x, cl.z - c.z);
+          if (dc < nearestCarcassDist) {
+            nearestCarcassDist = dc;
+            nearestCarcass = cl;
+          }
+        }
+      }
+
       if (packLeader && packLeader.enragedTimer > 0 && c.enragedTimer <= 0 && distPlayer < 45) {
         c.enragedTimer = 5.0;
       }
@@ -1094,7 +1281,26 @@ export class EcosystemSim {
       let lookTargetZ: number | null = null;
       let headTiltBias = 0;
 
-      if (g.temperament === '???') {
+      const wakeDist = isCrouching ? 2.4 : playerSpeed > 9.5 ? 9.0 : 5.0;
+      const shouldWake =
+        c.behavior === 'sleeping' &&
+        (c.stateTimer <= 0 ||
+          c.enragedTimer > 0 ||
+          c.hitFlash > 0.1 ||
+          distPlayer < wakeDist ||
+          (nearestThreat !== null && nearestThreatDist < 9.5) ||
+          (parentEntity !== null && Math.hypot(parentEntity.x - c.x, parentEntity.z - c.z) > 10));
+      if (shouldWake) {
+        c.behavior = 'wandering';
+        c.stateTimer = 2.0 + this.rng() * 3.0;
+        if (distPlayer < wakeDist || (nearestThreat !== null && nearestThreatDist < 9.5)) {
+          c.alertTimer = 0.25 + this.rng() * 0.25;
+        }
+      }
+
+      if (c.behavior === 'sleeping') {
+        // Deep peaceful rest — stays curled still until timer ends or disturbed
+      } else if (g.temperament === '???') {
         // Silent, eerie figure: body stays still/drifts while only its head tracks a nearby player
         if (distPlayer < 26) {
           lookTargetX = playerPos.x;
@@ -1331,6 +1537,34 @@ export class EcosystemSim {
           this.damageCreature(nearestPrey.uid, 28 + g.size * 14, [px * 9, 4.2, pz * 9], time);
           c.behavior = 'wandering';
         }
+      } else if (nearestCarcass && c.attackCooldown <= 0) {
+        // Scavenger foraging around creature remains!
+        c.hasTreePerch = false;
+        lookTargetX = nearestCarcass.x;
+        lookTargetY = nearestCarcass.y;
+        lookTargetZ = nearestCarcass.z;
+        const carcassYaw = Math.atan2(nearestCarcass.x - c.x, nearestCarcass.z - c.z);
+        if (nearestCarcassDist > 2.6) {
+          c.behavior = 'investigating';
+          c.targetYaw = carcassYaw;
+          c.stateTimer = 2.0;
+          if (isFlyer) {
+            c.targetDepthY =
+              nearestCarcass.y + mesh.groundOffset * c.juvenileScale + (g.limbPairs > 0 ? 0.15 : 1.25);
+          } else if (g.habitat === 'aquatic') {
+            c.targetDepthY = Math.min(WATER_LEVEL - 0.45, Math.max(sampleNow.height + 0.45, nearestCarcass.y + 0.35));
+          }
+        } else {
+          c.behavior = 'grazing';
+          c.targetYaw = carcassYaw;
+          c.stateTimer = 2.6;
+          if (isFlyer && g.limbPairs > 0 && sampleNow.height >= WATER_LEVEL + 0.25) {
+            c.targetDepthY = sampleNow.height + mesh.groundOffset * c.juvenileScale;
+          }
+          if (c.callPulse < 0.05 && this.rng() < dt * 0.28) {
+            c.callPulse = 0.55;
+          }
+        }
       } else {
         // Ambient head-only awareness: passing wildlife glances over at the player without swiveling their whole body!
         const glanceDist = g.isGargantuan ? 34 : 18;
@@ -1341,23 +1575,98 @@ export class EcosystemSim {
         }
         if (c.stateTimer <= 0) {
           const roll = hash2D(c.uid + Math.floor(time * 2), Math.floor(c.x), this.worldSeed);
-          if (roll < 0.22) {
+          // Helper to find a nearby tree canopy perch for winged gliders
+          const findTreePerch = (): { x: number; y: number; z: number } | null => {
+            if (!isFlyer || g.bodyPlan !== 'glider' || g.limbPairs <= 0 || g.isGargantuan) return null;
+            let bestTree: TreeCollider | null = null;
+            let bestD2 = 30 * 30;
+            for (let ti = 0; ti < activeTrees.length; ti++) {
+              const tr = activeTrees[ti];
+              if (tr.canopyRadius < 1.1 || tr.canopyY < WATER_LEVEL + 2.2) continue;
+              const d2 = (tr.x - c.x) * (tr.x - c.x) + (tr.z - c.z) * (tr.z - c.z);
+              if (d2 < bestD2) {
+                bestD2 = d2;
+                bestTree = tr;
+              }
+            }
+            if (!bestTree) return null;
+            const ang = (c.uid * 2.39996) % (Math.PI * 2);
+            const r = bestTree.canopyRadius * 0.42;
+            return {
+              x: bestTree.x + Math.cos(ang) * r,
+              y: bestTree.canopyY + bestTree.canopyRadius * 0.52 + mesh.groundOffset * c.juvenileScale,
+              z: bestTree.z + Math.sin(ang) * r,
+            };
+          };
+
+          // Realistic wildlife sleeping rates: rare in daylight (~2.5%), noticeably more common at night (~16%)
+          // Reversed for nocturnal species (awake at night ~2%, drowsy in daytime ~14%)
+          const canSleepHere =
+            g.bodyPlan !== 'jelly' &&
+            c.hp > c.maxHp * 0.45 &&
+            ((!isFlyer && (g.habitat !== 'aquatic' || seafloor) && sampleNow.height >= WATER_LEVEL + 0.15) ||
+              (isFlyer && g.bodyPlan === 'glider' && g.limbPairs > 0 && !g.isGargantuan && sampleNow.height >= WATER_LEVEL + 0.35));
+          const sleepChance = !canSleepHere
+            ? 0
+            : g.isGargantuan
+              ? nightness > 0.55
+                ? 0.05
+                : 0.008
+              : g.activityCycle === 'nocturnal'
+                ? nightness > 0.45
+                  ? 0.02
+                  : 0.14
+                : nightness > 0.45
+                  ? 0.16 + (c.isJuvenile ? 0.04 : 0)
+                  : 0.025 + (c.isJuvenile ? 0.02 : 0);
+
+          if (roll < sleepChance) {
+            c.behavior = 'sleeping';
+            c.stateTimer = 12.0 + this.rng() * 14.0;
+            c.hasTreePerch = false;
+            if (isFlyer) {
+              const treePerch = findTreePerch();
+              if (treePerch && this.rng() < 0.78) {
+                c.hasTreePerch = true;
+                c.perchX = treePerch.x;
+                c.perchY = treePerch.y;
+                c.perchZ = treePerch.z;
+                c.targetDepthY = treePerch.y;
+                c.targetYaw = Math.atan2(treePerch.x - c.x, treePerch.z - c.z);
+              } else {
+                c.targetDepthY = sampleNow.height + mesh.groundOffset * c.juvenileScale;
+              }
+            }
+          } else if (roll < sleepChance + 0.24) {
             c.behavior = 'grazing';
-            c.stateTimer = 2.5 + this.rng() * 3.5;
+            c.stateTimer = 3.2 + this.rng() * 4.5;
+            c.hasTreePerch = false;
             if (isFlyer) {
               const groundRef = Math.max(WATER_LEVEL, sampleNow.height);
               if (!g.isGargantuan && g.bodyPlan === 'glider') {
-                // Swoop down to skim/forage low or perch on dry land if limbed
-                const canPerch = g.limbPairs > 0 && sampleNow.height >= WATER_LEVEL + 0.35 && this.rng() < 0.45;
-                c.targetDepthY = canPerch
-                  ? sampleNow.height + mesh.groundOffset
-                  : groundRef + mesh.groundOffset + 0.9 + this.rng() * 1.6;
+                const treePerch = findTreePerch();
+                if (treePerch && this.rng() < 0.62) {
+                  c.hasTreePerch = true;
+                  c.perchX = treePerch.x;
+                  c.perchY = treePerch.y;
+                  c.perchZ = treePerch.z;
+                  c.targetDepthY = treePerch.y;
+                  c.targetYaw = Math.atan2(treePerch.x - c.x, treePerch.z - c.z);
+                  c.stateTimer = 6.5 + this.rng() * 7.5;
+                } else {
+                  // Swoop down to skim/forage low or perch on dry land if limbed
+                  const canPerch = g.limbPairs > 0 && sampleNow.height >= WATER_LEVEL + 0.35 && this.rng() < 0.45;
+                  c.targetDepthY = canPerch
+                    ? sampleNow.height + mesh.groundOffset * c.juvenileScale
+                    : groundRef + mesh.groundOffset * c.juvenileScale + 0.9 + this.rng() * 1.6;
+                }
               } else {
-                const band = getPreferredFlyerBand(g, mesh, sampleNow.height, c.preferredAltOffset);
+                const band = getPreferredFlyerBand(g, mesh, sampleNow.height, c.preferredAltOffset, c.juvenileScale);
                 c.targetDepthY = band.minPref + this.rng() * (band.center - band.minPref);
               }
             }
-          } else if (roll < 0.34) {
+          } else if (roll < sleepChance + 0.36) {
+            c.hasTreePerch = false;
             c.behavior = 'calling';
             c.callPulse = 1.0;
             c.stateTimer = 1.6;
@@ -1365,26 +1674,53 @@ export class EcosystemSim {
           } else if (
             g.socialStructure !== 'solitary' &&
             flockCount > 0 &&
-            roll < (g.socialStructure === 'school' || g.socialStructure === 'herd' ? 0.72 : 0.56)
+            roll < (g.socialStructure === 'school' || g.socialStructure === 'herd' ? 0.76 : 0.60)
           ) {
+            c.hasTreePerch = false;
             c.behavior = 'flocking';
             c.stateTimer = 3.2 + this.rng() * 3.8;
           } else {
+            c.hasTreePerch = false;
             c.alertTimer = 0;
             c.behavior = 'wandering';
-            c.targetYaw = c.yaw + (this.rng() - 0.5) * (g.isGargantuan ? 1.1 : 2.1);
-            c.stateTimer = (g.isGargantuan ? 5.0 : 2.5) + this.rng() * 4.5;
+            c.targetYaw = c.yaw + (this.rng() - 0.5) * (g.isGargantuan ? 0.68 : 2.1);
+            c.stateTimer = (g.isGargantuan ? 7.5 : 2.5) + this.rng() * (g.isGargantuan ? 6.0 : 4.5);
             if (g.habitat === 'aquatic' && !seafloor) {
               const minSub = sampleNow.height + (g.isGargantuan ? 3.5 : 0.85);
               const maxSub = WATER_LEVEL - (g.isGargantuan ? 3.2 : 0.6);
               c.targetDepthY = minSub + this.rng() * Math.max(0.2, maxSub - minSub);
             } else if (isFlyer) {
-              const band = getPreferredFlyerBand(g, mesh, sampleNow.height, c.preferredAltOffset);
+              const band = getPreferredFlyerBand(g, mesh, sampleNow.height, c.preferredAltOffset, c.juvenileScale);
               // Softly pick a soaring altitude around preferred band (occasionally thermal-soaring higher or dipping low)
               const thermalJitter = (this.rng() - 0.45) * (band.maxPref - band.minPref) * 1.25;
-              c.targetDepthY = Math.max(getFlyerMinClearY(g, mesh, sampleNow.height, false) + 0.6, band.center + thermalJitter);
+              c.targetDepthY = Math.max(
+                getFlyerMinClearY(g, mesh, sampleNow.height, false, c.juvenileScale) + 0.6,
+                band.center + thermalJitter,
+              );
             }
           }
+        }
+      }
+
+      // Juveniles stay playfully close to their parent (and bolt toward parent if startled)
+      let followingParent = false;
+      if (c.isJuvenile && parentEntity && c.behavior !== 'sleeping' && c.behavior !== 'enraged') {
+        const pdx = parentEntity.x - c.x;
+        const pdz = parentEntity.z - c.z;
+        const pDist = Math.hypot(pdx, pdz);
+        if (parentEntity.behavior === 'sleeping' && pDist < 5.0 && c.behavior !== 'fleeing' && c.stateTimer <= 0.5) {
+          c.behavior = 'sleeping';
+          c.stateTimer = Math.max(6.0, parentEntity.stateTimer);
+        } else if (pDist > 5.2 || (c.behavior === 'fleeing' && pDist > 3.5)) {
+          followingParent = true;
+          c.targetYaw = Math.atan2(pdx, pdz) + Math.sin(time * 1.3 + c.uid) * 0.25;
+          if (isFlyer || (g.habitat === 'aquatic' && !seafloor)) {
+            c.targetDepthY += (parentEntity.y - c.targetDepthY) * Math.min(1, dt * 2.2);
+          }
+        } else if (lookTargetX === null && pDist > 1.8) {
+          lookTargetX = parentEntity.x;
+          lookTargetY = parentEntity.y + 0.4;
+          lookTargetZ = parentEntity.z;
         }
       }
 
@@ -1441,24 +1777,66 @@ export class EcosystemSim {
       const injuryMoveMult = Math.max(0.22, baseInjuryMult * limpCadence * stumbleMult);
 
       const isWingedGlider = isFlyer && g.bodyPlan === 'glider';
-      const wantPerch =
+      const scaledGroundOff = mesh.groundOffset * c.juvenileScale;
+      if (c.behavior !== 'grazing' && c.behavior !== 'sleeping') {
+        c.hasTreePerch = false;
+      }
+      const perchDistXZ = c.hasTreePerch ? Math.hypot(c.perchX - c.x, c.perchZ - c.z) : 0;
+      const wantGroundPerch =
+        !c.hasTreePerch &&
         isWingedGlider &&
-        c.behavior === 'grazing' &&
+        (c.behavior === 'grazing' || c.behavior === 'sleeping') &&
         g.limbPairs > 0 &&
         !g.isGargantuan &&
         sampleNow.height >= WATER_LEVEL + 0.25 &&
-        c.targetDepthY <= sampleNow.height + mesh.groundOffset + 0.55;
-      if (wantPerch) {
-        c.targetDepthY = sampleNow.height + mesh.groundOffset;
+        c.targetDepthY <= sampleNow.height + scaledGroundOff + 0.55;
+      const wantTreePerch =
+        c.hasTreePerch &&
+        isWingedGlider &&
+        (c.behavior === 'grazing' || c.behavior === 'sleeping') &&
+        g.limbPairs > 0 &&
+        !g.isGargantuan;
+      const wantPerch = wantGroundPerch || wantTreePerch;
+      if (wantGroundPerch) {
+        c.targetDepthY = sampleNow.height + scaledGroundOff;
+      } else if (wantTreePerch) {
+        c.targetDepthY = c.perchY;
+        if (perchDistXZ > 1.2) {
+          c.targetYaw = Math.atan2(c.perchX - c.x, c.perchZ - c.z);
+        }
       }
-      const isPerched = wantPerch && c.y <= sampleNow.height + mesh.groundOffset + 0.55;
+      let isPerched =
+        (wantGroundPerch && c.y <= sampleNow.height + scaledGroundOff + 0.55) ||
+        (wantTreePerch && perchDistXZ <= 1.65 && Math.abs(c.y - c.perchY) <= 0.9);
+
+      // Flush perched gliders explosively into flight if player sprints underneath them
+      if (isPerched && !isCrouching && playerSpeed > 9.0 && distPlayer < 10.5) {
+        c.hasTreePerch = false;
+        isPerched = false;
+        c.behavior = 'fleeing';
+        c.fleeElapsed = 0;
+        c.alertTimer = 0;
+        c.stateTimer = 3.2 + this.rng() * 1.8;
+        c.flightVy = Math.max(c.flightVy, 5.8 + this.rng() * 2.0);
+        c.targetDepthY = Math.max(c.y + 6.5, Math.max(WATER_LEVEL, sampleNow.height) + g.hoverHeight + 5.0);
+        c.targetYaw = angleAwayFromPlayer + c.fleeSpread;
+        c.callPulse = 1.0;
+        this.tryPlayAmbientCry(c, distPlayer, time, true);
+      }
+
+      const isSleepingNow = c.behavior === 'sleeping' && (!isFlyer || isPerched);
 
       let desiredSpeed = g.baseSpeed * injuryMoveMult;
-      if (c.alertTimer > 0) {
+      if (isSleepingNow) {
+        desiredSpeed = 0;
+      } else if (c.alertTimer > 0) {
         desiredSpeed = isWingedGlider && !isPerched ? g.baseSpeed * 0.55 * injuryMoveMult : 0.08;
       } else if (c.behavior === 'grazing' || c.behavior === 'calling') {
         if (isPerched) {
-          desiredSpeed = 0.05;
+          desiredSpeed = 0.04;
+        } else if (wantTreePerch) {
+          // Gliding directly toward chosen tree canopy perch
+          desiredSpeed = g.baseSpeed * (perchDistXZ < 4.5 ? 0.52 : 0.82) * injuryMoveMult;
         } else if (isWingedGlider) {
           // Gliders keep forward soaring/skimming airspeed in a wide gentle bank instead of freezing mid-air
           desiredSpeed = g.baseSpeed * (c.behavior === 'grazing' ? 0.58 : 0.68) * injuryMoveMult;
@@ -1486,6 +1864,9 @@ export class EcosystemSim {
         const diveBoost = isFlyer && c.flightVy < -1.5 ? 1.18 : 1.0;
         desiredSpeed = g.baseSpeed * (g.isGargantuan ? 1.85 : 2.15) * diveBoost * injuryMoveMult;
       }
+      if (followingParent && !isSleepingNow) {
+        desiredSpeed = Math.max(desiredSpeed, g.baseSpeed * 1.18 * injuryMoveMult);
+      }
 
       const nav = this.steerNavigableYaw(c, c.targetYaw, sampleNow.height, Math.max(c.speed, desiredSpeed));
       c.targetYaw = nav.yaw;
@@ -1493,15 +1874,35 @@ export class EcosystemSim {
 
       const diff = wrapAngle(c.targetYaw - c.yaw);
       const injuryTurnMult = 1.0 - injuryRatio * 0.35;
-      const turnRate =
-        (g.isGargantuan ? 1.15 : c.behavior === 'enraged' || c.behavior === 'fleeing' ? 4.8 : 3.2) * injuryTurnMult;
-      c.yaw += diff * Math.min(1, dt * turnRate);
+      // Gargantuans (especially flying giants) turn slowly in sweeping majestic arcs rather than pivoting rigidly
+      const baseTurnRate = g.isGargantuan
+        ? isFlyer
+          ? 0.28
+          : 0.38
+        : c.behavior === 'enraged' || c.behavior === 'fleeing'
+          ? 4.8
+          : 3.2;
+      const turnRate = isSleepingNow ? 0.0 : baseTurnRate * injuryTurnMult;
+      const yawStep = diff * Math.min(1, dt * turnRate);
+      c.yaw += yawStep;
       c.speed += (desiredSpeed - c.speed) * Math.min(1, dt * 4.5);
+
+      // Smooth articulated spine curvature during turns (strongest on gargantuans, flyers & swimmers)
+      const yawVel = dt > 1e-4 ? yawStep / dt : 0;
+      const bendScale = g.isGargantuan ? 1.85 : isFlyer || g.habitat === 'aquatic' ? 0.42 : 0.24;
+      const targetTurnBend = isSleepingNow
+        ? c.coastTurnBias * 0.55
+        : Math.max(-0.85, Math.min(0.85, yawVel * bendScale));
+      c.turnBend += (targetTurnBend - c.turnBend) * Math.min(1, dt * (g.isGargantuan ? 2.4 : 5.5));
+      c.sleepAmt += ((isSleepingNow ? 1 : 0) - c.sleepAmt) * Math.min(1, dt * 2.4);
 
       // Update independent head/neck gaze (smooth tracking without forcing full-body swivel!)
       let desiredHeadYaw = 0;
       let desiredHeadPitch = 0;
-      if (lookTargetX !== null && lookTargetY !== null && lookTargetZ !== null && g.bodyPlan !== 'jelly') {
+      if (isSleepingNow) {
+        desiredHeadYaw = c.coastTurnBias * 0.45;
+        desiredHeadPitch = 0.52;
+      } else if (lookTargetX !== null && lookTargetY !== null && lookTargetZ !== null && g.bodyPlan !== 'jelly') {
         const ldx = lookTargetX - c.x;
         const ldy = lookTargetY - c.y;
         const ldz = lookTargetZ - c.z;
@@ -1531,18 +1932,18 @@ export class EcosystemSim {
       }
 
       // Wounded creatures droop their head noticeably downward
-      if (injuryRatio > 0.25 && c.behavior !== 'enraged') {
+      if (injuryRatio > 0.25 && c.behavior !== 'enraged' && !isSleepingNow) {
         desiredHeadPitch = Math.min(0.62, desiredHeadPitch + (injuryRatio - 0.2) * 0.42);
       }
 
-      const headTrackRate = g.isGargantuan ? 2.4 : g.bodyPlan === 'anomaly' ? 3.2 : 6.4;
+      const headTrackRate = g.isGargantuan ? 2.0 : g.bodyPlan === 'anomaly' ? 3.2 : 6.4;
       c.headYaw += (desiredHeadYaw - c.headYaw) * Math.min(1, dt * headTrackRate);
       c.headPitch += (desiredHeadPitch - c.headPitch) * Math.min(1, dt * headTrackRate);
 
       const wadeSlow =
         g.habitat === 'terrestrial' && g.locomotion !== 'hover' && sampleNow.height < WATER_LEVEL - 0.45 ? 0.62 : 1.0;
-      const nx = c.x + (Math.sin(c.yaw) * c.speed * wadeSlow + sepX * 2.8) * dt;
-      const nz = c.z + (Math.cos(c.yaw) * c.speed * wadeSlow + sepZ * 2.8) * dt;
+      const nx = c.x + (Math.sin(c.yaw) * c.speed * wadeSlow + (isSleepingNow ? 0 : sepX * 2.8)) * dt;
+      const nz = c.z + (Math.cos(c.yaw) * c.speed * wadeSlow + (isSleepingNow ? 0 : sepZ * 2.8)) * dt;
       const nextSample = sampleTerrain(nx, nz, this.worldSeed);
 
       if (g.habitat === 'aquatic' && !seafloor) {
@@ -1556,14 +1957,15 @@ export class EcosystemSim {
         const targetPitch = Math.max(-0.55, Math.min(0.55, -dy * 0.25));
         c.pitch += (targetPitch - c.pitch) * Math.min(1, dt * 4.5);
         const injuryList = injuryRatio > 0.25 ? c.injuredSide * injuryRatio * 0.34 : 0;
-        const bankRoll = Math.max(-0.46, Math.min(0.46, -diff * 0.45));
+        const maxBank = g.isGargantuan ? 0.22 : 0.46;
+        const bankRoll = Math.max(-maxBank, Math.min(maxBank, -diff * (g.isGargantuan ? 0.22 : 0.45)));
         c.roll += (bankRoll + injuryList - c.roll) * Math.min(1, dt * 5.0);
       } else if (isFlyer) {
         c.x = nx;
         c.z = nz;
 
         // Soft preferred altitude band (world-space cruising, never glued rigidly to terrain contour)
-        const band = getPreferredFlyerBand(g, mesh, nextSample.height, c.preferredAltOffset);
+        const band = getPreferredFlyerBand(g, mesh, nextSample.height, c.preferredAltOffset, c.juvenileScale);
         if (c.behavior === 'wandering' || c.behavior === 'flocking' || c.behavior === 'calling') {
           if (c.targetDepthY < band.minPref) {
             c.targetDepthY += (band.minPref - c.targetDepthY) * Math.min(1, dt * 0.48);
@@ -1580,14 +1982,14 @@ export class EcosystemSim {
           this.worldSeed,
         ).height;
         const allowPerch = wantPerch || (injuryRatio > 0.72 && g.bodyPlan === 'glider' && !g.isGargantuan);
-        const clearNow = getFlyerMinClearY(g, mesh, nextSample.height, allowPerch);
-        const clearAhead = getFlyerMinClearY(g, mesh, aheadH, false) - (c.behavior === 'enraged' ? 0.4 : 0.0);
+        const clearNow = getFlyerMinClearY(g, mesh, nextSample.height, allowPerch, c.juvenileScale);
+        const clearAhead = getFlyerMinClearY(g, mesh, aheadH, false, c.juvenileScale) - (c.behavior === 'enraged' ? 0.4 : 0.0);
         const minSafeY = allowPerch ? clearNow : Math.max(clearNow, clearAhead);
 
         // Inhibited flight: wounded flyers progressively lose max soaring ceiling & falter downward!
         let effectiveTargetY = c.targetDepthY;
         if (injuryRatio > 0.28) {
-          const groundRef = Math.max(WATER_LEVEL, nextSample.height) + mesh.groundOffset;
+          const groundRef = Math.max(WATER_LEVEL, nextSample.height) + scaledGroundOff;
           const injuredCeiling =
             groundRef + Math.max(1.2, g.hoverHeight * Math.max(0.14, 1.0 - (injuryRatio - 0.22) * 1.18));
           if (effectiveTargetY > injuredCeiling) {
@@ -1606,14 +2008,19 @@ export class EcosystemSim {
 
         if (isPerched) {
           c.flightVy = 0;
-          c.y += (clearNow - c.y) * Math.min(1, dt * 10.0);
+          const settleY = c.hasTreePerch ? c.perchY : clearNow;
+          c.y += (settleY - c.y) * Math.min(1, dt * 10.0);
+          if (c.hasTreePerch) {
+            c.x += (c.perchX - c.x) * Math.min(1, dt * 5.0);
+            c.z += (c.perchZ - c.z) * Math.min(1, dt * 5.0);
+          }
         } else {
           const urgent = c.behavior === 'enraged' || c.behavior === 'fleeing';
           const climbPower = Math.max(0.28, 1.0 - injuryRatio * 0.62);
           const maxVertSpeed = g.isGargantuan
             ? urgent
-              ? 5.2
-              : 2.6
+              ? 4.2
+              : 2.2
             : urgent
               ? 10.5
               : g.bodyPlan === 'jelly'
@@ -1634,23 +2041,24 @@ export class EcosystemSim {
           injuryRatio > 0.22
             ? c.injuredSide * injuryRatio * 0.32 + Math.sin(c.phase * 1.2) * injuryRatio * 0.24
             : 0;
-        const bankRoll = isPerched ? 0 : Math.max(-0.56, Math.min(0.56, -diff * 0.55));
-        c.roll += (bankRoll + limpRoll + headTiltBias - c.roll) * Math.min(1, dt * 5.2);
+        const maxFlyBank = g.isGargantuan ? 0.24 : 0.56;
+        const bankRoll = isPerched ? 0 : Math.max(-maxFlyBank, Math.min(maxFlyBank, -diff * (g.isGargantuan ? 0.24 : 0.55)));
+        c.roll += (bankRoll + limpRoll + headTiltBias - c.roll) * Math.min(1, dt * (g.isGargantuan ? 2.5 : 5.2));
         const targetPitch = isPerched
           ? 0
           : Math.max(-0.58, Math.min(0.58, Math.atan2(-c.flightVy, Math.max(2.0, c.speed))));
-        c.pitch += (targetPitch - c.pitch) * Math.min(1, dt * 5.2);
+        c.pitch += (targetPitch - c.pitch) * Math.min(1, dt * (g.isGargantuan ? 2.8 : 5.2));
       } else {
         c.x = nx;
         c.z = nz;
-        const targetY = getSurfaceTargetY(g, mesh, nextSample.height, c.phase);
+        const targetY = getSurfaceTargetY(g, mesh, nextSample.height, c.phase, 0, c.juvenileScale);
         let desiredY = targetY;
         let slopePitch = 0.0;
         let slopeRoll = 0.0;
 
         // 4-point footplane terrain sampling for quadruped/mammal/crawler/benthic slope IK
-        const spanZ = Math.max(0.45, g.lengthRatio * g.size * 0.72);
-        const spanX = Math.max(0.35, g.widthRatio * g.size * 0.65);
+        const spanZ = Math.max(0.45, g.lengthRatio * g.size * c.juvenileScale * 0.72);
+        const spanX = Math.max(0.35, g.widthRatio * g.size * c.juvenileScale * 0.65);
         const fx = Math.sin(c.yaw) * spanZ;
         const fz = Math.cos(c.yaw) * spanZ;
         const rx = Math.cos(c.yaw) * spanX;
@@ -1668,6 +2076,8 @@ export class EcosystemSim {
           mesh,
           seafloor ? Math.max(nextSample.height, avgFootY * 0.5 + nextSample.height * 0.5) : Math.max(nextSample.height, avgFootY * 0.65 + nextSample.height * 0.35),
           c.phase,
+          0,
+          c.juvenileScale,
         );
 
         const dy = desiredY - c.y;
@@ -1675,18 +2085,19 @@ export class EcosystemSim {
           c.y += dy * Math.min(1, dt * 9.5);
         }
         const limpRoll =
-          injuryRatio > 0.22
+          injuryRatio > 0.22 && !isSleepingNow
             ? c.injuredSide * injuryRatio * 0.22 + Math.sin(c.phase * 1.0) * injuryRatio * 0.26
             : 0;
-        c.roll += (slopeRoll + limpRoll + headTiltBias - c.roll) * Math.min(1, dt * 6.0);
+        const sleepTilt = isSleepingNow ? c.coastTurnBias * 0.16 : 0;
+        c.roll += (slopeRoll + limpRoll + sleepTilt + headTiltBias - c.roll) * Math.min(1, dt * 6.0);
         c.pitch += (slopePitch - c.pitch) * Math.min(1, dt * 6.0);
       }
 
-      // Compute smooth continuous limbPose: -1 = jelly tentacles, 0 = ground/perched, 1 = aerial tucked, 2 = aerial talon-strike
+      // Compute smooth continuous limbPose: -2 = sleeping curled, -1 = jelly tentacles, 0 = ground/perched, 1 = aerial tucked, 2 = aerial talon-strike
       if (g.bodyPlan === 'jelly') {
         c.limbPose = -1.0;
       } else if (isFlyer) {
-        const groundRef = Math.max(WATER_LEVEL, nextSample.height) + mesh.groundOffset;
+        const groundRef = Math.max(WATER_LEVEL, nextSample.height) + scaledGroundOff;
         const isDivingStrike =
           c.behavior === 'enraged' &&
           c.attackCooldown <= 0.55 &&
@@ -1699,19 +2110,68 @@ export class EcosystemSim {
       }
 
       const phaseInjuryMult = 1.0 - injuryRatio * 0.28;
-      c.phase += dt * (g.isGargantuan ? 1.1 + c.speed * 0.8 : 2.5 + c.speed * 1.6) * phaseInjuryMult;
+      const juvPhaseMult = c.isJuvenile ? 1.28 : 1.0;
+      const sleepPhaseMult = isSleepingNow ? 0.32 : 1.0;
+      c.phase += dt * (g.isGargantuan ? 1.1 + c.speed * 0.8 : 2.5 + c.speed * 1.6) * phaseInjuryMult * juvPhaseMult * sleepPhaseMult;
     }
+  }
+
+  /** Flushes perched/sleeping winged gliders into explosive panic flight when startled by gunfire, blasts, or loud music. */
+  flushNearbyPerchers(ox: number, oy: number, oz: number, radius: number, time: number): number {
+    let flushed = 0;
+    const r2 = radius * radius;
+    for (let i = 0; i < this.creatures.length; i++) {
+      const c = this.creatures[i];
+      if (c.dead || c.genome.isGargantuan) continue;
+      const isFlyer = c.genome.locomotion === 'hover';
+      const dx = c.x - ox;
+      const dy = c.y - oy;
+      const dz = c.z - oz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > r2) continue;
+
+      if (isFlyer && (c.hasTreePerch || c.behavior === 'sleeping' || c.behavior === 'grazing')) {
+        c.hasTreePerch = false;
+        c.behavior = 'fleeing';
+        c.fleeElapsed = 0;
+        c.alertTimer = 0;
+        c.stateTimer = 3.2 + this.rng() * 2.2;
+        c.flightVy = Math.max(c.flightVy, 6.2 + this.rng() * 2.6);
+        const terrainY = sampleTerrain(c.x, c.z, this.worldSeed).height;
+        c.targetDepthY = Math.max(c.y + 7.5, Math.max(WATER_LEVEL, terrainY) + c.genome.hoverHeight + 5.5);
+        c.targetYaw = Math.atan2(dx, dz) + c.fleeSpread;
+        c.callPulse = 1.0;
+        if (flushed < 2) {
+          this.tryPlayAmbientCry(c, Math.sqrt(d2), time, true);
+        }
+        flushed++;
+      } else if (c.behavior === 'sleeping') {
+        // Loud blasts also startle sleeping ground creatures awake!
+        c.behavior = c.genome.temperament === 'skittish' ? 'fleeing' : 'wandering';
+        c.stateTimer = 2.6 + this.rng() * 2.0;
+        c.targetYaw = Math.atan2(dx, dz) + c.fleeSpread;
+      }
+    }
+    return flushed;
   }
 
   private tryPlayAmbientCry(c: CreatureEntity, dist: number, time: number, urgent: boolean): void {
     const maxAudioDist = c.genome.isGargantuan ? 75 : 36;
     if (dist > maxAudioDist || (!urgent && time - this.lastCryAt < 1.6)) return;
     this.lastCryAt = time;
-    const atten = Math.max(0.04, (c.genome.isGargantuan ? 0.24 : 0.16) * (1 - dist / (maxAudioDist + 2)));
-    const vocal =
-      c.behavior === 'enraged'
-        ? { ...c.genome.vocal, baseFreq: c.genome.vocal.baseFreq * 0.72, noiseMix: Math.min(0.7, c.genome.vocal.noiseMix + 0.25) }
-        : c.genome.vocal;
+    const atten = Math.max(0.04, (c.genome.isGargantuan ? 0.24 : c.isJuvenile ? 0.11 : 0.16) * (1 - dist / (maxAudioDist + 2)));
+    let vocal = c.genome.vocal;
+    if (c.isJuvenile) {
+      vocal = {
+        ...vocal,
+        baseFreq: vocal.baseFreq * 1.62,
+        endFreq: vocal.endFreq * 1.65,
+        chirpDuration: Math.max(0.045, vocal.chirpDuration * 0.72),
+      };
+    }
+    if (c.behavior === 'enraged') {
+      vocal = { ...vocal, baseFreq: vocal.baseFreq * 0.72, noiseMix: Math.min(0.7, vocal.noiseMix + 0.25) };
+    }
     bioSynth.playCreatureCry(vocal, atten);
   }
 
@@ -1725,7 +2185,7 @@ export class EcosystemSim {
     for (const c of this.creatures) {
       if (c.dead) continue;
       const g = c.genome;
-      const halfLen = g.lengthRatio * g.size * 0.85;
+      const halfLen = g.lengthRatio * g.size * c.juvenileScale * 0.85;
       const cp = Math.cos(c.pitch);
       const fx = Math.sin(c.yaw) * cp;
       const fy = -Math.sin(c.pitch);
@@ -1769,7 +2229,7 @@ export class EcosystemSim {
       const qz = p0z + sz * t;
 
       const distToSpine = Math.hypot(rx - qx, ry - qy, rz - qz);
-      const tightRadius = Math.max(g.widthRatio, g.heightRatio) * g.size * 0.65 + 0.16;
+      const tightRadius = Math.max(g.widthRatio, g.heightRatio) * g.size * c.juvenileScale * 0.65 + 0.16;
 
       if (distToSpine <= tightRadius) {
         if (!best || s < best.distance) {

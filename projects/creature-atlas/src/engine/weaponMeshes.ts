@@ -171,6 +171,33 @@ export function createWeaponMeshes(device: GPUDevice): Partial<Record<WeaponId, 
   // Dedicated OLED screen quad facing +Z with UV in color.xy and emissive = 2.0
   phone.addScreenQuad(0, 0, 0.0115, 0.071, 0.134);
 
+  // Field Lantern: wrought-iron base/cap, 4 cage struts, handle bail & warm glowing amber glass/flame core
+  const lantern = new SimpleMeshBuilder();
+  // Base plinth & foot
+  lantern.addBox(0, -0.145, 0, 0.088, 0.016, 0.088, 0.14, 0.15, 0.18);
+  lantern.addBox(0, -0.118, 0, 0.072, 0.014, 0.072, 0.20, 0.22, 0.26);
+  // Warm amber frosted glass lantern body
+  lantern.addBox(0, 0.0, 0, 0.056, 0.105, 0.056, 1.0, 0.72, 0.30, 0.95);
+  // Bright inner ember flame core
+  lantern.addBox(0, -0.01, 0, 0.026, 0.055, 0.026, 1.0, 0.94, 0.72, 1.35);
+  // Four wrought-iron corner cage bars + mid-ring
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      lantern.addBox(sx * 0.062, 0.0, sz * 0.062, 0.008, 0.115, 0.008, 0.12, 0.13, 0.16);
+    }
+  }
+  lantern.addBox(0, 0.0, 0.064, 0.066, 0.007, 0.006, 0.16, 0.17, 0.20);
+  lantern.addBox(0, 0.0, -0.064, 0.066, 0.007, 0.006, 0.16, 0.17, 0.20);
+  lantern.addBox(0.064, 0.0, 0, 0.006, 0.007, 0.066, 0.16, 0.17, 0.20);
+  lantern.addBox(-0.064, 0.0, 0, 0.006, 0.007, 0.066, 0.16, 0.17, 0.20);
+  // Stepped iron cap, chimney & top carry bail
+  lantern.addBox(0, 0.122, 0, 0.084, 0.014, 0.084, 0.14, 0.15, 0.18);
+  lantern.addBox(0, 0.146, 0, 0.054, 0.015, 0.054, 0.18, 0.19, 0.22);
+  lantern.addBox(0, 0.172, 0, 0.028, 0.014, 0.028, 0.24, 0.25, 0.28);
+  lantern.addBox(-0.044, 0.20, 0, 0.007, 0.032, 0.007, 0.36, 0.34, 0.30);
+  lantern.addBox(0.044, 0.20, 0, 0.007, 0.032, 0.007, 0.36, 0.34, 0.30);
+  lantern.addBox(0, 0.232, 0, 0.050, 0.008, 0.008, 0.44, 0.38, 0.30);
+
   return {
     sword: sword.build(device),
     shotgun: shotgun.build(device),
@@ -178,5 +205,6 @@ export function createWeaponMeshes(device: GPUDevice): Partial<Record<WeaponId, 
     grapple: grapple.build(device),
     guitar: guitar.build(device),
     phone: phone.build(device),
+    lantern: lantern.build(device),
   };
 }

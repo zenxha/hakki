@@ -80,18 +80,23 @@ export function sampleTerrain(x: number, z: number, seed: number): TerrainSample
   const moisture = Math.min(1, Math.max(0, fbm2D(x * 0.0026, z * 0.0026, seed + 709, 3) * 0.5 + 0.5));
   const heat = Math.min(1, Math.max(0, fbm2D(x * 0.0022 + 4.1, z * 0.0022 - 2.7, seed + 911, 3) * 0.5 + 0.5));
 
-  // Combine continental shelves + jagged alpine mountain peaks + island chains
+  // Combine continental shelves + jagged alpine mountain peaks + smooth ocean island chains
   const mountainMask = Math.max(0, Math.min(1, (continent + 0.25) * 1.35));
   const alpineBoost = Math.pow(ridge, 2.0) * 58 * Math.max(0, Math.min(1.25, continent + 0.28));
-  const islandBoost = continent < -0.08 ? (archipelago * archipelago * 14 - 4.0) : 0;
+  const islandMask = smoothstep01(-0.04, -0.22, continent);
+  const islandBoost = islandMask * (archipelago * archipelago * 14 - 4.0);
   let height = continent * 18 + detail * 15 + ridge * ridge * 40 * mountainMask + alpineBoost + islandBoost - 0.8;
 
-  // Flat canyon mesas / plateaus in warm dry regions
-  if (moisture < 0.45 && height > 2.5 && height < 28) {
+  // Flat canyon mesas / plateaus in warm dry regions (smoothly faded at elevation & moisture boundaries)
+  if (moisture < 0.45 && height > 2.0 && height < 31) {
     const stepSize = 4.2;
-    const terrace = Math.floor(height / stepSize) * stepSize + ((height % stepSize) / stepSize) ** 2.6 * stepSize;
-    const blend = Math.min(1, (0.45 - moisture) * 3.0);
-    height = height * (1 - blend * 0.65) + terrace * (blend * 0.65);
+    const frac = (((height % stepSize) + stepSize) % stepSize) / stepSize;
+    const smoothFrac = frac * frac * (3 - 2 * frac);
+    const terrace = Math.floor(height / stepSize) * stepSize + (frac * 0.25 + smoothFrac * smoothFrac * 0.75) * stepSize;
+    const moistBlend = smoothstep01(0.45, 0.15, moisture);
+    const heightFade = smoothstep01(2.0, 5.5, height) * smoothstep01(31.0, 26.0, height);
+    const blend = moistBlend * heightFade * 0.65;
+    height = height * (1 - blend) + terrace * blend;
   }
 
   // Deepen sea basins into coastal shelves -> deep reefs -> abyssal basins -> extreme hadal chasms

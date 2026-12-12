@@ -606,7 +606,8 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
   }
 
   // Lofted watertight torso + sculpted skull/neck/muzzle along Z with exact surface normals
-  const spineSteps = 24;
+  // Gargantuans use extra spine segments for smooth articulated turning curves
+  const spineSteps = genome.isGargantuan ? 40 : 24;
   const radialSegs = 14;
   const torsoStart = mesh.vertexCount;
 
