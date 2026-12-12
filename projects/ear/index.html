@@ -12,7 +12,7 @@
       <div class="brand">
         <span class="brand-kanji">発揮</span>
         <span class="brand-word">HAKKI</span>
-        <span class="brand-sub">AUDIO → MIDI / TONIC HARMONY</span>
+        <span class="brand-sub">AUDIO → MIDI / HARMONY</span>
       </div>
 
       <div class="capture-cluster">
@@ -43,7 +43,7 @@
         <span class="strip-label">MODE</span>
         <button class="seg active" data-mode="auto" type="button">AUTO</button>
         <button class="seg" data-mode="piano" type="button">PIANO → MIDI</button>
-        <button class="seg" data-mode="chords" type="button">CHORDS / TONIC</button>
+        <button class="seg" data-mode="chords" type="button">CHORDS</button>
       </div>
     </section>
 
@@ -58,9 +58,8 @@
       <div class="telemetry-metrics" id="telemetry-metrics"></div>
     </section>
 
-    <!-- Main Two-Column Acoustic Stage -->
+    <!-- Full-Width Focused Acoustic Stage -->
     <main class="stage">
-      <!-- Primary Analysis Panel -->
       <section class="panel primary-panel">
         <!-- Piano Mode View -->
         <div id="view-piano" class="mode-view hidden">
@@ -105,6 +104,35 @@
             </div>
           </div>
 
+          <!-- Clean Inline Tonal Center Control (I = ...) -->
+          <div class="tonic-bar">
+            <label class="tonic-picker" for="tonic-select">
+              <span class="tonic-prefix">I =</span>
+              <select id="tonic-select" class="tonic-select" aria-label="Select tonal center I">
+                <option value="0">C</option>
+                <option value="1">D♭</option>
+                <option value="2">D</option>
+                <option value="3">E♭</option>
+                <option value="4">E</option>
+                <option value="5">F</option>
+                <option value="6">G♭</option>
+                <option value="7">G</option>
+                <option value="8">A♭</option>
+                <option value="9">A</option>
+                <option value="10">B♭</option>
+                <option value="11">B</option>
+              </select>
+            </label>
+
+            <div class="tonic-behavior" role="group" aria-label="Changing I behavior">
+              <button id="btn-mode-transpose" class="seg seg-sm active" type="button" title="Keep Roman numerals fixed and transpose chord symbols & playback">TRANSPOSE CHORDS</button>
+              <button id="btn-mode-recenter" class="seg seg-sm" type="button" title="Keep original recording chords fixed and re-label Roman numerals relative to I">RE-LABEL I</button>
+            </div>
+
+            <button id="btn-reset-tonic" class="seg seg-sm hidden" type="button">RESET</button>
+            <span class="tonic-note" id="tonic-note">Changing I transposes the chords while keeping the Roman numerals fixed.</span>
+          </div>
+
           <!-- Hero Progression Display -->
           <div class="progression-hero" id="progression-hero">
             <span class="placeholder-text">IV → V → iii → vi</span>
@@ -125,36 +153,6 @@
           </div>
         </div>
       </section>
-
-      <!-- Right Harmonic Compass Panel -->
-      <aside class="panel radar-panel">
-        <div class="panel-head">
-          <div>
-            <div class="eyebrow">HARMONIC COMPASS · TONAL CENTER (1)</div>
-            <h2 class="panel-title">Transpose &amp; Voicing</h2>
-          </div>
-          <div class="mode-toggle-mini" role="group" aria-label="Compass mode">
-            <button id="btn-compass-transpose" class="seg seg-sm active" type="button" title="Keep Roman numerals fixed and transpose chords to clicked tonal center">TRANSPOSE</button>
-            <button id="btn-compass-recenter" class="seg seg-sm" type="button" title="Keep original recording chords fixed and redefine tonal center 1">RE-CENTER</button>
-          </div>
-        </div>
-
-        <div class="radar-frame">
-          <canvas id="radar-canvas" aria-label="Interactive Circle of Fifths harmonic compass"></canvas>
-        </div>
-
-        <p class="radar-hint" id="radar-hint">
-          <strong>Transpose:</strong> Roman numerals stay fixed — click any tonal center on the ring to move the chords (e.g. <code>ii7 V7 Imaj7</code> in E♭ → C becomes <code>Dm7 G7 Cmaj7</code>).
-        </p>
-
-        <div class="candidates-box">
-          <div class="chroma-head">
-            <div class="eyebrow">DETECTED TONAL CENTERS</div>
-            <button id="btn-reset-tonic" class="seg seg-sm hidden" type="button">RESET</button>
-          </div>
-          <div class="candidates-list" id="candidates-list"></div>
-        </div>
-      </aside>
     </main>
 
     <!-- Dropzone Overlay -->

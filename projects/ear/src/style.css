@@ -28,7 +28,7 @@ html, body {
 }
 
 .app-shell {
-  max-width: 1320px;
+  max-width: 1080px;
   margin: 0 auto;
   padding: 18px 20px 28px;
   display: flex;
@@ -305,12 +305,64 @@ html, body {
   flex-wrap: wrap;
 }
 
-/* Main Stage Grid */
+/* Main Stage */
 .stage {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  display: flex;
+  flex-direction: column;
   gap: 14px;
-  align-items: start;
+}
+
+/* Inline Tonal Center Bar (I = ...) */
+.tonic-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  background: #0d0f16;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.tonic-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--mono);
+}
+
+.tonic-prefix {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--brass);
+}
+
+.tonic-select {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffe29e;
+  background: rgba(244, 185, 66, 0.12);
+  border: 1px solid rgba(244, 185, 66, 0.45);
+  border-radius: 7px;
+  padding: 4px 10px;
+  cursor: pointer;
+  outline: none;
+}
+
+.tonic-select:focus {
+  border-color: var(--brass);
+}
+
+.tonic-behavior {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.tonic-note {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-left: auto;
 }
 
 .panel {
@@ -525,73 +577,6 @@ html, body {
   display: block;
 }
 
-/* Radar Panel */
-.radar-frame {
-  height: 290px;
-  background: radial-gradient(circle at center, rgba(244, 185, 66, 0.06) 0%, #090b10 72%);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  overflow: hidden;
-}
-
-#radar-canvas {
-  width: 100%;
-  height: 100%;
-  display: block;
-  cursor: pointer;
-}
-
-.radar-hint {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--muted);
-}
-
-.radar-hint strong {
-  color: var(--text);
-}
-
-.radar-hint code {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--teal);
-  background: rgba(78, 226, 192, 0.08);
-  padding: 1px 4px;
-  border-radius: 4px;
-}
-
-.candidates-box {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-
-.candidates-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.cand-pill {
-  font-family: var(--mono);
-  font-size: 11px;
-  padding: 5px 9px;
-  border-radius: 7px;
-  background: var(--panel-elev);
-  border: 1px solid var(--border);
-  color: #c5d1e2;
-  cursor: pointer;
-}
-
-.cand-pill.active,
-.cand-pill:hover {
-  border-color: var(--brass);
-  color: #ffe29e;
-  background: rgba(244, 185, 66, 0.12);
-}
-
 /* Drop Overlay & Toast */
 .drop-overlay {
   position: fixed;
@@ -632,11 +617,9 @@ html, body {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 
-@media (max-width: 960px) {
-  .stage {
-    grid-template-columns: 1fr;
-  }
-  .radar-frame {
-    height: 260px;
+@media (max-width: 720px) {
+  .tonic-note {
+    margin-left: 0;
+    width: 100%;
   }
 }

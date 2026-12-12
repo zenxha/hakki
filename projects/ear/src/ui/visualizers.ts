@@ -1,25 +1,12 @@
 /**
- * Tactile Studio Visualizers:
- * 1. Interactive Circle-of-Fifths Harmonic Radar (draws geometric chord-voicing polygons & lets you click any tonic!)
- * 2. Glowing Piano Roll with interactive keyboard gutter + live playhead
- * 3. 12-Bin Chromagram Heatmap Strip
- * 4. Live Microphone Oscilloscope
+ * Focused Studio Visualizers:
+ * 1. Glowing Piano Roll with interactive keyboard gutter + live playhead
+ * 2. 12-Bin Chromagram Heatmap Strip
+ * 3. Live Microphone Oscilloscope
  */
 
-import type { ChordQuality, ChordSegment, Chromagram, KeyEstimate, MidiNote } from '../types';
-import { pitchClassName, prefersFlats } from '../harmony/roman';
-
-// True Circle of Fifths pitch-class sequence: C, G, D, A, E, B, Gb/F#, Db, Ab, Eb, Bb, F
-export const FIFTHS_ORDER = [0, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5] as const;
-
-const QUALITY_INTERVALS: Record<ChordQuality, number[]> = {
-  maj: [0, 4, 7],
-  min: [0, 3, 7],
-  '7': [0, 4, 7, 10],
-  maj7: [0, 4, 7, 11],
-  min7: [0, 3, 7, 10],
-  dim: [0, 3, 6],
-};
+import type { Chromagram, MidiNote } from '../types';
+import { pitchClassName } from '../harmony/roman';
 
 function setupHiDpi(canvas: HTMLCanvasElement): { ctx: CanvasRenderingContext2D; w: number; h: number } {
   const rect = canvas.getBoundingClientRect();
@@ -33,177 +20,6 @@ function setupHiDpi(canvas: HTMLCanvasElement): { ctx: CanvasRenderingContext2D;
   const ctx = canvas.getContext('2d')!;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return { ctx, w, h };
-}
-
-export interface RadarHitNode {
-  pc: number;
-  x: number;
-  y: number;
-  radius: number;
-}
-
-export function drawHarmonicRadar(
-  canvas: HTMLCanvasElement,
-  key: KeyEstimate,
-  chords: ChordSegment[],
-  activeChordIdx: number,
-  activePitchClasses: Set<number>
-): RadarHitNode[] {
-  const { ctx, w, h } = setupHiDpi(canvas);
-  ctx.clearRect(0, 0, w, h);
-
-  const cx = w * 0.5;
-  const cy = h * 0.5;
-  const ringR = Math.min(w, h) * 0.37;
-  const nodeR = Math.max(15, Math.min(21, ringR * 0.2));
-  const useFlats = prefersFlats(key.tonic);
-
-  // Outer brass orbital reticle
-  ctx.save();
-  ctx.strokeStyle = 'rgba(244, 185, 66, 0.14)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.setLineDash([2, 6]);
-  ctx.strokeStyle = 'rgba(78, 226, 192, 0.12)';
-  ctx.beginPath();
-  ctx.arc(cx, cy, ringR * 0.62, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.restore();
-
-  // Compute node positions around Circle of Fifths (12 o'clock = C)
-  const posByPc = new Map<number, { x: number; y: number }>();
-  const hitNodes: RadarHitNode[] = [];
-
-  FIFTHS_ORDER.forEach((pc, idx) => {
-    const angle = (idx / 12) * Math.PI * 2 - Math.PI / 2;
-    const x = cx + Math.cos(angle) * ringR;
-    const y = cy + Math.sin(angle) * ringR;
-    posByPc.set(pc, { x, y });
-    hitNodes.push({ pc, x, y, radius: nodeR + 4 });
-  });
-
-  // Draw progression trail across roots (subtle glowing thread)
-  if (chords.length > 1) {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(244, 185, 66, 0.24)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    chords.forEach((ch, idx) => {
-      const pt = posByPc.get(ch.root);
-      if (!pt) return;
-      if (idx === 0) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
-    });
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Draw geometric chord-voicing polygon for the active chord (or active piano pitch classes)
-  let polyPcs: number[] = [];
-  const activeChord = activeChordIdx >= 0 ? chords[activeChordIdx] : chords[0];
-  if (activePitchClasses.size >= 2) {
-    polyPcs = FIFTHS_ORDER.filter((pc) => activePitchClasses.has(pc));
-  } else if (activeChord) {
-    const chordSet = new Set(
-      QUALITY_INTERVALS[activeChord.quality].map((iv) => (activeChord.root + iv) % 12)
-    );
-    polyPcs = FIFTHS_ORDER.filter((pc) => chordSet.has(pc));
-  }
-
-  if (polyPcs.length >= 2) {
-    ctx.save();
-    ctx.beginPath();
-    polyPcs.forEach((pc, idx) => {
-      const pt = posByPc.get(pc)!;
-      if (idx === 0) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
-    });
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(78, 226, 192, 0.14)';
-    ctx.strokeStyle = '#4ee2c0';
-    ctx.lineWidth = 2;
-    ctx.shadowColor = 'rgba(78, 226, 192, 0.55)';
-    ctx.shadowBlur = 12;
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Active chord pitch classes & roots present in progression (no major/minor mode assumption!)
-  const progRoots = new Set(chords.map((c) => c.root));
-  const activeSet = new Set(polyPcs);
-
-  // Draw the 12 pitch-class nodes
-  for (const node of hitNodes) {
-    const isTonic = node.pc === key.tonic;
-    const isActive = activeSet.has(node.pc);
-    const isChordRoot = activeChord ? node.pc === activeChord.root : false;
-    const inProgression = progRoots.has(node.pc);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(node.x, node.y, isTonic ? nodeR + 2 : nodeR, 0, Math.PI * 2);
-
-    if (isTonic) {
-      ctx.fillStyle = 'rgba(244, 185, 66, 0.24)';
-      ctx.strokeStyle = '#f4b942';
-      ctx.lineWidth = 2.4;
-      ctx.shadowColor = 'rgba(244, 185, 66, 0.6)';
-      ctx.shadowBlur = 14;
-    } else if (isChordRoot) {
-      ctx.fillStyle = 'rgba(78, 226, 192, 0.25)';
-      ctx.strokeStyle = '#4ee2c0';
-      ctx.lineWidth = 2;
-    } else if (isActive) {
-      ctx.fillStyle = 'rgba(78, 226, 192, 0.14)';
-      ctx.strokeStyle = 'rgba(78, 226, 192, 0.72)';
-      ctx.lineWidth = 1.5;
-    } else if (inProgression) {
-      ctx.fillStyle = 'rgba(244, 185, 66, 0.08)';
-      ctx.strokeStyle = 'rgba(244, 185, 66, 0.34)';
-      ctx.lineWidth = 1.2;
-    } else {
-      ctx.fillStyle = 'rgba(12, 14, 19, 0.85)';
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
-      ctx.lineWidth = 1;
-    }
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.save();
-    ctx.font = `${isTonic || isChordRoot ? '700' : '600'} 12px ui-monospace, "SF Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = isTonic
-      ? '#ffd880'
-      : isActive
-        ? '#c7fff2'
-        : inProgression
-          ? '#e2d7be'
-          : '#728096';
-    ctx.fillText(pitchClassName(node.pc, useFlats), node.x, node.y + 0.5);
-    ctx.restore();
-  }
-
-  // Center tonic / active Roman readout
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#f4b942';
-  ctx.font = '700 22px ui-monospace, "SF Mono", monospace';
-  ctx.fillText(activeChord ? activeChord.roman : '1', cx, cy - 8);
-
-  ctx.fillStyle = '#8b97aa';
-  ctx.font = '500 11px ui-monospace, "SF Mono", monospace';
-  ctx.fillText(activeChord ? `${activeChord.symbol} · 1=${key.label}` : `1 = ${key.label}`, cx, cy + 14);
-  ctx.restore();
-
-  return hitNodes;
 }
 
 export interface PianoRollHitNote {
@@ -229,7 +45,6 @@ export function drawPianoRoll(
   const gridW = Math.max(10, w - gutterW);
   const totalDur = Math.max(1, durationSec);
 
-  // Auto-frame pitch range comfortably around detected notes
   let minMidi = 48;
   let maxMidi = 76;
   if (notes.length > 0) {
@@ -246,14 +61,12 @@ export function drawPianoRoll(
   const numRows = maxMidi - minMidi + 1;
   const rowH = h / numRows;
 
-  // Draw rows & piano keyboard gutter
   for (let m = minMidi; m <= maxMidi; m++) {
     const rowIdx = maxMidi - m;
     const y = rowIdx * rowH;
     const pc = m % 12;
     const isBlack = BLACK_PCS.has(pc);
 
-    // Row lane shading
     ctx.fillStyle = isBlack ? 'rgba(10, 12, 18, 0.92)' : 'rgba(20, 24, 34, 0.72)';
     ctx.fillRect(gutterW, y, gridW, rowH);
 
@@ -266,7 +79,6 @@ export function drawPianoRoll(
       ctx.stroke();
     }
 
-    // Piano key on left gutter
     ctx.fillStyle = isBlack ? '#151821' : '#d8dde6';
     ctx.fillRect(0, y + 0.5, gutterW - 2, Math.max(1, rowH - 1));
 
@@ -279,7 +91,6 @@ export function drawPianoRoll(
     }
   }
 
-  // Vertical time gridlines (every 1s)
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
   ctx.lineWidth = 1;
   for (let s = 1; s < totalDur; s++) {
@@ -290,7 +101,6 @@ export function drawPianoRoll(
     ctx.stroke();
   }
 
-  // Draw extracted MIDI notes
   const hits: PianoRollHitNote[] = [];
   for (const n of notes) {
     const rowIdx = maxMidi - n.midi;
@@ -298,7 +108,8 @@ export function drawPianoRoll(
     const nw = Math.max(5, (n.durationSec / totalDur) * gridW);
     const y = rowIdx * rowH + 1;
     const nh = Math.max(3, rowH - 2);
-    const isPlayingNow = playheadSec > 0 && playheadSec >= n.startSec && playheadSec <= n.startSec + n.durationSec;
+    const isPlayingNow =
+      playheadSec > 0 && playheadSec >= n.startSec && playheadSec <= n.startSec + n.durationSec;
     const velFrac = Math.max(0.25, Math.min(1, n.velocity / 127));
 
     ctx.save();
@@ -316,7 +127,6 @@ export function drawPianoRoll(
     ctx.fill();
     ctx.stroke();
 
-    // Bright onset attack cap
     ctx.fillStyle = isPlayingNow ? '#ffffff' : '#f4b942';
     ctx.fillRect(x, y, Math.min(3, nw), nh);
     ctx.restore();
@@ -324,7 +134,6 @@ export function drawPianoRoll(
     hits.push({ note: n, x, y, w: nw, h: nh });
   }
 
-  // Playhead cursor
   if (playheadSec > 0 && playheadSec <= totalDur) {
     const px = gutterW + (playheadSec / totalDur) * gridW;
     ctx.save();
@@ -362,7 +171,6 @@ export function drawChromagram(
     const rowIdx = 11 - pc;
     const y = rowIdx * rowH;
 
-    // Label on left
     ctx.fillStyle = pc === tonic ? '#f4b942' : '#748296';
     ctx.font = `${pc === tonic ? '700' : '500'} 9.5px ui-monospace, monospace`;
     ctx.textAlign = 'right';
