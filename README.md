@@ -66,3 +66,4 @@ node scripts/build-pages.mjs
 | Project | Kind | Description |
 | --- | --- | --- |
 | [`projects/ear`](./projects/ear) | `web` | Record or drop audio → extracts polyphonic `.mid` if solo piano, or tonic-relative chords (`IV → V → iii → vi`) with an interactive Circle-of-Fifths Harmonic Radar. |
+| [`projects/kotoba`](./projects/kotoba) | `web` | Bilingual (`en`/`ja`) semantic puzzle lab — Centroid + Traps, Pragmatic Dials, and Quick-Draw Nuance powered by local `multilingual-e5-small` ONNX/WASM embeddings. |
