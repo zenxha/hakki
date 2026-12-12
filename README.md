@@ -2,6 +2,8 @@
 
 A shared repo for independent experiments, small tools, audio work, custom ML, and art.
 
+Deployed here --> https://zenxha.github.io/hakki/
+
 Anyone can open a PR against `develop` and drop something in. Projects live side by side without stepping on each other, web builds go up automatically at `zenxha.github.io/hakki/<slug>/`, and if two pieces happen to fit together later, we can wire them up.
 
 ## Layout
