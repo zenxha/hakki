@@ -1,0 +1,8 @@
+{
+  "title": "ekimelo",
+  "tagline": "tokyo rail map and historic departure melody archive (44 .mid files) with 8 hardware synth variations and platform pa horn acoustics.",
+  "kind": "web",
+  "status": "live",
+  "tags": ["audio", "synth", "midi", "tokyo"],
+  "test": "node --test tests/*.test.mjs"
+}

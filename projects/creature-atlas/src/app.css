@@ -1,0 +1,38 @@
+:root {
+  color-scheme: dark;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --bg-glass: rgba(10, 16, 26, 0.72);
+  --bg-panel: rgba(11, 18, 30, 0.92);
+  --border-subtle: rgba(148, 197, 255, 0.16);
+  --accent: #38e8d6;
+  --text-main: #eef5ff;
+  --text-muted: #93a7c2;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #070b12;
+  color: var(--text-main);
+  user-select: none;
+}
+
+button,
+input,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}

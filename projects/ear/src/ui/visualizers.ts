@@ -1,8 +1,8 @@
 /**
- * Focused Studio Visualizers:
- * 1. Glowing Piano Roll with interactive keyboard gutter + live playhead
- * 2. 12-Bin Chromagram Heatmap Strip
- * 3. Live Microphone Oscilloscope
+ * Nocturnal Tape / Monochrome OLED Visualizers:
+ * 1. Piano Roll (#0b0b0a OLED bed, warm bone #e2dfd6 bars, dull studio red #c94436 playhead & onset cap)
+ * 2. 12-Bin Chromagram Heatmap (monochrome warm bone intensity + red tonic row)
+ * 3. Monochrome Oscilloscope
  */
 
 import type { Chromagram, MidiNote } from '../types';
@@ -10,8 +10,8 @@ import { pitchClassName } from '../harmony/roman';
 
 function setupHiDpi(canvas: HTMLCanvasElement): { ctx: CanvasRenderingContext2D; w: number; h: number } {
   const rect = canvas.getBoundingClientRect();
-  const w = Math.max(100, Math.floor(rect.width));
-  const h = Math.max(80, Math.floor(rect.height));
+  const w = Math.max(80, Math.floor(rect.width));
+  const h = Math.max(20, Math.floor(rect.height));
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
     canvas.width = Math.floor(w * dpr);
@@ -41,7 +41,7 @@ export function drawPianoRoll(
   const { ctx, w, h } = setupHiDpi(canvas);
   ctx.clearRect(0, 0, w, h);
 
-  const gutterW = 46;
+  const gutterW = 42;
   const gridW = Math.max(10, w - gutterW);
   const totalDur = Math.max(1, durationSec);
 
@@ -67,11 +67,11 @@ export function drawPianoRoll(
     const pc = m % 12;
     const isBlack = BLACK_PCS.has(pc);
 
-    ctx.fillStyle = isBlack ? 'rgba(10, 12, 18, 0.92)' : 'rgba(20, 24, 34, 0.72)';
+    ctx.fillStyle = isBlack ? '#0b0b0a' : '#111110';
     ctx.fillRect(gutterW, y, gridW, rowH);
 
     if (pc === 0) {
-      ctx.strokeStyle = 'rgba(244, 185, 66, 0.16)';
+      ctx.strokeStyle = 'rgba(226, 223, 214, 0.14)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(gutterW, y + rowH);
@@ -79,19 +79,21 @@ export function drawPianoRoll(
       ctx.stroke();
     }
 
-    ctx.fillStyle = isBlack ? '#151821' : '#d8dde6';
+    // Minimalist monochrome keyboard gutter
+    ctx.fillStyle = isBlack ? '#151513' : '#262522';
     ctx.fillRect(0, y + 0.5, gutterW - 2, Math.max(1, rowH - 1));
 
     if (pc === 0 && rowH >= 6) {
-      ctx.fillStyle = '#181c24';
-      ctx.font = '700 9px ui-monospace, monospace';
+      ctx.fillStyle = '#9a968c';
+      ctx.font = '500 9px ui-monospace, monospace';
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       ctx.fillText(`C${Math.floor(m / 12) - 1}`, gutterW - 6, y + rowH * 0.5);
     }
   }
 
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+  // Subtle 1s time ticks
+  ctx.strokeStyle = 'rgba(226, 223, 214, 0.06)';
   ctx.lineWidth = 1;
   for (let s = 1; s < totalDur; s++) {
     const x = gutterW + (s / totalDur) * gridW;
@@ -105,45 +107,33 @@ export function drawPianoRoll(
   for (const n of notes) {
     const rowIdx = maxMidi - n.midi;
     const x = gutterW + (n.startSec / totalDur) * gridW;
-    const nw = Math.max(5, (n.durationSec / totalDur) * gridW);
+    const nw = Math.max(4, (n.durationSec / totalDur) * gridW);
     const y = rowIdx * rowH + 1;
     const nh = Math.max(3, rowH - 2);
     const isPlayingNow =
       playheadSec > 0 && playheadSec >= n.startSec && playheadSec <= n.startSec + n.durationSec;
-    const velFrac = Math.max(0.25, Math.min(1, n.velocity / 127));
+    const velFrac = Math.max(0.3, Math.min(1, n.velocity / 127));
 
-    ctx.save();
     ctx.fillStyle = isPlayingNow
-      ? '#ffd880'
-      : `rgba(78, 226, 192, ${0.42 + velFrac * 0.52})`;
-    ctx.strokeStyle = isPlayingNow ? '#ffffff' : '#89ffe4';
-    ctx.lineWidth = isPlayingNow ? 1.5 : 1;
-    if (isPlayingNow) {
-      ctx.shadowColor = 'rgba(244, 185, 66, 0.8)';
-      ctx.shadowBlur = 10;
-    }
-    ctx.beginPath();
-    ctx.roundRect(x, y, nw, nh, Math.min(4, nh * 0.4));
-    ctx.fill();
-    ctx.stroke();
+      ? '#c94436'
+      : `rgba(226, 223, 214, ${0.42 + velFrac * 0.52})`;
+    ctx.fillRect(x, y, nw, nh);
 
-    ctx.fillStyle = isPlayingNow ? '#ffffff' : '#f4b942';
-    ctx.fillRect(x, y, Math.min(3, nw), nh);
-    ctx.restore();
+    // Subtle crisp attack edge
+    ctx.fillStyle = isPlayingNow ? '#f5f2e9' : '#c94436';
+    ctx.fillRect(x, y, Math.min(2, nw), nh);
 
     hits.push({ note: n, x, y, w: nw, h: nh });
   }
 
   if (playheadSec > 0 && playheadSec <= totalDur) {
     const px = gutterW + (playheadSec / totalDur) * gridW;
-    ctx.save();
-    ctx.strokeStyle = '#f4b942';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#c94436';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(px, 0);
     ctx.lineTo(px, h);
     ctx.stroke();
-    ctx.restore();
   }
 
   return hits;
@@ -160,7 +150,7 @@ export function drawChromagram(
   const { ctx, w, h } = setupHiDpi(canvas);
   ctx.clearRect(0, 0, w, h);
 
-  const gutterW = 34;
+  const gutterW = 32;
   const gridW = Math.max(10, w - gutterW);
   const rowH = h / 12;
 
@@ -171,8 +161,8 @@ export function drawChromagram(
     const rowIdx = 11 - pc;
     const y = rowIdx * rowH;
 
-    ctx.fillStyle = pc === tonic ? '#f4b942' : '#748296';
-    ctx.font = `${pc === tonic ? '700' : '500'} 9.5px ui-monospace, monospace`;
+    ctx.fillStyle = pc === tonic ? '#c94436' : '#6f6c65';
+    ctx.font = `${pc === tonic ? '700' : '500'} 9px ui-monospace, monospace`;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     ctx.fillText(pitchClassName(pc, useFlats), gutterW - 6, y + rowH * 0.5);
@@ -180,19 +170,19 @@ export function drawChromagram(
     for (let f = 0; f < numFrames; f++) {
       const val = chroma[f * 12 + pc];
       if (val < 0.08) continue;
-      const alpha = Math.min(1, val * 1.15);
+      const alpha = Math.min(1, val * 1.1);
       ctx.fillStyle =
         pc === tonic
-          ? `rgba(244, 185, 66, ${alpha * 0.9})`
-          : `rgba(78, 226, 192, ${alpha * 0.85})`;
+          ? `rgba(201, 68, 54, ${alpha * 0.92})`
+          : `rgba(226, 223, 214, ${alpha * 0.78})`;
       ctx.fillRect(gutterW + f * colW, y + 0.5, Math.ceil(colW) + 0.5, Math.max(1, rowH - 1));
     }
   }
 
   if (playheadSec > 0 && durationSec > 0) {
     const px = gutterW + (playheadSec / durationSec) * gridW;
-    ctx.strokeStyle = '#ff5268';
-    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#c94436';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(px, 0);
     ctx.lineTo(px, h);
@@ -208,8 +198,8 @@ export function drawOscilloscope(
   const { ctx, w, h } = setupHiDpi(canvas);
   ctx.clearRect(0, 0, w, h);
 
-  ctx.strokeStyle = isRecording ? '#ff5268' : 'rgba(78, 226, 192, 0.38)';
-  ctx.lineWidth = isRecording ? 1.8 : 1.2;
+  ctx.strokeStyle = isRecording ? '#c94436' : 'rgba(226, 223, 214, 0.34)';
+  ctx.lineWidth = isRecording ? 1.4 : 1;
   ctx.beginPath();
 
   if (samples && isRecording) {
@@ -217,17 +207,13 @@ export function drawOscilloscope(
     for (let i = 0; i < samples.length; i++) {
       const v = (samples[i] - 128) / 128;
       const x = i * slice;
-      const y = h * 0.5 + v * (h * 0.45);
+      const y = h * 0.5 + v * (h * 0.44);
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
   } else {
-    const t = performance.now() * 0.0022;
-    for (let x = 0; x <= w; x += 3) {
-      const y = h * 0.5 + Math.sin(x * 0.08 + t) * 2.2;
-      if (x === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
+    ctx.moveTo(0, h * 0.5);
+    ctx.lineTo(w, h * 0.5);
   }
   ctx.stroke();
 }

@@ -1,38 +1,30 @@
 # HAKKI
 
-**An open, polyglot group lab for independent projects, creative-tech PoCs, custom-trained ML, audio tools, and interactive art.**
+A shared repo for independent experiments, small tools, audio work, custom ML, and art.
 
-Anyone is free to contribute whatever they want — standalone experiments live side-by-side with zero merge conflicts, every web PoC auto-deploys under `zenxha.github.io/hakki/<slug>/`, and when two experiments spark something cool together, we integrate them.
+Deployed here --> https://zenxha.github.io/hakki/
 
----
+Anyone can open a PR against `develop` and drop something in. Projects live side by side without stepping on each other, web builds go up automatically at `zenxha.github.io/hakki/<slug>/`, and if two pieces happen to fit together later, we can wire them up.
 
-## Repository Structure
+## Layout
 
 ```text
 hakki/
-├── portal/                      # Landing gallery at zenxha.github.io/hakki/
-├── projects/                    # One self-contained folder per project / PoC (any language)
-│   └── ear/                     # Audio → polyphonic piano MIDI & tonic-relative chords (IV V iii vi)
-├── shared/                      # Opt-in shared models, datasets & libs (promoted on Rule of Two)
-├── scripts/
-│   ├── discover.mjs             # Manifest validator, 10 MiB binary guard & path-filtered test runner
-│   └── build-pages.mjs          # Assembles portal/ + all kind="web" projects into ./dist
-└── .github/workflows/
-    ├── ci.yml                   # Validates manifests, binary sizes, changed-project tests & Pages build
-    └── pages.yml                # Auto-deploys portal + all web projects to GitHub Pages on merge to develop
+├── portal/          landing index at zenxha.github.io/hakki/
+├── projects/        one folder per experiment, any language
+│   └── ear/         audio to piano MIDI or chords relative to I
+├── shared/          models, datasets, and helpers once two projects need them
+└── scripts/         manifest checks, size guard, and Pages build
 ```
 
----
+## Adding a project
 
-## Add a New Project (30 Seconds, Zero Merge Conflicts)
-
-1. Branch off `develop` and create `projects/<your-slug>/` (lowercase letters, digits, hyphens).
-2. Add a `hakki.json` manifest inside your folder:
+Branch off `develop`, create `projects/<slug>/` (lowercase letters, digits, or hyphens), and include a `hakki.json` file:
 
 ```json
 {
   "title": "My Experiment",
-  "tagline": "One-line description shown on the HAKKI portal",
+  "tagline": "Short line shown on the portal.",
   "kind": "web",
   "status": "live",
   "tags": ["art", "wasm"],
@@ -43,15 +35,16 @@ hakki/
 }
 ```
 
-- **`kind`**: `"web"` (auto-deployed to `/hakki/<slug>/`), `"ml"`, `"cli"`, or `"lab"`.
-- **Static single-file HTML PoC?** Just drop `index.html` + `hakki.json` (omit `install`/`build`/`dist`) and it deploys automatically.
-- **Needs a backend server?** Host it externally (Cloudflare Workers / Fly.io / Modal) and set `"url": "https://..."` in `hakki.json` so the portal links straight to it.
-- **Guardrails:**
-  - Use **relative paths** (`base: './'` in Vite, `./asset`) so your app works cleanly at `/hakki/<slug>/`.
-  - Keep tracked files **≤ 10 MiB** (enforced by CI). Host large ML weights or audio datasets on GitHub Releases or Hugging Face Hub with a small fetch script.
-  - Code can be agent-developed; apps themselves should avoid runtime LLM API dependencies (custom-trained local ML models via ONNX/WebGPU/WASM are very welcome).
+A few notes before opening a PR:
 
-3. Verify locally and open a Pull Request against `develop`:
+- Set `kind` to `"web"`, `"ml"`, `"cli"`, or `"lab"`. Web projects build into `/hakki/<slug>/`.
+- Plain HTML works as-is: drop `index.html` and `hakki.json` and omit `install`, `build`, and `dist`.
+- If a project needs a backend, host it elsewhere and set `"url"` in `hakki.json` so the portal links to it.
+- Use relative asset paths (`base: './'` in Vite, `./file`) so subpath hosting does not break.
+- Keep tracked files at or under 10 MiB. Put larger weights or datasets on GitHub Releases or Hugging Face with a small fetch script.
+- Coding agents are fine for building the repo; keep the apps themselves free of runtime LLM API calls (local models you train yourself are welcome).
+
+Before pushing, run the local checks:
 
 ```bash
 node --test scripts/discover.test.mjs
@@ -59,11 +52,11 @@ node scripts/discover.mjs --validate --check-size --run-tests
 node scripts/build-pages.mjs
 ```
 
----
+## Projects
 
-## Current Projects
-
-| Project | Kind | Description |
+| Project | Kind | Notes |
 | --- | --- | --- |
-| [`projects/ear`](./projects/ear) | `web` | Record or drop audio → extracts polyphonic `.mid` if solo piano, or tonic-relative chords (`IV → V → iii → vi`) with an interactive Circle-of-Fifths Harmonic Radar. |
 | [`projects/kotoba`](./projects/kotoba) | `web` | Three `en`/`ja` language puzzles — Centroid + Traps, Pragmatic Dials, Quick-Draw — scored locally via `multilingual-e5-small` (ONNX/WASM). |
+| [`projects/ear`](./projects/ear) | `web` | Record or drop audio to get polyphonic `.mid` for solo piano, or chords relative to `I` (`IV — V — iii — vi`) with live transposition. |
+| [`projects/creature-atlas`](./projects/creature-atlas) | `web` | Zero-asset WebGPU procedural world and fauna explorer with synthesized bio-cries and a cataloguing field atlas. |
+| [`projects/ekimelo`](./projects/ekimelo) | `web` | Interactive Tokyo rail map and historic departure melody archive (44 `.mid` files) with 8 hardware synth variations and platform PA horn acoustics. |
