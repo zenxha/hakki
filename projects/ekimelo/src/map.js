@@ -10,6 +10,9 @@ import { MELODIES_BY_ID } from './melodies.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+// Real JR East line colors (muted at draw time so the monochrome theme still leads)
+const LINE_COLORS = { JY: '#80c342', JC: '#f15a22', JB: '#ffd400', JK: '#00b2e5' };
+
 // Reference projection centered on Central Tokyo (Imperial Palace / Yamanote center)
 const REF_LNG = 139.742;
 const REF_LAT = 35.682;
@@ -178,24 +181,22 @@ export class TokyoRailMap {
       }, contextG);
     }
 
-    // 2. Secondary JR lines (Keihin-Tohoku JK, Chuo-Sobu JB, Chuo Rapid JC)
+    // 2. Secondary JR lines (Keihin-Tohoku JK, Chuo-Sobu JB, Chuo Rapid JC), tinted with their real colors
     const primary = this.railData?.primary || {};
+    this.linePaths = {};
     const jrSecondaryG = el('g', { class: 'layer-jr-secondary' }, worldG);
-    for (const [code, stroke, width] of [
-      ['JK', 'rgba(226, 223, 214, 0.24)', 1.6],
-      ['JB', 'rgba(226, 223, 214, 0.28)', 1.7],
-      ['JC', 'rgba(226, 223, 214, 0.36)', 2.0],
-    ]) {
+    for (const [code, width] of [['JK', 1.8], ['JB', 1.9], ['JC', 2.2]]) {
       const segs = primary[code] || [];
       const d = segs.map((enc) => polylineToSvgPath(enc, precision)).filter(Boolean).join(' ');
       if (d) {
-        el('path', {
+        this.linePaths[code] = el('path', {
           d,
           fill: 'none',
-          stroke,
+          stroke: LINE_COLORS[code],
           'stroke-width': width,
           'stroke-linecap': 'round',
           'stroke-linejoin': 'round',
+          opacity: 0.5,
         }, jrSecondaryG);
       }
     }
@@ -204,13 +205,14 @@ export class TokyoRailMap {
     const jyG = el('g', { class: 'layer-yamanote' }, worldG);
     const jyD = (primary.JY || []).map((enc) => polylineToSvgPath(enc, precision)).filter(Boolean).join(' ');
     if (jyD) {
-      el('path', {
+      this.linePaths.JY = el('path', {
         d: jyD,
         fill: 'none',
-        stroke: 'rgba(226, 223, 214, 0.72)',
-        'stroke-width': 2.5,
+        stroke: LINE_COLORS.JY,
+        'stroke-width': 2.6,
         'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
+        opacity: 0.6,
       }, jyG);
     }
 
@@ -462,6 +464,13 @@ export class TokyoRailMap {
   }
 
   updateVisualState() {
+    // Lines serving the selected station stay bright; the others recede
+    const activeLines = new Set(this.stationNodes.get(this.selectedId)?.station.lines || []);
+    for (const [code, path] of Object.entries(this.linePaths || {})) {
+      const base = code === 'JY' ? 0.6 : 0.5;
+      path.setAttribute('opacity', activeLines.has(code) ? 0.95 : base * 0.55);
+    }
+
     for (const [id, item] of this.stationNodes.entries()) {
       const entry = getStationEntryForEra(item.station, this.eraId);
       const isSelected = id === this.selectedId;

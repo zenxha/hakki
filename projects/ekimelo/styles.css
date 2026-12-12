@@ -565,6 +565,29 @@ html, body {
   color: var(--fg);
 }
 
+.line-key {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  font-size: 10.5px;
+  color: var(--muted);
+  background: rgba(11, 11, 10, 0.72);
+  padding: 4px 8px;
+  border-radius: 2px;
+}
+
+.line-key span::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+  background: var(--c);
+  opacity: 0.85;
+}
+
 .map-zoom-bar {
   display: inline-flex;
   align-items: center;
