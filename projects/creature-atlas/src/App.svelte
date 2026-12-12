@@ -122,6 +122,11 @@
     sim = nextSim;
     combat.projectiles = [];
     combat.fx = [];
+    currentTarget = null;
+    scanProgress = 0;
+    lastScanTargetUid = -1;
+    lastPingStep = 0;
+    wasInWater = false;
     renderer?.setWorldSeed(newSeed, nextSim);
 
     const url = new URL(window.location.href);
@@ -311,8 +316,10 @@
           grounded = false;
         }
 
+        const activeSim = sim ?? ecosystem;
+
         // Update ecosystem & enraged attacks
-        ecosystem.update(
+        activeSim.update(
           dt,
           elapsed,
           { x: playerPos.x, y: playerPos.y - eyeHeight, z: playerPos.z },
@@ -330,7 +337,7 @@
         );
 
         // Soft body-collision clearance so camera cannot clip inside creatures
-        for (const c of ecosystem.creatures) {
+        for (const c of activeSim.creatures) {
           if (c.dead) continue;
           const dx = playerPos.x - c.x;
           const dy = playerPos.y - c.y;
@@ -347,7 +354,7 @@
         // Update combat projectiles, rocket-jump impulse & FX
         combat.update(
           dt,
-          ecosystem,
+          activeSim,
           elapsed,
           { x: playerPos.x, y: playerPos.y - eyeHeight * 0.5, z: playerPos.z },
           (ix, iy, iz) => {
@@ -374,18 +381,22 @@
         const camForward: [number, number, number] = [sy * cp, sp, cy * cp];
         const scanRange = activeWeapon === 'magnifier' ? (zoomActive ? 46 : 34) : 24;
         const hit = canControl
-          ? ecosystem.findTargetInSight([playerPos.x, playerPos.y, playerPos.z], camForward, scanRange)
+          ? activeSim.findTargetInSight([playerPos.x, playerPos.y, playerPos.z], camForward, scanRange)
           : null;
 
         currentTarget = hit;
 
         if (hit) {
           const c = hit.creature;
-          const alreadyIdentified = Boolean(catalog[c.genome.id]);
-          c.scanHighlight = !alreadyIdentified && activeWeapon === 'magnifier' ? 1.0 : 0.3;
+          const blocked = c.genome.unindexable || Boolean(catalog[c.genome.id]);
+          c.scanHighlight = c.genome.unindexable
+            ? 0.08 + Math.random() * 0.14
+            : !blocked && activeWeapon === 'magnifier'
+              ? 1.0
+              : 0.3;
 
           const scanningInput =
-            !alreadyIdentified &&
+            !blocked &&
             (keys.has('KeyE') || (activeWeapon === 'magnifier' && pointerLocked && mouseDownPrimary));
           if (scanningInput) {
             if (c.uid !== lastScanTargetUid) {
@@ -446,7 +457,7 @@
           dt,
           timeOfDay,
           fogTint,
-          ecosystem,
+          activeSim,
           fovDeg,
           combat,
           activeWeapon,
@@ -678,7 +689,10 @@
         <div><strong>Tab / F</strong> Open Field Atlas</div>
         <div><strong>M</strong> Mute Audio</div>
       </div>
-      <button class="enter-btn" onclick={enterWorld}>Enter World</button>
+      <div class="welcome-actions">
+        <button class="enter-btn" onclick={enterWorld}>Enter World</button>
+        <a class="studio-btn" href="?viewer=1">Creature Studio</a>
+      </div>
     </div>
   </div>
 {:else}
@@ -785,8 +799,13 @@
     color: var(--text-main);
   }
 
+  .welcome-actions {
+    display: flex;
+    gap: 10px;
+  }
+
   .enter-btn {
-    width: 100%;
+    flex: 1;
     padding: 13px 18px;
     border-radius: 10px;
     border: 1px solid var(--accent);
@@ -799,5 +818,23 @@
 
   .enter-btn:hover {
     background: linear-gradient(135deg, rgba(56, 232, 214, 0.36), rgba(56, 150, 232, 0.3));
+  }
+
+  .studio-btn {
+    padding: 13px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--border-subtle);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-main);
+    font-weight: 600;
+    font-size: 14px;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .studio-btn:hover {
+    border-color: var(--accent);
   }
 </style>

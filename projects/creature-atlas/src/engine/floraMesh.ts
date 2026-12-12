@@ -1,9 +1,9 @@
-import { sampleTerrain, WATER_LEVEL } from '../procgen/biomes';
+import { type BiomeId, sampleTerrain, WATER_LEVEL } from '../procgen/biomes';
 import { fbm2D } from '../procgen/noise';
 import { createRng, hash2D } from '../procgen/rng';
 import { createIndexBuffer, createVertexBuffer } from './gpu';
 import { CHUNK_SIZE } from './terrainMesh';
-import { buildTreeGeometries, type TreeKind } from './treeMeshes';
+import { buildTreeGeometries } from './treeMeshes';
 
 // 0: mushroom, 1: crystal spire, 2: reed, 3: tall canopy tree, 4: sky-frond spire, 5: canyon pillar,
 // 6: coral cluster, 7: underwater kelp/sea plant,
@@ -239,25 +239,290 @@ function jitterColor(rng: () => number, base: [number, number, number], spread =
   ];
 }
 
-interface TreeStyle {
+interface FloraStyle {
   palette: Array<[number, number, number]>;
   glow: number;
-  /** Uniform size range; each axis then varies a little on its own. */
-  size: [number, number];
+  sizeXZ: [number, number];
+  sizeY: [number, number];
 }
 
-const TREE_STYLES: Record<TreeKind, TreeStyle> = {
-  8: { palette: [[0.3, 0.9, 0.6], [0.45, 0.95, 0.78], [0.62, 0.86, 0.98]], glow: 0.8, size: [0.8, 1.2] },
-  9: { palette: [[0.2, 0.82, 0.62], [0.16, 0.7, 0.5], [0.3, 0.88, 0.8]], glow: 0.55, size: [0.8, 1.25] },
-  10: { palette: [[0.95, 0.62, 0.3], [0.86, 0.72, 0.32], [0.98, 0.5, 0.36]], glow: 0.45, size: [0.85, 1.25] },
-  11: { palette: [[0.98, 0.78, 0.36], [0.98, 0.6, 0.4], [0.92, 0.88, 0.5]], glow: 0.7, size: [0.8, 1.15] },
-  12: { palette: [[0.2, 0.74, 0.52], [0.18, 0.7, 0.66], [0.32, 0.82, 0.5]], glow: 0.6, size: [0.85, 1.2] },
-  13: { palette: [[0.42, 0.9, 1.0], [0.55, 0.7, 1.0], [0.36, 1.0, 0.86]], glow: 0.95, size: [0.85, 1.3] },
-  14: { palette: [[0.75, 0.52, 0.98], [0.96, 0.52, 0.82], [0.48, 0.72, 1.0]], glow: 0.85, size: [0.7, 1.15] },
-  15: { palette: [[0.3, 0.86, 0.56], [0.24, 0.78, 0.7], [0.5, 0.88, 0.4]], glow: 0.6, size: [0.8, 1.2] },
-  16: { palette: [[0.62, 0.54, 1.0], [0.42, 0.78, 1.0], [0.82, 0.5, 0.98]], glow: 0.95, size: [0.85, 1.25] },
-  17: { palette: [[0.42, 0.94, 0.5], [0.3, 0.86, 0.6], [0.56, 0.9, 0.38]], glow: 0.6, size: [0.8, 1.2] },
+const FLORA_STYLES: Record<Exclude<FloraKind, 6 | 7>, FloraStyle> = {
+  0: {
+    palette: [[0.32, 0.92, 0.62], [0.76, 0.45, 0.96], [0.96, 0.58, 0.48], [0.36, 0.84, 0.96]],
+    glow: 0.85,
+    sizeXZ: [0.65, 1.5],
+    sizeY: [0.65, 1.7],
+  },
+  1: {
+    palette: [[0.95, 0.58, 0.28], [0.96, 0.38, 0.45], [0.42, 0.58, 1.0], [0.68, 0.44, 1.0]],
+    glow: 0.72,
+    sizeXZ: [0.65, 1.55],
+    sizeY: [0.75, 2.05],
+  },
+  2: {
+    palette: [[0.22, 0.85, 0.78], [0.38, 0.82, 0.52], [0.85, 0.62, 0.35]],
+    glow: 0.4,
+    sizeXZ: [0.65, 1.45],
+    sizeY: [0.65, 1.65],
+  },
+  3: {
+    palette: [[0.16, 0.72, 0.44], [0.26, 0.84, 0.56], [0.14, 0.64, 0.58], [0.42, 0.82, 0.36]],
+    glow: 0.55,
+    sizeXZ: [0.75, 1.65],
+    sizeY: [0.85, 1.9],
+  },
+  4: {
+    palette: [[0.18, 0.85, 0.72], [0.32, 0.76, 0.94], [0.28, 0.92, 0.66]],
+    glow: 0.72,
+    sizeXZ: [0.68, 1.5],
+    sizeY: [0.75, 1.72],
+  },
+  5: {
+    palette: [[0.45, 0.74, 0.36], [0.68, 0.78, 0.34]],
+    glow: 0.25,
+    sizeXZ: [0.65, 1.4],
+    sizeY: [0.68, 1.63],
+  },
+  8: { palette: [[0.3, 0.9, 0.6], [0.45, 0.95, 0.78], [0.62, 0.86, 0.98]], glow: 0.8, sizeXZ: [0.78, 1.24], sizeY: [0.78, 1.26] },
+  9: { palette: [[0.2, 0.82, 0.62], [0.16, 0.7, 0.5], [0.3, 0.88, 0.8]], glow: 0.55, sizeXZ: [0.76, 1.28], sizeY: [0.78, 1.32] },
+  10: { palette: [[0.95, 0.62, 0.3], [0.86, 0.72, 0.32], [0.98, 0.5, 0.36]], glow: 0.45, sizeXZ: [0.82, 1.28], sizeY: [0.8, 1.28] },
+  11: { palette: [[0.98, 0.78, 0.36], [0.98, 0.6, 0.4], [0.92, 0.88, 0.5]], glow: 0.7, sizeXZ: [0.78, 1.18], sizeY: [0.78, 1.18] },
+  12: { palette: [[0.2, 0.74, 0.52], [0.18, 0.7, 0.66], [0.32, 0.82, 0.5]], glow: 0.6, sizeXZ: [0.82, 1.24], sizeY: [0.8, 1.26] },
+  13: { palette: [[0.42, 0.9, 1.0], [0.55, 0.7, 1.0], [0.36, 1.0, 0.86]], glow: 0.95, sizeXZ: [0.82, 1.32], sizeY: [0.82, 1.32] },
+  14: { palette: [[0.75, 0.52, 0.98], [0.96, 0.52, 0.82], [0.48, 0.72, 1.0]], glow: 0.85, sizeXZ: [0.68, 1.18], sizeY: [0.68, 1.18] },
+  15: { palette: [[0.3, 0.86, 0.56], [0.24, 0.78, 0.7], [0.5, 0.88, 0.4]], glow: 0.6, sizeXZ: [0.78, 1.24], sizeY: [0.78, 1.26] },
+  16: { palette: [[0.62, 0.54, 1.0], [0.42, 0.78, 1.0], [0.82, 0.5, 0.98]], glow: 0.95, sizeXZ: [0.82, 1.28], sizeY: [0.82, 1.28] },
+  17: { palette: [[0.42, 0.94, 0.5], [0.3, 0.86, 0.6], [0.56, 0.9, 0.38]], glow: 0.6, sizeXZ: [0.78, 1.24], sizeY: [0.78, 1.24] },
 };
+
+interface FloraNiche {
+  kind: Exclude<FloraKind, 6 | 7>;
+  /** Home biome affinities plus subtle neighboring biome spillover for ecotone diversity. */
+  biomes: Partial<Record<BiomeId, number>>;
+  idealMoisture: number;
+  sigmaMoisture: number;
+  idealHeat: number;
+  sigmaHeat: number;
+  idealHeight: number;
+  sigmaHeight: number;
+  /** Cohesive stand niche center along spatial grove field [-1..1]. */
+  groveCenter: number;
+  groveSigma: number;
+  canopy: boolean;
+}
+
+const BIOME_CANOPY_RATE: Record<BiomeId, number> = {
+  tidal: 0.34,
+  meadow: 0.24,
+  forest: 0.74,
+  canyon: 0.26,
+  basalt: 0.24,
+};
+
+// Continuous Gaussian niches: trees form cohesive regional stands instead of mixing back-to-back,
+// while low neighbor-biome weights + shared climate tails let ecotone species blend organically.
+const FLORA_NICHES: readonly FloraNiche[] = [
+  // --- Groundcover & non-tree flora (scattered underneath stands and across clearings) ---
+  {
+    kind: 0,
+    biomes: { meadow: 1.0, forest: 0.65, tidal: 0.14 },
+    idealMoisture: 0.64, sigmaMoisture: 0.28,
+    idealHeat: 0.48, sigmaHeat: 0.30,
+    idealHeight: 6.5, sigmaHeight: 9.0,
+    groveCenter: 0.0, groveSigma: 1.6,
+    canopy: false,
+  },
+  {
+    kind: 1,
+    biomes: { basalt: 1.0, canyon: 0.72, forest: 0.06 },
+    idealMoisture: 0.30, sigmaMoisture: 0.26,
+    idealHeat: 0.54, sigmaHeat: 0.38,
+    idealHeight: 16.0, sigmaHeight: 15.0,
+    groveCenter: 0.0, groveSigma: 1.6,
+    canopy: false,
+  },
+  {
+    kind: 2,
+    biomes: { tidal: 1.0, meadow: 0.38, canyon: 0.24 },
+    idealMoisture: 0.68, sigmaMoisture: 0.34,
+    idealHeat: 0.56, sigmaHeat: 0.34,
+    idealHeight: 3.0, sigmaHeight: 6.5,
+    groveCenter: 0.0, groveSigma: 1.6,
+    canopy: false,
+  },
+  {
+    kind: 4,
+    biomes: { forest: 0.75, tidal: 0.52, meadow: 0.18 },
+    idealMoisture: 0.70, sigmaMoisture: 0.26,
+    idealHeat: 0.50, sigmaHeat: 0.30,
+    idealHeight: 7.5, sigmaHeight: 8.5,
+    groveCenter: 0.0, groveSigma: 1.6,
+    canopy: false,
+  },
+  {
+    kind: 5,
+    biomes: { canyon: 1.0, basalt: 0.16, meadow: 0.08 },
+    idealMoisture: 0.24, sigmaMoisture: 0.20,
+    idealHeat: 0.72, sigmaHeat: 0.26,
+    idealHeight: 10.0, sigmaHeight: 9.0,
+    groveCenter: 0.0, groveSigma: 1.6,
+    canopy: false,
+  },
+
+  // --- Canopy & signature trees (strong Gaussian grove partitioning -> unified single-species stands) ---
+  {
+    kind: 3, // Foundational canopy tree anchors forest highlands and scattered meadow copses
+    biomes: { forest: 1.35, meadow: 0.62, tidal: 0.12 },
+    idealMoisture: 0.66, sigmaMoisture: 0.24,
+    idealHeat: 0.48, sigmaHeat: 0.26,
+    idealHeight: 10.5, sigmaHeight: 8.5,
+    groveCenter: -0.05, groveSigma: 0.62,
+    canopy: true,
+  },
+  {
+    kind: CORKSCREW_PINE,
+    biomes: { forest: 1.10, basalt: 0.24, meadow: 0.10 },
+    idealMoisture: 0.58, sigmaMoisture: 0.22,
+    idealHeat: 0.34, sigmaHeat: 0.24,
+    idealHeight: 14.5, sigmaHeight: 7.5,
+    groveCenter: -0.78, groveSigma: 0.32,
+    canopy: true,
+  },
+  {
+    kind: PAGODA_TREE,
+    biomes: { forest: 0.92, meadow: 0.18 },
+    idealMoisture: 0.70, sigmaMoisture: 0.20,
+    idealHeat: 0.50, sigmaHeat: 0.22,
+    idealHeight: 10.0, sigmaHeight: 6.5,
+    groveCenter: 0.76, groveSigma: 0.28,
+    canopy: true,
+  },
+  {
+    kind: LANTERN_WILLOW,
+    biomes: { forest: 0.86, meadow: 0.54, tidal: 0.20 },
+    idealMoisture: 0.78, sigmaMoisture: 0.20,
+    idealHeat: 0.48, sigmaHeat: 0.24,
+    idealHeight: 5.5, sigmaHeight: 5.5,
+    groveCenter: -0.36, groveSigma: 0.28,
+    canopy: true,
+  },
+  {
+    kind: BELLCAP_DRIFTER,
+    biomes: { meadow: 0.85, forest: 0.12 },
+    idealMoisture: 0.68, sigmaMoisture: 0.22,
+    idealHeat: 0.46, sigmaHeat: 0.24,
+    idealHeight: 6.0, sigmaHeight: 5.5,
+    groveCenter: 0.58, groveSigma: 0.24,
+    canopy: true,
+  },
+  {
+    kind: STILT_MANGROVE,
+    biomes: { tidal: 1.35, forest: 0.12 },
+    idealMoisture: 0.76, sigmaMoisture: 0.26,
+    idealHeat: 0.60, sigmaHeat: 0.30,
+    idealHeight: 0.5, sigmaHeight: 1.35,
+    groveCenter: -0.25, groveSigma: 0.55,
+    canopy: true,
+  },
+  {
+    kind: TREE_FERN,
+    biomes: { tidal: 0.92, forest: 0.68, meadow: 0.22 },
+    idealMoisture: 0.72, sigmaMoisture: 0.24,
+    idealHeat: 0.58, sigmaHeat: 0.26,
+    idealHeight: 4.5, sigmaHeight: 5.5,
+    groveCenter: 0.42, groveSigma: 0.34,
+    canopy: true,
+  },
+  {
+    kind: PARASOL_ACACIA,
+    biomes: { canyon: 1.20, meadow: 0.24 },
+    idealMoisture: 0.28, sigmaMoisture: 0.20,
+    idealHeat: 0.70, sigmaHeat: 0.22,
+    idealHeight: 9.0, sigmaHeight: 7.5,
+    groveCenter: -0.45, groveSigma: 0.36,
+    canopy: true,
+  },
+  {
+    kind: BOTTLE_BAOBAB,
+    biomes: { canyon: 0.95, meadow: 0.12 },
+    idealMoisture: 0.22, sigmaMoisture: 0.18,
+    idealHeat: 0.76, sigmaHeat: 0.22,
+    idealHeight: 12.0, sigmaHeight: 8.5,
+    groveCenter: 0.55, groveSigma: 0.28,
+    canopy: true,
+  },
+  {
+    kind: ANTLER_TREE,
+    biomes: { basalt: 1.05, forest: 0.10 },
+    idealMoisture: 0.36, sigmaMoisture: 0.25,
+    idealHeat: 0.34, sigmaHeat: 0.28,
+    idealHeight: 22.0, sigmaHeight: 9.5,
+    groveCenter: -0.45, groveSigma: 0.32,
+    canopy: true,
+  },
+  {
+    kind: HALO_TREE,
+    biomes: { basalt: 0.88, canyon: 0.10 },
+    idealMoisture: 0.32, sigmaMoisture: 0.24,
+    idealHeat: 0.42, sigmaHeat: 0.28,
+    idealHeight: 24.0, sigmaHeight: 9.5,
+    groveCenter: 0.52, groveSigma: 0.26,
+    canopy: true,
+  },
+];
+
+function gaussian(x: number, mu: number, sigma: number): number {
+  const d = (x - mu) / sigma;
+  return Math.exp(-d * d);
+}
+
+function selectNicheFlora(
+  rng: () => number,
+  s: { height: number; moisture: number; heat: number; biome: BiomeId },
+  standField: number,
+  canopyDensity: number,
+): Exclude<FloraKind, 6 | 7> {
+  // Smooth Gaussian grove density shifts between open groundcover glades and forested canopy stands
+  const canopyBoost = Math.max(0.18, Math.min(1.65, 0.85 + canopyDensity * 0.95));
+  const wantsCanopy = rng() < Math.min(0.88, BIOME_CANOPY_RATE[s.biome] * canopyBoost);
+
+  const candidates: Array<{ kind: Exclude<FloraKind, 6 | 7>; weight: number }> = [];
+  let total = 0;
+
+  for (const niche of FLORA_NICHES) {
+    if (niche.canopy !== wantsCanopy) continue;
+    const biomeAff = niche.biomes[s.biome] ?? 0;
+    if (biomeAff <= 0) continue;
+
+    let env =
+      biomeAff *
+      gaussian(s.moisture, niche.idealMoisture, niche.sigmaMoisture) *
+      gaussian(s.heat, niche.idealHeat, niche.sigmaHeat) *
+      gaussian(s.height, niche.idealHeight, niche.sigmaHeight);
+
+    if (niche.canopy) {
+      // Sharpen grove peak so nearby trees overwhelmingly form single-species stands
+      env *= gaussian(standField, niche.groveCenter, niche.groveSigma);
+      env = Math.pow(env, 2.2);
+    }
+
+    if (env > 1e-4) {
+      candidates.push({ kind: niche.kind, weight: env });
+      total += env;
+    }
+  }
+
+  if (total <= 0) {
+    return wantsCanopy ? 3 : 0;
+  }
+
+  let roll = rng() * total;
+  for (const c of candidates) {
+    roll -= c.weight;
+    if (roll <= 0) return c.kind;
+  }
+  return candidates[candidates.length - 1].kind;
+}
 
 export function generateChunkFlora(cx: number, cz: number, worldSeed: number): ChunkFloraBuckets {
   const seed = Math.floor(hash2D(cx, cz, worldSeed + 4099) * 0xffffffff);
@@ -320,130 +585,27 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
       continue;
     }
 
-    let kind: FloraKind = 0;
-    let baseColor: [number, number, number] = [0.35, 0.9, 0.55];
-    let glow = 0.6;
-    let scaleXZ = 0.65 + rng() * 0.85;
-    let scaleY = 0.65 + rng() * 1.05;
+    // Spatial stand field (~170m groves) + clearing density mask + harmonized stand tint
+    const standField = Math.max(-1, Math.min(1, fbm2D(wx * 0.0058, wz * 0.0058, worldSeed + 1709, 2) * 1.45));
+    const canopyDensity = fbm2D(wx * 0.011 + 3.7, wz * 0.011 - 2.4, worldSeed + 2311, 2);
+    const tintWave = Math.max(0, Math.min(0.999, fbm2D(wx * 0.013 - 1.9, wz * 0.013 + 4.2, worldSeed + 3191, 2) * 0.5 + 0.5));
 
-    const r = rng();
-    let tree: FloraKind | null = null;
+    const kind = selectNicheFlora(rng, s, standField, canopyDensity);
+    const style = FLORA_STYLES[kind];
 
-    if (s.biome === 'tidal') {
-      if (s.height < 1.1 && r < 0.3) {
-        tree = STILT_MANGROVE;
-      } else if (r < 0.42) {
-        tree = TREE_FERN;
-      } else if (r < 0.56) {
-        kind = 4;
-        baseColor = rng() < 0.5 ? [0.18, 0.85, 0.72] : [0.32, 0.76, 0.94];
-        glow = 0.65;
-        scaleXZ = 0.68 + rng() * 0.65;
-        scaleY = 0.72 + rng() * 0.75;
-      } else {
-        kind = 2;
-        baseColor = [0.22, 0.85, 0.78];
-        glow = 0.45;
-      }
-    } else if (s.biome === 'forest') {
-      if (r < 0.26) {
-        kind = 3;
-        const greens: Array<[number, number, number]> = [
-          [0.16, 0.72, 0.44],
-          [0.26, 0.84, 0.56],
-          [0.14, 0.64, 0.58],
-          [0.42, 0.82, 0.36],
-        ];
-        baseColor = greens[Math.floor(rng() * greens.length)];
-        glow = 0.52;
-        scaleXZ = 0.72 + rng() * 0.95;
-        scaleY = 0.85 + rng() * 1.1;
-      } else if (r < 0.38) {
-        tree = CORKSCREW_PINE;
-      } else if (r < 0.48) {
-        tree = PAGODA_TREE;
-      } else if (r < 0.58) {
-        tree = LANTERN_WILLOW;
-      } else if (r < 0.67) {
-        tree = TREE_FERN;
-      } else if (r < 0.82) {
-        kind = 4;
-        baseColor = rng() < 0.5 ? [0.28, 0.92, 0.66] : [0.25, 0.82, 0.94];
-        glow = 0.75;
-        scaleXZ = 0.7 + rng() * 0.85;
-        scaleY = 0.8 + rng() * 0.95;
-      } else {
-        kind = 0;
-        baseColor = rng() < 0.5 ? [0.42, 0.96, 0.68] : [0.82, 0.46, 0.96];
-        glow = 0.85;
-      }
-    } else if (s.biome === 'meadow') {
-      if (r < 0.11) {
-        tree = BELLCAP_DRIFTER;
-      } else if (r < 0.17) {
-        tree = LANTERN_WILLOW;
-      } else if (r < 0.27) {
-        kind = 3;
-        baseColor = [0.26, 0.78, 0.52];
-        glow = 0.6;
-        scaleXZ = 0.7 + rng() * 0.75;
-        scaleY = 0.7 + rng() * 0.85;
-      } else {
-        kind = 0;
-        const caps: Array<[number, number, number]> = [
-          [0.32, 0.92, 0.62],
-          [0.76, 0.45, 0.96],
-          [0.96, 0.58, 0.48],
-          [0.36, 0.84, 0.96],
-        ];
-        baseColor = caps[Math.floor(rng() * caps.length)];
-        glow = 0.85;
-      }
-    } else if (s.biome === 'canyon') {
-      if (r < 0.3) {
-        kind = 5;
-        baseColor = rng() < 0.6 ? [0.45, 0.74, 0.36] : [0.68, 0.78, 0.34];
-        glow = 0.25;
-        scaleXZ = 0.65 + rng() * 0.75;
-        scaleY = 0.68 + rng() * 0.95;
-      } else if (r < 0.42) {
-        tree = PARASOL_ACACIA;
-      } else if (r < 0.52) {
-        tree = BOTTLE_BAOBAB;
-      } else if (r < 0.82) {
-        kind = 1;
-        baseColor = rng() < 0.5 ? [0.95, 0.58, 0.28] : [0.96, 0.38, 0.45];
-        glow = 0.38;
-      } else {
-        kind = 2;
-        baseColor = [0.85, 0.62, 0.35];
-        glow = 0.2;
-      }
-    } else {
-      if (r < 0.18) {
-        tree = ANTLER_TREE;
-      } else if (r < 0.3) {
-        tree = HALO_TREE;
-      } else {
-        kind = 1;
-        baseColor = rng() < 0.5 ? [0.42, 0.58, 1.0] : [0.68, 0.44, 1.0];
-        glow = 0.95;
-        scaleXZ = 0.68 + rng() * 0.9;
-        scaleY = 0.8 + rng() * 1.35;
-      }
-    }
+    const palIdx = Math.min(style.palette.length - 1, Math.floor(tintWave * style.palette.length));
+    const baseColor = style.palette[palIdx];
+    const glow = style.glow;
 
-    if (tree !== null) {
-      const style = TREE_STYLES[tree as TreeKind];
-      kind = tree;
-      baseColor = style.palette[Math.floor(rng() * style.palette.length)];
-      glow = style.glow;
-      const size = style.size[0] + rng() * (style.size[1] - style.size[0]);
-      scaleXZ = size * (0.9 + rng() * 0.2);
-      scaleY = size * (0.88 + rng() * 0.24);
-    }
+    // Trees stay closely scaled within their grove; small ground flora keeps looser variation
+    const uniformSize = style.sizeXZ[0] + rng() * (style.sizeXZ[1] - style.sizeXZ[0]);
+    const isTree = kind === 3 || kind >= 8;
+    const scaleXZ = isTree ? uniformSize * (0.92 + rng() * 0.16) : uniformSize;
+    const scaleY = isTree
+      ? uniformSize * (0.9 + rng() * 0.2)
+      : style.sizeY[0] + rng() * (style.sizeY[1] - style.sizeY[0]);
 
-    const color = jitterColor(rng, baseColor, 0.22);
+    const color = jitterColor(rng, baseColor, isTree ? 0.12 : 0.22);
     buckets[kind].push(
       wx,
       s.height - 0.15,

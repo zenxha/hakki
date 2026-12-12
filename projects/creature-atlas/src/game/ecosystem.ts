@@ -134,14 +134,33 @@ export class EcosystemSim {
     biome: BiomeId,
     aquatic: boolean,
     gargantuan: boolean,
+    anomaly = false,
   ): CreatureGenome {
     const rx = Math.floor(x / REGION_SIZE);
     const rz = Math.floor(z / REGION_SIZE);
-    const slot = gargantuan ? 0 : Math.floor(this.rng() * 3);
+    const slot = gargantuan || anomaly ? 0 : Math.floor(this.rng() * 8);
     return generateRegionalSpecies(this.worldSeed, biome, rx, rz, slot, {
       aquatic,
       gargantuan,
+      anomaly,
     });
+  }
+
+  private spawnAnomalyOne(cx: number, cz: number, minR: number, maxR: number): number {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const ang = this.rng() * Math.PI * 2;
+      const dist = minR + this.rng() * (maxR - minR);
+      const x = cx + Math.cos(ang) * dist;
+      const z = cz + Math.sin(ang) * dist;
+      const sample = sampleTerrain(x, z, this.worldSeed);
+      if (sample.height < WATER_LEVEL + 0.15) continue;
+      const genome = this.pickRegionalSpecies(x, z, sample.biome, false, false, true);
+      const mesh = this.getMesh(genome);
+      const y = getSurfaceTargetY(genome, mesh, sample.height, 0);
+      this.pushEntity(genome, x, y, z, y);
+      return 1;
+    }
+    return 0;
   }
 
   private getGroupTargetSize(g: CreatureGenome): number {
@@ -299,6 +318,10 @@ export class EcosystemSim {
     if (this.spawnLandGroup(px, pz, 74, 112, true) === 0) {
       this.spawnAquaticGroup(px, pz, 74, 112, true);
     }
+    // Very rare solitary unindexable figure spawns occasionally at far distance
+    if (this.rng() < 0.16) {
+      this.spawnAnomalyOne(px, pz, 56, 98);
+    }
   }
 
   private spawnCreatureGibs(c: CreatureEntity, impulse: [number, number, number]): void {
@@ -368,6 +391,10 @@ export class EcosystemSim {
     }
 
     const temp = c.genome.temperament;
+    if (temp === '???') {
+      // Uncanny figures show no outward panic or aggression when struck
+      return { creature: c, reaction: 'fleeing' };
+    }
     const willEnrage = temp === 'territorial' || (temp === 'curious' && Math.random() < 0.65);
 
     if (willEnrage) {
@@ -441,6 +468,7 @@ export class EcosystemSim {
     let landCount = 0;
     let aquaCount = 0;
     let giantCount = 0;
+    let anomalyCount = 0;
 
     for (let i = this.creatures.length - 1; i >= 0; i--) {
       const c = this.creatures[i];
@@ -451,6 +479,7 @@ export class EcosystemSim {
         this.creatures.splice(i, 1);
       } else {
         if (c.genome.isGargantuan) giantCount++;
+        if (c.genome.bodyPlan === 'anomaly') anomalyCount++;
         if (c.genome.habitat === 'aquatic') aquaCount++;
         else landCount++;
       }
@@ -472,6 +501,11 @@ export class EcosystemSim {
       if (this.spawnLandGroup(playerPos.x, playerPos.z, 72, 114, true) === 0) {
         this.spawnAquaticGroup(playerPos.x, playerPos.z, 72, 114, true);
       }
+    }
+
+    // Very rare solitary unindexable figure spawn far away (56..98m)
+    if (anomalyCount < 1 && Math.random() < dt * 0.025) {
+      this.spawnAnomalyOne(playerPos.x, playerPos.z, 56, 98);
     }
 
     const stealthMult = isCrouching ? 0.52 : playerSpeed > 10 ? 1.35 : 1.0;
@@ -647,7 +681,20 @@ export class EcosystemSim {
         c.enragedTimer = 5.0;
       }
 
-      if (c.enragedTimer > 0 && distPlayer < 54) {
+      if (g.temperament === '???') {
+        // Silent, eerie figure: ignores the player completely; mostly stands motionless or drifts slowly
+        if (c.stateTimer <= 0) {
+          const roll = hash2D(c.uid + Math.floor(time * 0.5), Math.floor(c.x), this.worldSeed);
+          if (roll < 0.72) {
+            c.behavior = 'grazing';
+            c.stateTimer = 7.0 + this.rng() * 9.0;
+          } else {
+            c.behavior = 'wandering';
+            c.targetYaw = c.yaw + (this.rng() - 0.5) * 1.4;
+            c.stateTimer = 4.0 + this.rng() * 4.5;
+          }
+        }
+      } else if (c.enragedTimer > 0 && distPlayer < 54) {
         c.behavior = 'enraged';
         c.targetYaw = angleTowardPlayer;
         if (g.habitat === 'aquatic') {
@@ -776,8 +823,9 @@ export class EcosystemSim {
       const injuryMoveMult = c.behavior === 'enraged' || c.behavior === 'fleeing' ? 1.0 : 1.0 - injuryRatio * 0.35;
 
       let desiredSpeed = g.baseSpeed * injuryMoveMult;
-      if (c.behavior === 'grazing' || c.behavior === 'calling') desiredSpeed = 0.12;
-      else if (c.behavior === 'displaying') desiredSpeed = (nearestRival ? nearestRivalDist : distPlayer) > 6.5 ? g.baseSpeed * 0.55 : 0.1;
+      if (c.behavior === 'grazing' || c.behavior === 'calling') {
+        desiredSpeed = g.temperament === '???' ? 0 : 0.12;
+      } else if (c.behavior === 'displaying') desiredSpeed = (nearestRival ? nearestRivalDist : distPlayer) > 6.5 ? g.baseSpeed * 0.55 : 0.1;
       else if (c.behavior === 'investigating') desiredSpeed = distPlayer > 7.0 ? g.baseSpeed * 0.65 : 0.1;
       else if (c.behavior === 'fleeing') desiredSpeed = g.baseSpeed * 2.05;
       else if (c.behavior === 'enraged') desiredSpeed = g.baseSpeed * (g.isGargantuan ? 1.85 : 2.15);
@@ -828,7 +876,30 @@ export class EcosystemSim {
                   : 0
               : 0;
           const targetY = getSurfaceTargetY(g, mesh, nextSample.height, c.phase, climbOffset);
-          const dy = targetY - c.y;
+          let desiredY = targetY;
+          let slopePitch = 0.0;
+          let slopeRoll = 0.0;
+
+          if (g.locomotion !== 'hover') {
+            // 4-point footplane terrain sampling for quadruped/mammal/crawler slope IK
+            const spanZ = Math.max(0.45, g.lengthRatio * g.size * 0.72);
+            const spanX = Math.max(0.35, g.widthRatio * g.size * 0.65);
+            const fx = Math.sin(c.yaw) * spanZ;
+            const fz = Math.cos(c.yaw) * spanZ;
+            const rx = Math.cos(c.yaw) * spanX;
+            const rz = -Math.sin(c.yaw) * spanX;
+            const hFront = sampleTerrain(c.x + fx, c.z + fz, this.worldSeed).height;
+            const hBack = sampleTerrain(c.x - fx, c.z - fz, this.worldSeed).height;
+            const hRight = sampleTerrain(c.x + rx, c.z + rz, this.worldSeed).height;
+            const hLeft = sampleTerrain(c.x - rx, c.z - rz, this.worldSeed).height;
+
+            slopePitch = Math.max(-0.48, Math.min(0.48, Math.atan2(hBack - hFront, spanZ * 2)));
+            slopeRoll = Math.max(-0.34, Math.min(0.34, Math.atan2(hRight - hLeft, spanX * 2)));
+            const avgFootY = (hFront + hBack + hLeft + hRight) * 0.25;
+            desiredY = getSurfaceTargetY(g, mesh, Math.max(nextSample.height, avgFootY * 0.65 + nextSample.height * 0.35), c.phase, climbOffset);
+          }
+
+          const dy = desiredY - c.y;
           if (c.knockVy === 0) {
             const trackRate =
               g.locomotion === 'hover'
@@ -837,16 +908,16 @@ export class EcosystemSim {
                   : g.hoverHeight > 9
                     ? 2.2
                     : 4.2
-                : 8.0;
+                : 9.5;
             c.y += dy * Math.min(1, dt * trackRate);
           }
           const limpRoll = injuryRatio > 0.25 ? Math.sin(c.phase * 1.1) * injuryRatio * 0.24 : 0;
           const bankRoll =
-            g.locomotion === 'hover' ? Math.max(-0.46, Math.min(0.46, -diff * 0.45)) : 0;
-          c.roll += (bankRoll + limpRoll - c.roll) * Math.min(1, dt * 5.0);
+            g.locomotion === 'hover' ? Math.max(-0.46, Math.min(0.46, -diff * 0.45)) : slopeRoll;
+          c.roll += (bankRoll + limpRoll - c.roll) * Math.min(1, dt * 6.0);
           const targetPitch =
-            g.locomotion === 'hover' ? Math.max(-0.42, Math.min(0.42, -dy * 0.16)) : 0;
-          c.pitch += (targetPitch - c.pitch) * Math.min(1, dt * 5.0);
+            g.locomotion === 'hover' ? Math.max(-0.42, Math.min(0.42, -dy * 0.16)) : slopePitch;
+          c.pitch += (targetPitch - c.pitch) * Math.min(1, dt * 6.0);
         }
       }
 
