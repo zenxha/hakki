@@ -5,12 +5,17 @@ class BioSynthEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private guitarCurve: Float32Array<ArrayBuffer> | null = null;
   private muted = false;
+  private volume = 0.85;
+  private masterGain: GainNode | null = null;
 
   unlock(): void {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.muted ? 0 : this.volume;
+      this.masterGain.connect(this.out);
       this.noiseBuffer = this.createNoiseBuffer(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
@@ -20,6 +25,24 @@ class BioSynthEngine {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setValueAtTime(muted ? 0 : this.volume, this.ctx.currentTime);
+    }
+  }
+
+  setVolume(vol: number): void {
+    this.volume = Math.max(0, Math.min(1, vol));
+    if (this.masterGain && this.ctx && !this.muted) {
+      this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
+    }
+  }
+
+  getVolume(): number {
+    return this.volume;
+  }
+
+  private get out(): AudioNode {
+    return this.masterGain ?? this.ctx!.destination;
   }
 
   isMuted(): boolean {
@@ -80,7 +103,7 @@ class BioSynthEngine {
       gain.gain.linearRampToValueAtTime(volume, start + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, end);
 
-      osc.connect(filter).connect(gain).connect(ctx.destination);
+      osc.connect(filter).connect(gain).connect(this.out);
       osc.start(start);
       osc.stop(end + 0.01);
 
@@ -95,7 +118,7 @@ class BioSynthEngine {
         nGain.gain.setValueAtTime(volume * vocal.noiseMix * 0.55, start);
         nGain.gain.exponentialRampToValueAtTime(0.0001, end);
 
-        noise.connect(nFilter).connect(nGain).connect(ctx.destination);
+        noise.connect(nFilter).connect(nGain).connect(this.out);
         noise.start(start);
         noise.stop(end + 0.01);
       }
@@ -111,7 +134,7 @@ class BioSynthEngine {
     osc.frequency.setValueAtTime(520 + progress * 480, now);
     gain.gain.setValueAtTime(0.04, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
-    osc.connect(gain).connect(this.ctx.destination);
+    osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.055);
   }
@@ -131,7 +154,7 @@ class BioSynthEngine {
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.06, start);
       gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.16);
-      osc.connect(gain).connect(ctx.destination);
+      osc.connect(gain).connect(this.out);
       osc.start(start);
       osc.stop(start + 0.17);
     });
@@ -151,7 +174,7 @@ class BioSynthEngine {
     osc.frequency.exponentialRampToValueAtTime(110, now + 0.16);
     gain.gain.setValueAtTime(0.14, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.18);
 
@@ -165,7 +188,7 @@ class BioSynthEngine {
       const ng = ctx.createGain();
       ng.gain.setValueAtTime(0.18, now);
       ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
-      n.connect(filter).connect(ng).connect(ctx.destination);
+      n.connect(filter).connect(ng).connect(this.out);
       n.start(now);
       n.stop(now + 0.17);
     }
@@ -186,7 +209,7 @@ class BioSynthEngine {
     thump.frequency.exponentialRampToValueAtTime(38, now + 0.18);
     tGain.gain.setValueAtTime(0.32, now);
     tGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
-    thump.connect(tGain).connect(ctx.destination);
+    thump.connect(tGain).connect(this.out);
     thump.start(now);
     thump.stop(now + 0.21);
 
@@ -201,7 +224,7 @@ class BioSynthEngine {
       const ng = ctx.createGain();
       ng.gain.setValueAtTime(0.28, now);
       ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
-      n.connect(filter).connect(ng).connect(ctx.destination);
+      n.connect(filter).connect(ng).connect(this.out);
       n.start(now);
       n.stop(now + 0.26);
     }
@@ -221,7 +244,7 @@ class BioSynthEngine {
     osc.frequency.exponentialRampToValueAtTime(240, now + 0.24);
     gain.gain.setValueAtTime(0.18, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.27);
 
@@ -234,7 +257,7 @@ class BioSynthEngine {
       const ng = ctx.createGain();
       ng.gain.setValueAtTime(0.22, now);
       ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
-      n.connect(filter).connect(ng).connect(ctx.destination);
+      n.connect(filter).connect(ng).connect(this.out);
       n.start(now);
       n.stop(now + 0.29);
     }
@@ -254,7 +277,7 @@ class BioSynthEngine {
     sub.frequency.exponentialRampToValueAtTime(26, now + 0.55);
     sGain.gain.setValueAtTime(0.45, now);
     sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
-    sub.connect(sGain).connect(ctx.destination);
+    sub.connect(sGain).connect(this.out);
     sub.start(now);
     sub.stop(now + 0.6);
 
@@ -268,7 +291,7 @@ class BioSynthEngine {
       const ng = ctx.createGain();
       ng.gain.setValueAtTime(0.38, now);
       ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.56);
-      n.connect(filter).connect(ng).connect(ctx.destination);
+      n.connect(filter).connect(ng).connect(this.out);
       n.start(now);
       n.stop(now + 0.58);
     }
@@ -287,7 +310,7 @@ class BioSynthEngine {
     osc.frequency.exponentialRampToValueAtTime(55, now + 0.09);
     gain.gain.setValueAtTime(heavy ? 0.16 : 0.09, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.11);
   }
@@ -307,7 +330,7 @@ class BioSynthEngine {
     const ng = ctx.createGain();
     ng.gain.setValueAtTime(0.16, now);
     ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
-    n.connect(filter).connect(ng).connect(ctx.destination);
+    n.connect(filter).connect(ng).connect(this.out);
     n.start(now);
     n.stop(now + 0.3);
   }
@@ -326,7 +349,7 @@ class BioSynthEngine {
     osc.frequency.exponentialRampToValueAtTime(latched ? 860 : 180, now + 0.08);
     gain.gain.setValueAtTime(0.14, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.13);
 
@@ -338,7 +361,7 @@ class BioSynthEngine {
       snap.frequency.exponentialRampToValueAtTime(240, now + 0.13);
       sGain.gain.setValueAtTime(0.12, now + 0.055);
       sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
-      snap.connect(sGain).connect(ctx.destination);
+      snap.connect(sGain).connect(this.out);
       snap.start(now + 0.055);
       snap.stop(now + 0.15);
     }
@@ -357,7 +380,7 @@ class BioSynthEngine {
     osc.frequency.exponentialRampToValueAtTime(190, now + 0.09);
     gain.gain.setValueAtTime(0.09, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.11);
   }
@@ -408,7 +431,7 @@ class BioSynthEngine {
     amp.gain.exponentialRampToValueAtTime(vol * 0.42, start + 0.11);
     amp.gain.exponentialRampToValueAtTime(0.0001, end);
 
-    shaper.connect(cab).connect(amp).connect(ctx.destination);
+    shaper.connect(cab).connect(amp).connect(this.out);
 
     const harmonics = power ? [1, 1.498, 2.0] : [1, 1.0035];
     for (let h = 0; h < harmonics.length; h++) {
@@ -462,7 +485,7 @@ class BioSynthEngine {
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.06, now);
       g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
-      n.connect(f).connect(g).connect(ctx.destination);
+      n.connect(f).connect(g).connect(this.out);
       n.start(now);
       n.stop(now + 0.05);
     }
@@ -476,7 +499,7 @@ class BioSynthEngine {
       boom.frequency.exponentialRampToValueAtTime(34, now + 0.48);
       bg.gain.setValueAtTime(0.28, now + 0.03);
       bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
-      boom.connect(bg).connect(ctx.destination);
+      boom.connect(bg).connect(this.out);
       boom.start(now + 0.03);
       boom.stop(now + 0.54);
     }
@@ -508,7 +531,7 @@ class BioSynthEngine {
       gain.gain.setValueAtTime(0.0001, t0);
       gain.gain.linearRampToValueAtTime(0.055, t0 + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
-      osc.connect(gain).connect(ctx.destination);
+      osc.connect(gain).connect(this.out);
       osc.start(t0);
       osc.stop(t0 + 0.2);
     }
@@ -527,9 +550,48 @@ class BioSynthEngine {
     osc.frequency.exponentialRampToValueAtTime(880, now + 0.08);
     gain.gain.setValueAtTime(0.08, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.12);
+  }
+
+  playUiTick(freq = 640): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.18, now + 0.038);
+    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+    osc.connect(gain).connect(this.out);
+    osc.start(now);
+    osc.stop(now + 0.05);
+  }
+
+  playUiConfirm(open = true): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const freqs = open ? [523.25, 783.99] : [659.25, 440];
+    freqs.forEach((f, idx) => {
+      const t0 = now + idx * 0.045;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t0);
+      gain.gain.setValueAtTime(0.06, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.085);
+      osc.connect(gain).connect(this.out);
+      osc.start(t0);
+      osc.stop(t0 + 0.095);
+    });
   }
 }
 

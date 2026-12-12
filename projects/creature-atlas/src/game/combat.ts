@@ -2,6 +2,13 @@ import { bioSynth } from '../audio/bioSynth';
 import { getActiveTreeColliders, raycastTrees } from '../engine/floraMesh';
 import { raycastTerrain, sampleTerrainDensity } from '../procgen/biomes';
 import type { EcosystemSim } from './ecosystem';
+import {
+  type HomeAppShortcut,
+  MAP_ZOOM_METERS,
+  PHONE_HOME_APPS,
+  type PhoneAppId,
+  PhoneScreenRenderer,
+} from './phoneScreen';
 import { ReelFeedGenerator } from './reelGenerator';
 import type { CatalogEntry } from './storage';
 
@@ -191,13 +198,51 @@ export class CombatManager {
   riffIndex = 0;
   lastGuitarNote = '';
 
-  // Handheld Phone Reels feed state
+  // Handheld Phone OS & Reels feed state
   readonly reelFeed = new ReelFeedGenerator();
+  readonly phoneScreen = new PhoneScreenRenderer();
+  phoneApp: PhoneAppId = 'home';
+  phoneHomeIndex = 0;
+  mapZoomIdx = 0;
+  clockEditing = false;
+  phoneScreenForce = true;
   reelIndex = 1;
   prevReelIndex = 1;
   reelScroll = 1.0;
   likeBurst = 0;
   likedReels = new Set<number>();
+
+  cycleHomeApp(): number {
+    this.phoneHomeIndex = (this.phoneHomeIndex + 1) % PHONE_HOME_APPS.length;
+    this.phoneScreenForce = true;
+    bioSynth.playUiTick(560 + this.phoneHomeIndex * 70);
+    return this.phoneHomeIndex;
+  }
+
+  confirmHomeApp(): HomeAppShortcut {
+    const app = PHONE_HOME_APPS[this.phoneHomeIndex]?.id ?? 'reels';
+    this.clockEditing = false;
+    this.phoneScreenForce = true;
+    bioSynth.playUiConfirm(true);
+    if (app !== 'atlas') {
+      this.phoneApp = app;
+    }
+    return app;
+  }
+
+  goPhoneHome(): void {
+    this.phoneApp = 'home';
+    this.clockEditing = false;
+    this.phoneScreenForce = true;
+    bioSynth.playUiConfirm(false);
+  }
+
+  cycleMapZoom(): number {
+    this.mapZoomIdx = (this.mapZoomIdx + 1) % MAP_ZOOM_METERS.length;
+    this.phoneScreenForce = true;
+    bioSynth.playUiTick(700);
+    return MAP_ZOOM_METERS[this.mapZoomIdx];
+  }
 
   nextReel(catalog: Record<string, CatalogEntry> = {}, worldSeed = 1): number {
     if (this.cooldownTimer > 0) return this.reelIndex;
