@@ -5,7 +5,7 @@ import type {
   QuickDrawSubmissionResult,
   ShareCardPayload,
 } from '../types.ts';
-import { buildChallengeUrl, isDailySeed } from './prng.ts';
+import { buildChallengeUrl, getDailyNumber } from './prng.ts';
 
 function modeTag(mode: ChallengeParams['mode'], lang: ChallengeParams['lang']): string {
   if (lang === 'ja') {
@@ -19,7 +19,9 @@ function modeTag(mode: ChallengeParams['mode'], lang: ChallengeParams['lang']): 
 }
 
 function seedTag(seed: string): string {
-  return isDailySeed(seed) ? seed : `#${seed}`;
+  const dayNum = getDailyNumber(seed);
+  if (dayNum !== null) return `#${dayNum}`;
+  return `#${seed}`;
 }
 
 export function buildCentroidShareCard(

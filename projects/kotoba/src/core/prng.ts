@@ -47,8 +47,22 @@ export function getDailySeed(date: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Launch date (UTC) used to number daily puzzles (#1 on 2026-12-12). */
+export const DAILY_EPOCH_UTC = Date.UTC(2026, 11, 12);
+
+const MS_PER_DAY = 86_400_000;
+
 export function isDailySeed(seed: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(seed);
+}
+
+/** Return 1-based puzzle number since launch for a daily YYYY-MM-DD seed, or null if not/pre-launch. */
+export function getDailyNumber(seed: string): number | null {
+  if (!isDailySeed(seed)) return null;
+  const [y, m, d] = seed.split('-').map(Number);
+  const utc = Date.UTC(y, m - 1, d);
+  const num = Math.floor((utc - DAILY_EPOCH_UTC) / MS_PER_DAY) + 1;
+  return num >= 1 ? num : null;
 }
 
 /** Create a short human-readable custom seed. */

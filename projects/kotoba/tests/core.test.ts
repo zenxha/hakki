@@ -12,6 +12,7 @@ import {
   buildChallengeUrl,
   createPrng,
   formatChallengeSearch,
+  getDailyNumber,
   getDailySeed,
   hashString,
   isDailySeed,
@@ -114,7 +115,7 @@ describe('PRNG, daily seeds, and URL challenge parameter roundtrip', () => {
     }
   });
 
-  it('getDailySeed formats UTC YYYY-MM-DD and isDailySeed validates it', () => {
+  it('getDailySeed formats UTC YYYY-MM-DD, isDailySeed validates it, and getDailyNumber counts days since launch', () => {
     const d1 = new Date('2026-12-12T00:05:00Z');
     const d2 = new Date('2026-01-03T23:59:59Z');
     expect(getDailySeed(d1)).toBe('2026-12-12');
@@ -122,6 +123,10 @@ describe('PRNG, daily seeds, and URL challenge parameter roundtrip', () => {
     expect(isDailySeed('2026-12-12')).toBe(true);
     expect(isDailySeed('2026-1-2')).toBe(false);
     expect(isDailySeed('custom-seed')).toBe(false);
+    expect(getDailyNumber('2026-12-12')).toBe(1);
+    expect(getDailyNumber('2026-12-14')).toBe(3);
+    expect(getDailyNumber('2026-12-11')).toBeNull();
+    expect(getDailyNumber('custom-seed')).toBeNull();
   });
 
   it('parseChallengeParams, formatChallengeSearch, and buildChallengeUrl roundtrip all params', () => {
@@ -243,7 +248,8 @@ describe('Cross-mode determinism for URL seeds, daily seeds, scoring, and share 
       const cShare1 = formatShareCardText(cPayload1);
       const cShare2 = formatShareCardText(buildCentroidShareCard(cParams, cRes2, baseUrl));
       expect(cShare1).toBe(cShare2);
-      expect(cShare1).toContain('2026-12-12');
+      expect(cShare1).toContain('#1');
+      expect(cShare1).not.toContain('2026-12-12');
       expect(cShare1).not.toContain('http');
       expect(cPayload1.url).toContain(`mode=centroid&lang=${lang}&difficulty=medium&seed=2026-12-12`);
 
