@@ -258,7 +258,7 @@ button {
 .controls {
   pointer-events: auto;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   padding: 5px 10px;
   background: var(--sheet);
@@ -283,6 +283,19 @@ button {
 
 .ctrl-btn:hover {
   color: var(--fg);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+}
+
+.icon-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
 }
 
 .sep {
