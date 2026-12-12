@@ -117,8 +117,13 @@ export function buildQuickDrawShareCard(
   };
 }
 
+function modeEmoji(mode: ChallengeParams['mode']): string {
+  if (mode === 'centroid') return '🧭';
+  if (mode === 'dials') return '🎛️';
+  return '⏱️';
+}
+
 export function formatShareCardText(card: ShareCardPayload): string {
-  const headerParts = ['kotoba', modeTag(card.mode, card.lang), seedTag(card.seed)];
-  if (card.summaryLine) headerParts.push(card.summaryLine);
-  return `${headerParts.join(' ')}\n${card.bars}`;
+  const header = `kotoba ${modeTag(card.mode, card.lang)} ${seedTag(card.seed)} ${modeEmoji(card.mode)}`;
+  return card.summaryLine ? `${header}\n${card.summaryLine}\n${card.bars}` : `${header}\n${card.bars}`;
 }

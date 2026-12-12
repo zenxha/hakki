@@ -248,7 +248,7 @@ describe('Cross-mode determinism for URL seeds, daily seeds, scoring, and share 
       const cShare1 = formatShareCardText(cPayload1);
       const cShare2 = formatShareCardText(buildCentroidShareCard(cParams, cRes2, baseUrl));
       expect(cShare1).toBe(cShare2);
-      expect(cShare1).toContain('#1');
+      expect(cShare1).toContain('#1 🧭');
       expect(cShare1).not.toContain('2026-12-12');
       expect(cShare1).not.toContain('http');
       expect(cPayload1.url).toContain(`mode=centroid&lang=${lang}&difficulty=medium&seed=2026-12-12`);
@@ -278,7 +278,7 @@ describe('Cross-mode determinism for URL seeds, daily seeds, scoring, and share 
         buildDialsShareCard(dParams, dRes2, 1, dPuzzle.maxDrafts, baseUrl, [dRes2], dPuzzle.toleranceRadius),
       );
       expect(dShare1).toBe(dShare2);
-      expect(dShare1).toContain('#custom77');
+      expect(dShare1).toContain(`#custom77 🎛️\n1/${dPuzzle.maxDrafts}\n`);
       expect(dShare1).not.toContain('http');
       expect(dPayload1.url).toContain(`mode=dials&lang=${lang}&difficulty=easy&seed=custom77`);
 
@@ -313,6 +313,7 @@ describe('Cross-mode determinism for URL seeds, daily seeds, scoring, and share 
       const qShare1 = formatShareCardText(qPayload1);
       const qShare2 = formatShareCardText(buildQuickDrawShareCard(qParams, qRes2, baseUrl));
       expect(qShare1).toBe(qShare2);
+      expect(qShare1).toContain('#1 ⏱️\n');
       expect(qShare1).toContain('🎯');
       expect(qShare1).not.toContain('http');
       expect(qPayload1.url).toContain(`mode=quickdraw&lang=${lang}&difficulty=medium&seed=2026-12-12`);
