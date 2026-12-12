@@ -78,31 +78,36 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   var albedo = tidalCol * wTidal + meadowCol * wMeadow + forestCol * wForest + canyonCol * wCanyon + basaltCol * wBasalt;
 
-  // Steep cliff rock exposure
+  // Steep cliff rock exposure + cool cavernous interior stone
+  let caveFactor = clamp(in.info.w, 0.0, 1.0);
   let cliffCol = mix(vec3<f32>(0.22, 0.20, 0.22), vec3<f32>(0.42, 0.31, 0.25), strata);
   albedo = mix(albedo, cliffCol, smoothstep(0.28, 0.65, slope));
+  let caveStone = mix(vec3<f32>(0.10, 0.12, 0.16), vec3<f32>(0.24, 0.26, 0.33), strata);
+  albedo = mix(albedo, caveStone, caveFactor * 0.9);
 
-  // Subtle bioluminescence in tidal shallows, spore meadow, and basalt veins
-  let vein = smoothstep(0.84, 0.94, 1.0 - abs(vnoise(in.worldPos.xz * 0.24) - 0.5) * 2.0);
+  // Subtle bioluminescence in tidal shallows, spore meadow, basalt veins, and cave walls
+  let vein = smoothstep(0.84, 0.94, 1.0 - abs(vnoise(in.worldPos.xz * 0.24 + in.worldPos.y * 0.14) - 0.5) * 2.0);
   let tidalGlow = vec3<f32>(0.12, 0.92, 0.85) * wTidal * smoothstep(1.5, -0.5, h) * (0.18 + 0.12 * sin(t * 1.4 + in.worldPos.x * 0.2));
   let meadowGlow = vec3<f32>(0.35, 0.95, 0.52) * wMeadow * sporeSpots * 0.26;
   let basaltGlow = vec3<f32>(0.38, 0.55, 1.0) * wBasalt * vein * 0.42;
+  let caveGlow = vec3<f32>(0.16, 0.82, 0.94) * caveFactor * vein * 0.68;
 
-  // Lighting
+  // Lighting (caves block direct sun while keeping crisp rock shape readability)
   let sun = normalize(frame.sunDir.xyz);
   let dayFactor = smoothstep(-0.12, 0.28, sun.y);
-  let ndl = max(dot(n, sun), 0.0);
+  let ndl = max(dot(n, sun), 0.0) * (1.0 - caveFactor * 0.88);
   let hemi = 0.5 + 0.5 * n.y;
-  let ambient = mix(vec3<f32>(0.07, 0.10, 0.18), vec3<f32>(0.24, 0.32, 0.40), dayFactor) * hemi;
+  let caveAmbient = vec3<f32>(0.10, 0.14, 0.22) * caveFactor * (0.45 + 0.55 * abs(n.y));
+  let ambient = mix(vec3<f32>(0.07, 0.10, 0.18), vec3<f32>(0.24, 0.32, 0.40), dayFactor) * hemi + caveAmbient;
   let sunLight = mix(vec3<f32>(0.18, 0.24, 0.42), vec3<f32>(1.0, 0.94, 0.82), dayFactor) * ndl;
 
-  let emissive = (tidalGlow + meadowGlow + basaltGlow) * (1.25 - dayFactor * 0.75);
+  let emissive = (tidalGlow + meadowGlow + basaltGlow) * (1.25 - dayFactor * 0.75) + caveGlow;
   var lit = albedo * (ambient + sunLight * 0.92) + emissive;
 
-  // Underwater caustics on submerged seabed
+  // Underwater caustics on exposed seabed (faded inside roofed underwater caves)
   if (h < 0.0) {
     let caustic = pow(0.5 + 0.5 * sin(in.worldPos.x * 1.3 + t * 2.1) * cos(in.worldPos.z * 1.3 - t * 1.7), 3.0);
-    let depthFade = exp(h * 0.08);
+    let depthFade = exp(h * 0.07) * (1.0 - caveFactor * 0.85);
     lit += vec3<f32>(0.12, 0.52, 0.58) * caustic * depthFade * 0.5;
   }
 

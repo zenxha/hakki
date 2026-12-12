@@ -72,6 +72,20 @@ class SimpleMeshBuilder {
     }
   }
 
+  addScreenQuad(cx: number, cy: number, cz: number, hx: number, hy: number): void {
+    const base = this.verts.length / 10;
+    const corners: Array<[number, number, number, number]> = [
+      [-hx, -hy, 0, 0],
+      [hx, -hy, 1, 0],
+      [hx, hy, 1, 1],
+      [-hx, hy, 0, 1],
+    ];
+    for (const [px, py, u, v] of corners) {
+      this.verts.push(cx + px, cy + py, cz, 0, 0, 1, u, v, 0, 2.0);
+    }
+    this.idxs.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+
   build(device: GPUDevice): WeaponGpuMesh {
     return {
       vertexBuffer: createVertexBuffer(device, new Float32Array(this.verts)),
@@ -107,9 +121,62 @@ export function createWeaponMeshes(device: GPUDevice): Partial<Record<WeaponId, 
   bazooka.addCylinderZ(0, 0.02, -0.68, -0.82, 0.055, 0.076, 10, 0.92, 0.34, 0.2, 0.55);
   bazooka.addCylinderZ(0, 0.02, -0.82, -0.98, 0.076, 0.006, 10, 1.0, 0.58, 0.22, 0.9);
 
+  // Grapple Launcher: compact rail + glowing teal winch drum + 3-prong claw tip
+  const grapple = new SimpleMeshBuilder();
+  grapple.addBox(0, -0.07, 0.02, 0.02, 0.075, 0.026, 0.14, 0.18, 0.22);
+  grapple.addBox(0, 0.01, -0.08, 0.036, 0.04, 0.16, 0.22, 0.28, 0.34);
+  grapple.addCylinderZ(-0.048, 0.01, -0.04, -0.14, 0.028, 0.028, 10, 0.16, 0.85, 0.78, 0.55);
+  grapple.addCylinderZ(0, 0.02, -0.24, -0.46, 0.022, 0.016, 8, 0.42, 0.48, 0.54);
+  // Three flared grappling prongs
+  grapple.addBox(0, 0.052, -0.49, 0.01, 0.032, 0.035, 0.2, 0.96, 0.88, 0.9);
+  grapple.addBox(-0.034, -0.008, -0.49, 0.028, 0.012, 0.035, 0.2, 0.96, 0.88, 0.9);
+  grapple.addBox(0.034, -0.008, -0.49, 0.028, 0.012, 0.035, 0.2, 0.96, 0.88, 0.9);
+
+  // Electric Guitar: crimson-obsidian offset body, twin humbuckers, chrome bridge, 22-fret neck, glowing inlays
+  const guitar = new SimpleMeshBuilder();
+  // Offset lower & upper body wings
+  guitar.addBox(0, -0.02, 0.04, 0.11, 0.024, 0.16, 0.62, 0.10, 0.22, 0.15);
+  guitar.addBox(-0.045, -0.02, -0.09, 0.055, 0.024, 0.09, 0.78, 0.14, 0.30, 0.2);
+  guitar.addBox(0.055, -0.02, -0.06, 0.045, 0.024, 0.075, 0.78, 0.14, 0.30, 0.2);
+  // Pickguard & knobs
+  guitar.addBox(0.015, 0.008, 0.02, 0.072, 0.006, 0.10, 0.10, 0.12, 0.16);
+  // Twin humbucker pickups & chrome bridge
+  guitar.addBox(0, 0.012, 0.10, 0.052, 0.008, 0.018, 0.72, 0.76, 0.82);
+  guitar.addBox(0, 0.014, 0.02, 0.048, 0.010, 0.022, 0.16, 0.18, 0.24);
+  guitar.addBox(0, 0.014, -0.06, 0.048, 0.010, 0.022, 0.16, 0.18, 0.24);
+  // Dark fretboard neck extending along -Z
+  guitar.addBox(0, 0.002, -0.38, 0.030, 0.014, 0.28, 0.14, 0.11, 0.10);
+  // Glowing neon fret markers along neck
+  for (const fz of [-0.18, -0.27, -0.36, -0.45, -0.55]) {
+    guitar.addBox(0, 0.017, fz, 0.010, 0.002, 0.006, 0.96, 0.48, 0.82, 0.9);
+  }
+  // Guitar strings
+  for (let s = -2; s <= 2; s++) {
+    guitar.addBox(s * 0.009, 0.022, -0.26, 0.0014, 0.0014, 0.37, 0.85, 0.88, 0.95, 0.25);
+  }
+  // Angled headstock + glowing tuners
+  guitar.addBox(0, -0.004, -0.71, 0.036, 0.012, 0.065, 0.62, 0.10, 0.22, 0.15);
+  guitar.addBox(-0.042, -0.002, -0.71, 0.008, 0.008, 0.048, 0.96, 0.65, 0.30, 0.7);
+  guitar.addBox(0.042, -0.002, -0.71, 0.008, 0.008, 0.048, 0.96, 0.65, 0.30, 0.7);
+
+  // Smartphone: brushed titanium chassis + side buttons + front OLED Reels screen (emissive = 2.0 encodes UV in rgb)
+  const phone = new SimpleMeshBuilder();
+  phone.addBox(0, 0, 0, 0.082, 0.148, 0.009, 0.14, 0.16, 0.20);
+  // Thin inner frame bezel
+  phone.addBox(0, 0, 0.006, 0.076, 0.141, 0.005, 0.04, 0.045, 0.06);
+  // Side lock/volume buttons
+  phone.addBox(0.084, 0.025, 0, 0.004, 0.018, 0.004, 0.36, 0.40, 0.48);
+  phone.addBox(-0.084, 0.032, 0, 0.004, 0.014, 0.004, 0.36, 0.40, 0.48);
+  phone.addBox(-0.084, 0.0, 0, 0.004, 0.014, 0.004, 0.36, 0.40, 0.48);
+  // Dedicated OLED screen quad facing +Z with UV in color.xy and emissive = 2.0
+  phone.addScreenQuad(0, 0, 0.0115, 0.071, 0.134);
+
   return {
     sword: sword.build(device),
     shotgun: shotgun.build(device),
     bazooka: bazooka.build(device),
+    grapple: grapple.build(device),
+    guitar: guitar.build(device),
+    phone: phone.build(device),
   };
 }

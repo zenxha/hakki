@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { bioSynth } from './audio/bioSynth';
+  import { getActiveTreeColliders, resolveTreeCollisions } from './engine/floraMesh';
   import { initWebGpu } from './engine/gpu';
   import { WorldRenderer } from './engine/renderer';
   import { CombatManager, WEAPONS, type WeaponId } from './game/combat';
@@ -13,7 +14,15 @@
   } from './game/storage';
   import FieldGuide from './lib/FieldGuide.svelte';
   import HUD, { type ToastMessage } from './lib/HUD.svelte';
-  import { BIOMES, type BiomeId, findSpawnPoint, sampleTerrain, WATER_LEVEL } from './procgen/biomes';
+  import {
+    BIOMES,
+    type BiomeId,
+    findSpawnPoint,
+    sampleTerrain,
+    sampleTerrainDensity,
+    sampleTerrainDensityGradient,
+    WATER_LEVEL,
+  } from './procgen/biomes';
 
   let canvasEl: HTMLCanvasElement;
   let renderer = $state<WorldRenderer | null>(null);
@@ -34,6 +43,7 @@
   let playerCoords = $state({ x: 0, z: 0 });
   let isCrouching = $state(false);
   let isSprinting = $state(false);
+  let isSwinging = $state(false);
   let inWater = $state(false);
   let submerged = $state(false);
   let damageFlash = $state(0);
@@ -41,6 +51,8 @@
   let activeWeapon = $state<WeaponId>('magnifier');
   let weaponCooldownFrac = $state(0);
   let isZooming = $state(false);
+  let guitarNote = $state('');
+  let reelIndex = $state(1);
 
   let catalog = $state<Record<string, CatalogEntry>>(loadCatalog());
   let currentTarget = $state<TargetHit | null>(null);
@@ -122,6 +134,12 @@
     sim = nextSim;
     combat.projectiles = [];
     combat.fx = [];
+    combat.grappleHook = null;
+    isSwinging = false;
+    guitarNote = '';
+    combat.reelFeed.clear();
+    combat.reelIndex = 1;
+    reelIndex = 1;
     currentTarget = null;
     scanProgress = 0;
     lastScanTargetUid = -1;
@@ -209,7 +227,25 @@
         const moveLen = Math.hypot(moveForward, moveRight);
         let playerSpeed = 0;
 
-        if (currentlyInWater) {
+        const hook = combat.grappleHook;
+        let detachedThisFrame = false;
+        if (hook?.active && hook.phase !== 'retracting') {
+          if (mouseDownPrimary) {
+            hook.holdTime += dt;
+            if (hook.holdTime > 0.22) hook.heldPastTap = true;
+          } else if (hook.heldPastTap) {
+            releaseGrapple();
+          }
+
+          if (combat.grappleHook && combat.grappleHook.phase === 'latched' && canControl && keys.has('Space')) {
+            releaseGrapple();
+            detachedThisFrame = true;
+          }
+        }
+        const swingingNow = combat.grappleHook?.phase === 'latched';
+        isSwinging = swingingNow;
+
+        if (currentlyInWater && !swingingNow) {
           // Unified momentum entry + 3D swim propulsion + realistic fluid drag
           const swimSpeed = sprint ? 10.2 : 6.6;
           if (moveLen > 0) {
@@ -249,7 +285,7 @@
           velY *= vertDrag;
           velZ *= horizDrag;
         } else {
-          // Unified velocity land movement so sprint/rocket speed carries naturally into water
+          // Unified velocity movement (supports sprinting, rocket-jumps, and airborne grappling swing)
           const landSpeed = isCrouching ? 4.4 : sprint ? 14.5 : 8.4;
           if (moveLen > 0) {
             const nf = moveForward / moveLen;
@@ -259,10 +295,15 @@
             const wishVx = dirX * landSpeed;
             const wishVz = dirZ * landSpeed;
 
-            if (grounded) {
+            if (grounded && !swingingNow) {
               const blend = Math.min(1, dt * 14.0);
               velX += (wishVx - velX) * blend;
               velZ += (wishVz - velZ) * blend;
+            } else if (swingingNow) {
+              // Directional swing pumping while tethered
+              const pump = 26.0 * dt;
+              velX += dirX * pump;
+              velZ += dirZ * pump;
             } else {
               const along = velX * dirX + velZ * dirZ;
               if (along < landSpeed) {
@@ -272,20 +313,22 @@
               }
             }
             playerSpeed = Math.max(landSpeed, Math.hypot(velX, velZ));
-          } else if (grounded) {
+          } else if (grounded && !swingingNow) {
             const groundStop = Math.exp(-12.0 * dt);
             velX *= groundStop;
             velZ *= groundStop;
+          } else {
+            playerSpeed = Math.hypot(velX, velZ);
           }
 
-          if (canControl && keys.has('Space') && grounded) {
+          if (canControl && keys.has('Space') && grounded && !swingingNow && !detachedThisFrame) {
             velY = 8.4;
             grounded = false;
           }
 
-          // Light air drag preserves rocket-jump momentum while flying
+          // Light air drag preserves rocket-jump & grapple-swing momentum
           if (!grounded) {
-            const airDrag = Math.exp(-0.75 * dt);
+            const airDrag = Math.exp((swingingNow ? -0.18 : -0.75) * dt);
             velX *= airDrag;
             velZ *= airDrag;
           }
@@ -296,24 +339,101 @@
         playerPos.y += velY * dt;
         playerPos.z += velZ * dt;
 
-        const terrain = sampleTerrain(playerPos.x, playerPos.z, worldSeed);
-        const hardFloor = terrain.height + 0.85;
-        const standTarget = terrain.height + (currentlyInWater ? 1.05 : eyeHeight);
-        if (playerPos.y <= hardFloor) {
-          playerPos.y = hardFloor;
-          if (velY < 0) velY = 0;
-          grounded = !currentlyInWater;
-        } else if (playerPos.y <= standTarget) {
-          if (currentlyInWater) {
-            playerPos.y = standTarget;
-            if (velY < 0) velY = 0;
-          } else {
-            playerPos.y += (standTarget - playerPos.y) * Math.min(1, dt * 11.5);
-            if (velY < 0) velY = 0;
-            grounded = true;
+        // Smooth ease-in pendulum tension + reel-in constraint once projectile hook latches
+        const activeHook = combat.grappleHook;
+        if (activeHook?.phase === 'latched') {
+          const easeT = activeHook.latchEase;
+          const tensionBlend = 0.22 + 0.78 * (easeT * easeT * (3 - 2 * easeT));
+          const rx = playerPos.x - activeHook.anchor[0];
+          const ry = playerPos.y - activeHook.anchor[1];
+          const rz = playerPos.z - activeHook.anchor[2];
+          const dist = Math.hypot(rx, ry, rz) || 0.01;
+          const ux = rx / dist;
+          const uy = ry / dist;
+          const uz = rz / dist;
+
+          // Reel cable shorter with Right-click or Shift
+          if (canControl && (mouseDownSecondary || keys.has('ShiftLeft') || keys.has('ShiftRight'))) {
+            activeHook.length = Math.max(2.4, activeHook.length - 17.5 * dt);
+            velX -= ux * 24.0 * tensionBlend * dt;
+            velY -= uy * 24.0 * tensionBlend * dt;
+            velZ -= uz * 24.0 * tensionBlend * dt;
           }
-        } else if (!currentlyInWater) {
+
+          if (dist > activeHook.length) {
+            const excess = (dist - activeHook.length) * tensionBlend;
+            playerPos.x -= ux * excess;
+            playerPos.y -= uy * excess;
+            playerPos.z -= uz * excess;
+            const radialVel = velX * ux + velY * uy + velZ * uz;
+            if (radialVel > 0) {
+              const damp = radialVel * tensionBlend;
+              velX -= ux * damp;
+              velY -= uy * damp;
+              velZ -= uz * damp;
+            }
+            if (uy < -0.15) grounded = false;
+          }
+        }
+
+        // Tree trunk solid collisions
+        const treeColliders = getActiveTreeColliders(playerPos.x, playerPos.z, worldSeed);
+        const treeRes = resolveTreeCollisions(
+          treeColliders,
+          playerPos.x,
+          playerPos.y - eyeHeight + 0.35,
+          playerPos.y + 0.25,
+          playerPos.z,
+          0.48,
+        );
+        playerPos.x = treeRes.x;
+        playerPos.z = treeRes.z;
+
+        // True 3D terrain & cave collision (supports cave floors, walls, ceilings, and mountain slopes)
+        const terrain = sampleTerrain(playerPos.x, playerPos.z, worldSeed);
+        const footProbeY = playerPos.y - eyeHeight + 0.22;
+        const dFeet = sampleTerrainDensity(playerPos.x, footProbeY, playerPos.z, worldSeed);
+        let floorContact = false;
+        if (dFeet > -0.24) {
+          const gf = sampleTerrainDensityGradient(playerPos.x, footProbeY, playerPos.z, worldSeed);
+          const penF = (dFeet + 0.24) / Math.max(0.75, gf.gradMag);
+          if (gf.ny > 0.45) {
+            playerPos.y += gf.ny * penF;
+            if (velY < 0) velY = 0;
+            floorContact = true;
+          } else {
+            playerPos.x += gf.nx * penF;
+            playerPos.y += Math.max(0, gf.ny) * penF * 0.4;
+            playerPos.z += gf.nz * penF;
+            const vn = velX * gf.nx + velY * gf.ny + velZ * gf.nz;
+            if (vn < 0) {
+              velX -= vn * gf.nx;
+              velZ -= vn * gf.nz;
+            }
+          }
+        }
+
+        const headProbeY = playerPos.y - 0.18;
+        const dHead = sampleTerrainDensity(playerPos.x, headProbeY, playerPos.z, worldSeed);
+        if (dHead > -0.45) {
+          const gh = sampleTerrainDensityGradient(playerPos.x, headProbeY, playerPos.z, worldSeed);
+          const penH = (dHead + 0.45) / Math.max(0.75, gh.gradMag);
+          playerPos.x += gh.nx * penH;
+          playerPos.y += gh.ny * penH;
+          playerPos.z += gh.nz * penH;
+          const vn = velX * gh.nx + velY * gh.ny + velZ * gh.nz;
+          if (vn < 0) {
+            velX -= vn * gh.nx;
+            velY -= vn * gh.ny;
+            velZ -= vn * gh.nz;
+          }
+          if (gh.ny > 0.55) floorContact = true;
+        }
+
+        if (currentlyInWater) {
           grounded = false;
+        } else {
+          grounded = floorContact;
         }
 
         const activeSim = sim ?? ecosystem;
@@ -462,6 +582,7 @@
           combat,
           activeWeapon,
           moveBob,
+          catalog,
         );
 
         rafId = requestAnimationFrame(tick);
@@ -478,20 +599,85 @@
     renderer?.destroy();
   });
 
-  function triggerActiveWeapon(): void {
-    if (!sim || !started || guideOpen || activeWeapon === 'magnifier') return;
+  function releaseGrapple(): void {
+    const hk = combat.grappleHook;
+    if (!hk?.active || hk.phase === 'retracting') return;
+    hk.phase = 'retracting';
+    isSwinging = false;
+    bioSynth.playGrappleRelease();
+  }
+
+  function shootGrapple(): void {
+    if (combat.cooldownTimer > 0) return;
+    if (combat.grappleHook?.active && combat.grappleHook.phase !== 'retracting') {
+      releaseGrapple();
+      return;
+    }
+    combat.cooldownTimer = 0.08;
     const cp = Math.cos(pitch);
     const sp = Math.sin(pitch);
     const sy = Math.sin(yaw);
     const cy = Math.cos(yaw);
     const dir: [number, number, number] = [sy * cp, sp, cy * cp];
+    const startX = playerPos.x + sy * cp * 0.55 - cy * 0.28;
+    const startY = playerPos.y + sp * 0.55 - 0.18;
+    const startZ = playerPos.z + cy * cp * 0.55 + sy * 0.28;
+    const hookSpeed = 135;
+
+    combat.grappleHook = {
+      phase: 'flying',
+      active: true,
+      tip: [startX, startY, startZ],
+      vel: [dir[0] * hookSpeed, dir[1] * hookSpeed, dir[2] * hookSpeed],
+      anchor: [startX, startY, startZ],
+      length: 0,
+      traveled: 0,
+      maxRange: 74,
+      latchEase: 0,
+      targetKind: 'terrain',
+      holdTime: 0,
+      heldPastTap: false,
+    };
+    combat.recoilAnim = 0.42;
+    bioSynth.playGrappleFire(false);
+  }
+
+  function triggerActiveWeapon(): void {
+    const activeSim = sim;
+    if (!activeSim || !started || guideOpen || activeWeapon === 'magnifier') return;
+    if (activeWeapon === 'grapple') {
+      shootGrapple();
+      return;
+    }
+    if (activeWeapon === 'phone') {
+      reelIndex = combat.nextReel(catalog, worldSeed);
+      return;
+    }
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
+    const sy = Math.sin(yaw);
+    const cy = Math.cos(yaw);
+    const dir: [number, number, number] = [sy * cp, sp, cy * cp];
+    if (activeWeapon === 'guitar') {
+      if (combat.cooldownTimer > 0) return;
+      const power = keys.has('ShiftLeft') || keys.has('ShiftRight');
+      guitarNote = combat.playGuitarStrum(
+        [playerPos.x, playerPos.y, playerPos.z],
+        dir,
+        pitch,
+        power,
+        activeSim,
+        latestTime,
+      );
+      return;
+    }
     const fb = combat.fireWeapon(
       activeWeapon,
       [playerPos.x, playerPos.y, playerPos.z],
       dir,
       yaw,
       pitch,
-      sim,
+      activeSim,
       latestTime,
     );
     if (fb) {
@@ -569,6 +755,9 @@
       else if (e.code === 'Digit2') activeWeapon = 'sword';
       else if (e.code === 'Digit3') activeWeapon = 'shotgun';
       else if (e.code === 'Digit4') activeWeapon = 'bazooka';
+      else if (e.code === 'Digit5') activeWeapon = 'grapple';
+      else if (e.code === 'Digit6') activeWeapon = 'guitar';
+      else if (e.code === 'Digit7') activeWeapon = 'phone';
       else if (e.code === 'KeyC' && !e.repeat && !inWater) {
         isCrouching = !isCrouching;
       }
@@ -624,10 +813,31 @@
         draggingLook = true;
         dragLastX = e.clientX;
         dragLastY = e.clientY;
+        if (activeWeapon === 'phone') {
+          triggerActiveWeapon();
+        }
         Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
       }
     } else if (e.button === 2) {
       mouseDownSecondary = true;
+      if (activeWeapon === 'guitar' && sim) {
+        const cp = Math.cos(pitch);
+        const sp = Math.sin(pitch);
+        const sy = Math.sin(yaw);
+        const cy = Math.cos(yaw);
+        const dir: [number, number, number] = [sy * cp, sp, cy * cp];
+        const power = keys.has('ShiftLeft') || keys.has('ShiftRight');
+        guitarNote = combat.playGuitarRiff(
+          [playerPos.x, playerPos.y, playerPos.z],
+          dir,
+          pitch,
+          power,
+          sim,
+          latestTime,
+        );
+      } else if (activeWeapon === 'phone') {
+        combat.toggleLikeReel();
+      }
     }
   }
 
@@ -683,9 +893,9 @@
         <div><strong>WASD</strong> Move / Swim</div>
         <div><strong>Shift</strong> Sprint / Swim Fast</div>
         <div><strong>Space / C</strong> Jump / Ascend & Dive</div>
-        <div><strong>1–4 / Scroll</strong> Hotbar Tools</div>
-        <div><strong>Hold E / Click</strong> Scan or Fire</div>
-        <div><strong>Right-Click</strong> Magnifier Zoom</div>
+        <div><strong>1–7 / Scroll</strong> Hotbar Tools</div>
+        <div><strong>Hold E / Click</strong> Scan, Fire, Grapple, Play, or Scroll</div>
+        <div><strong>Right-Click</strong> Zoom / Reel / Riff / Like</div>
         <div><strong>Tab / F</strong> Open Field Atlas</div>
         <div><strong>M</strong> Mute Audio</div>
       </div>
@@ -707,9 +917,12 @@
     {scanProgress}
     {activeWeapon}
     {weaponCooldownFrac}
+    {guitarNote}
+    {reelIndex}
     {isZooming}
     {isCrouching}
     {isSprinting}
+    {isSwinging}
     {inWater}
     {submerged}
     {damageFlash}

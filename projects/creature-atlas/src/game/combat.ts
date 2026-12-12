@@ -1,8 +1,11 @@
 import { bioSynth } from '../audio/bioSynth';
-import { sampleTerrain } from '../procgen/biomes';
+import { getActiveTreeColliders, raycastTrees } from '../engine/floraMesh';
+import { raycastTerrain, sampleTerrainDensity } from '../procgen/biomes';
 import type { EcosystemSim } from './ecosystem';
+import { ReelFeedGenerator } from './reelGenerator';
+import type { CatalogEntry } from './storage';
 
-export type WeaponId = 'magnifier' | 'sword' | 'shotgun' | 'bazooka';
+export type WeaponId = 'magnifier' | 'sword' | 'shotgun' | 'bazooka' | 'grapple' | 'guitar' | 'phone';
 
 export interface WeaponDef {
   id: WeaponId;
@@ -41,7 +44,101 @@ export const WEAPONS: WeaponDef[] = [
     cooldown: 1.15,
     accent: '#fb7185',
   },
+  {
+    id: 'grapple',
+    slot: 5,
+    name: 'Grapple',
+    cooldown: 0.08,
+    accent: '#2dd4bf',
+  },
+  {
+    id: 'guitar',
+    slot: 6,
+    name: 'Guitar',
+    cooldown: 0.14,
+    accent: '#f472b6',
+  },
+  {
+    id: 'phone',
+    slot: 7,
+    name: 'Phone',
+    cooldown: 0.16,
+    accent: '#38bdf8',
+  },
 ];
+
+const GUITAR_SCALE: ReadonlyArray<{ freq: number; label: string }> = [
+  { freq: 82.41, label: 'E2' },
+  { freq: 98.0, label: 'G2' },
+  { freq: 110.0, label: 'A2' },
+  { freq: 116.54, label: 'Bb2' },
+  { freq: 123.47, label: 'B2' },
+  { freq: 146.83, label: 'D3' },
+  { freq: 164.81, label: 'E3' },
+  { freq: 196.0, label: 'G3' },
+  { freq: 220.0, label: 'A3' },
+  { freq: 246.94, label: 'B3' },
+  { freq: 293.66, label: 'D4' },
+  { freq: 329.63, label: 'E4' },
+  { freq: 392.0, label: 'G4' },
+];
+
+const GUITAR_RIFFS: ReadonlyArray<
+  ReadonlyArray<{ step: number; delay: number; dur: number; power?: boolean; bend?: number }>
+> = [
+  // 0: Classic Blues Shred Ascent + Bend
+  [
+    { step: 0, delay: 0.0, dur: 0.24, power: true },
+    { step: 1, delay: 0.14, dur: 0.18 },
+    { step: 2, delay: 0.27, dur: 0.18 },
+    { step: 4, delay: 0.40, dur: 0.20 },
+    { step: 6, delay: 0.54, dur: 0.28 },
+    { step: 9, delay: 0.72, dur: 0.52, bend: -2 },
+  ],
+  // 1: Thrash Gallop Chug -> High Octave Hook
+  [
+    { step: 0, delay: 0.0, dur: 0.14, power: true },
+    { step: 0, delay: 0.11, dur: 0.14, power: true },
+    { step: 0, delay: 0.22, dur: 0.22, power: true },
+    { step: 5, delay: 0.38, dur: 0.18, power: true },
+    { step: 6, delay: 0.52, dur: 0.24, power: true },
+    { step: 10, delay: 0.70, dur: 0.48 },
+  ],
+  // 2: Cascading Pentatonic Sweep
+  [
+    { step: 11, delay: 0.0, dur: 0.18 },
+    { step: 10, delay: 0.10, dur: 0.18 },
+    { step: 9, delay: 0.20, dur: 0.18 },
+    { step: 7, delay: 0.30, dur: 0.18 },
+    { step: 6, delay: 0.40, dur: 0.26 },
+    { step: 4, delay: 0.54, dur: 0.22 },
+    { step: 6, delay: 0.70, dur: 0.58, bend: -1 },
+  ],
+  // 3: Heavy Arena Power Riff
+  [
+    { step: 0, delay: 0.0, dur: 0.34, power: true },
+    { step: 2, delay: 0.26, dur: 0.24, power: true },
+    { step: 5, delay: 0.46, dur: 0.26, power: true },
+    { step: 4, delay: 0.66, dur: 0.24, power: true },
+    { step: 1, delay: 0.86, dur: 0.26, power: true },
+    { step: 0, delay: 1.06, dur: 0.62, power: true },
+  ],
+];
+
+export interface GrappleHookState {
+  phase: 'flying' | 'latched' | 'retracting';
+  active: boolean;
+  tip: [number, number, number];
+  vel: [number, number, number];
+  anchor: [number, number, number];
+  length: number;
+  traveled: number;
+  maxRange: number;
+  latchEase: number;
+  targetKind: 'tree' | 'terrain';
+  holdTime: number;
+  heldPastTap: boolean;
+}
 
 export interface Projectile {
   kind: 'pellet' | 'rocket';
@@ -86,9 +183,139 @@ export interface FireFeedback {
 export class CombatManager {
   projectiles: Projectile[] = [];
   fx: FxParticle[] = [];
+  grappleHook: GrappleHookState | null = null;
   cooldownTimer = 0;
   swingAnim = 0;
   recoilAnim = 0;
+  strumAnim = 0;
+  riffIndex = 0;
+  lastGuitarNote = '';
+
+  // Handheld Phone Reels feed state
+  readonly reelFeed = new ReelFeedGenerator();
+  reelIndex = 1;
+  prevReelIndex = 1;
+  reelScroll = 1.0;
+  likeBurst = 0;
+  likedReels = new Set<number>();
+
+  nextReel(catalog: Record<string, CatalogEntry> = {}, worldSeed = 1): number {
+    if (this.cooldownTimer > 0) return this.reelIndex;
+    this.cooldownTimer = 0.16;
+    this.prevReelIndex = this.reelIndex;
+    this.reelIndex++;
+    this.reelScroll = 0;
+    const nextMeta = this.reelFeed.getOrCreateReel(this.reelIndex, catalog, worldSeed);
+    bioSynth.playPhoneSwipe(nextMeta.seed, nextMeta.genome.vocal, nextMeta.format);
+    return this.reelIndex;
+  }
+
+  toggleLikeReel(): boolean {
+    if (this.likedReels.has(this.reelIndex)) {
+      this.likedReels.delete(this.reelIndex);
+      return false;
+    }
+    this.likedReels.add(this.reelIndex);
+    this.likeBurst = 1.0;
+    bioSynth.playPhoneLike();
+    return true;
+  }
+
+  playGuitarStrum(
+    origin: [number, number, number],
+    dir: [number, number, number],
+    pitch: number,
+    powerChord: boolean,
+    sim: EcosystemSim,
+    time: number,
+  ): string {
+    const t = Math.max(0, Math.min(1, (pitch + 1.05) / 2.1));
+    const idx = Math.min(GUITAR_SCALE.length - 1, Math.floor(t * GUITAR_SCALE.length));
+    const note = GUITAR_SCALE[idx];
+    const bendFrom = !powerChord && pitch > 0.65 && idx > 0 ? GUITAR_SCALE[idx - 1].freq : undefined;
+
+    this.cooldownTimer = 0.14;
+    this.strumAnim = 1.0;
+    this.lastGuitarNote = powerChord ? `${note.label} Power` : note.label;
+    bioSynth.playGuitarNote(note.freq, { powerChord, duration: 0.62, bendFrom });
+
+    this.fx.push({
+      x: origin[0] + dir[0] * 2.1,
+      y: origin[1] + dir[1] * 2.1 - 0.14,
+      z: origin[2] + dir[2] * 2.1,
+      vx: dir[0] * 12.0,
+      vy: dir[1] * 12.0,
+      vz: dir[2] * 12.0,
+      scale: 0.38,
+      growRate: 1.6,
+      r: powerChord ? 1.0 : 0.96,
+      g: powerChord ? 0.38 : 0.52,
+      b: powerChord ? 0.68 : 0.92,
+      alpha: 0.55,
+      life: 0.36,
+      maxLife: 0.36,
+      yaw: Math.atan2(dir[0], dir[2]),
+      pitch: Math.asin(Math.max(-1, Math.min(1, dir[1]))),
+      shapeKind: 1,
+    });
+
+    sim.attractByMusic(origin[0], origin[2], powerChord ? 38 : 30, time, 1);
+    return this.lastGuitarNote;
+  }
+
+  playGuitarRiff(
+    origin: [number, number, number],
+    dir: [number, number, number],
+    pitch: number,
+    powerOverride: boolean,
+    sim: EcosystemSim,
+    time: number,
+  ): string {
+    if (this.cooldownTimer > 0) return this.lastGuitarNote;
+    const riff = GUITAR_RIFFS[this.riffIndex % GUITAR_RIFFS.length];
+    const riffNames = ['Blues Shred', 'Gallop Riff', 'Solo Sweep', 'Power Anthem'];
+    const name = riffNames[this.riffIndex % riffNames.length];
+    this.riffIndex++;
+    this.cooldownTimer = 0.92;
+    this.strumAnim = 1.25;
+    this.lastGuitarNote = name;
+
+    const transpose = Math.round(Math.max(-1, Math.min(2, pitch * 2)));
+    for (const ev of riff) {
+      const ni = Math.max(0, Math.min(GUITAR_SCALE.length - 1, ev.step + transpose));
+      const freq = GUITAR_SCALE[ni].freq;
+      const bendFrom = ev.bend !== undefined ? GUITAR_SCALE[Math.max(0, ni + ev.bend)].freq : undefined;
+      bioSynth.playGuitarNote(freq, {
+        powerChord: ev.power || powerOverride,
+        duration: ev.dur,
+        delay: ev.delay,
+        bendFrom,
+      });
+    }
+
+    this.fx.push({
+      x: origin[0] + dir[0] * 2.3,
+      y: origin[1] + dir[1] * 2.3 - 0.12,
+      z: origin[2] + dir[2] * 2.3,
+      vx: dir[0] * 15.0,
+      vy: dir[1] * 15.0,
+      vz: dir[2] * 15.0,
+      scale: 0.55,
+      growRate: 2.2,
+      r: 0.98,
+      g: 0.45,
+      b: 0.85,
+      alpha: 0.65,
+      life: 0.46,
+      maxLife: 0.46,
+      yaw: Math.atan2(dir[0], dir[2]),
+      pitch: Math.asin(Math.max(-1, Math.min(1, dir[1]))),
+      shapeKind: 1,
+    });
+
+    sim.attractByMusic(origin[0], origin[2], 46, time, 2);
+    return name;
+  }
 
   fireWeapon(
     weapon: WeaponId,
@@ -99,7 +326,7 @@ export class CombatManager {
     sim: EcosystemSim,
     time: number,
   ): FireFeedback | null {
-    if (weapon === 'magnifier' || this.cooldownTimer > 0) return null;
+    if (weapon === 'magnifier' || weapon === 'grapple' || weapon === 'guitar' || this.cooldownTimer > 0) return null;
 
     if (weapon === 'sword') {
       this.cooldownTimer = 0.36;
@@ -377,6 +604,69 @@ export class CombatManager {
     this.cooldownTimer = Math.max(0, this.cooldownTimer - dt);
     this.swingAnim = Math.max(0, this.swingAnim - dt * 3.8);
     this.recoilAnim = Math.max(0, this.recoilAnim - dt * 4.5);
+    this.strumAnim = Math.max(0, this.strumAnim - dt * 3.2);
+    this.reelScroll = Math.min(1, this.reelScroll + dt * 4.2);
+    this.likeBurst = Math.max(0, this.likeBurst - dt * 2.4);
+
+    const hk = this.grappleHook;
+    if (hk?.active) {
+      if (hk.phase === 'flying') {
+        const prevTip: [number, number, number] = [hk.tip[0], hk.tip[1], hk.tip[2]];
+        const stepX = hk.vel[0] * dt;
+        const stepY = hk.vel[1] * dt;
+        const stepZ = hk.vel[2] * dt;
+        const stepDist = Math.hypot(stepX, stepY, stepZ);
+        if (stepDist > 1e-4) {
+          const dir: [number, number, number] = [stepX / stepDist, stepY / stepDist, stepZ / stepDist];
+          const treeCols = getActiveTreeColliders(prevTip[0] + stepX * 0.5, prevTip[2] + stepZ * 0.5, sim.worldSeed);
+          const treeHit = raycastTrees(treeCols, prevTip, dir, stepDist, 0.45);
+          const terrainHit = raycastTerrain(prevTip, dir, (treeHit ? treeHit.dist : stepDist) + 0.15, sim.worldSeed);
+
+          const hit =
+            terrainHit && (!treeHit || terrainHit.dist <= treeHit.dist)
+              ? { x: terrainHit.x, y: terrainHit.y, z: terrainHit.z, kind: 'terrain' as const }
+              : treeHit
+                ? { x: treeHit.x, y: treeHit.y, z: treeHit.z, kind: 'tree' as const }
+                : null;
+
+          if (hit) {
+            hk.phase = 'latched';
+            hk.tip = [hit.x, hit.y, hit.z];
+            hk.anchor = [hit.x, hit.y, hit.z];
+            hk.targetKind = hit.kind;
+            hk.latchEase = 0;
+            const curDist = Math.hypot(hit.x - playerPos.x, hit.y - playerPos.y, hit.z - playerPos.z);
+            hk.length = Math.max(2.6, curDist * 0.96);
+            this.recoilAnim = Math.max(this.recoilAnim, 0.55);
+            bioSynth.playGrappleFire(true);
+            onShake?.(0.12);
+          } else {
+            hk.tip[0] += stepX;
+            hk.tip[1] += stepY;
+            hk.tip[2] += stepZ;
+            hk.traveled += stepDist;
+            if (hk.traveled >= hk.maxRange) {
+              hk.phase = 'retracting';
+            }
+          }
+        }
+      } else if (hk.phase === 'latched') {
+        hk.latchEase = Math.min(1, hk.latchEase + dt * 7.2);
+      } else if (hk.phase === 'retracting') {
+        const dx = playerPos.x - hk.tip[0];
+        const dy = playerPos.y - 0.1 - hk.tip[1];
+        const dz = playerPos.z - hk.tip[2];
+        const d = Math.hypot(dx, dy, dz);
+        const pull = 165 * dt;
+        if (d <= pull + 0.9) {
+          this.grappleHook = null;
+        } else {
+          hk.tip[0] += (dx / d) * pull;
+          hk.tip[1] += (dy / d) * pull;
+          hk.tip[2] += (dz / d) * pull;
+        }
+      }
+    }
 
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
@@ -417,6 +707,8 @@ export class CombatManager {
       const nx = p.x + p.vx * dt;
       const ny = p.y + p.vy * dt;
       const nz = p.z + p.vz * dt;
+      const stepDist = Math.hypot(nx - p.x, ny - p.y, nz - p.z);
+      const treeColliders = getActiveTreeColliders(nx, nz, sim.worldSeed);
 
       let hitCreature = false;
       for (const c of sim.creatures) {
@@ -447,12 +739,30 @@ export class CombatManager {
         continue;
       }
 
-      const groundH = sampleTerrain(nx, nz, sim.worldSeed).height;
-      if (ny <= groundH) {
+      if (stepDist > 1e-4) {
+        const treeHit = raycastTrees(
+          treeColliders,
+          [p.x, p.y, p.z],
+          [(nx - p.x) / stepDist, (ny - p.y) / stepDist, (nz - p.z) / stepDist],
+          stepDist,
+          p.radius * 0.5,
+        );
+        if (treeHit) {
+          if (p.kind === 'rocket') {
+            this.triggerExplosion(treeHit.x, treeHit.y, treeHit.z, sim, time, playerPos, onPlayerImpulse, onShake);
+          } else {
+            this.spawnBioSplatter(treeHit.x, treeHit.y, treeHit.z, [0.42, 0.95, 0.68], 4);
+          }
+          this.projectiles.splice(i, 1);
+          continue;
+        }
+      }
+
+      if (sampleTerrainDensity(nx, ny, nz, sim.worldSeed) > 0) {
         if (p.kind === 'rocket') {
-          this.triggerExplosion(nx, groundH + 0.18, nz, sim, time, playerPos, onPlayerImpulse, onShake);
+          this.triggerExplosion(nx, ny, nz, sim, time, playerPos, onPlayerImpulse, onShake);
         } else {
-          this.spawnBioSplatter(nx, groundH + 0.1, nz, [1.0, 0.78, 0.35], 3);
+          this.spawnBioSplatter(nx, ny, nz, [1.0, 0.78, 0.35], 3);
         }
         this.projectiles.splice(i, 1);
         continue;

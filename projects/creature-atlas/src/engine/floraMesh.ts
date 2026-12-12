@@ -1,4 +1,9 @@
-import { type BiomeId, sampleTerrain, WATER_LEVEL } from '../procgen/biomes';
+import {
+  type BiomeId,
+  sampleTerrain,
+  sampleTerrainDensityFromHeight,
+  WATER_LEVEL,
+} from '../procgen/biomes';
 import { fbm2D } from '../procgen/noise';
 import { createRng, hash2D } from '../procgen/rng';
 import { createIndexBuffer, createVertexBuffer } from './gpu';
@@ -537,10 +542,10 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
     const wz = originZ + rng() * CHUNK_SIZE;
     const s = sampleTerrain(wx, wz, worldSeed);
 
-    // Underwater seafloor reef patches (leaving open bare silt/sand elsewhere)
     if (s.height < WATER_LEVEL - 0.55) {
       const patch = fbm2D(wx * 0.022, wz * 0.022, worldSeed + 881, 2);
       if (patch < 0.02) continue;
+      if (sampleTerrainDensityFromHeight(wx, s.height - 0.5, wz, s.height, worldSeed) <= 0) continue;
 
       const waterDepth = WATER_LEVEL - s.height;
       const isKelp = waterDepth > 2.0 && rng() < 0.58;
@@ -585,7 +590,10 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
       continue;
     }
 
-    // Spatial stand field (~170m groves) + clearing density mask + harmonized stand tint
+    if (sampleTerrainDensityFromHeight(wx, s.height - 0.65, wz, s.height, worldSeed) <= 0) {
+      continue;
+    }
+
     const standField = Math.max(-1, Math.min(1, fbm2D(wx * 0.0058, wz * 0.0058, worldSeed + 1709, 2) * 1.45));
     const canopyDensity = fbm2D(wx * 0.011 + 3.7, wz * 0.011 - 2.4, worldSeed + 2311, 2);
     const tintWave = Math.max(0, Math.min(0.999, fbm2D(wx * 0.013 - 1.9, wz * 0.013 + 4.2, worldSeed + 3191, 2) * 0.5 + 0.5));
@@ -597,7 +605,6 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
     const baseColor = style.palette[palIdx];
     const glow = style.glow;
 
-    // Trees stay closely scaled within their grove; small ground flora keeps looser variation
     const uniformSize = style.sizeXZ[0] + rng() * (style.sizeXZ[1] - style.sizeXZ[0]);
     const isTree = kind === 3 || kind >= 8;
     const scaleXZ = isTree ? uniformSize * (0.92 + rng() * 0.16) : uniformSize;
@@ -623,4 +630,208 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
   }
 
   return floraRecord((kind) => new Float32Array(buckets[kind]));
+}
+
+export interface TreeCollider {
+  x: number;
+  z: number;
+  baseY: number;
+  topY: number;
+  trunkRadius: number;
+  canopyY: number;
+  canopyRadius: number;
+}
+
+const TREE_COLLIDER_PROFILES: Partial<
+  Record<FloraKind, { trunkRadius: number; trunkHeight: number; canopyY: number; canopyRadius: number }>
+> = {
+  0: { trunkRadius: 0.22, trunkHeight: 1.5, canopyY: 1.72, canopyRadius: 0.92 },
+  1: { trunkRadius: 0.36, trunkHeight: 2.6, canopyY: 1.55, canopyRadius: 0.42 },
+  3: { trunkRadius: 0.44, trunkHeight: 6.2, canopyY: 6.5, canopyRadius: 2.35 },
+  4: { trunkRadius: 0.32, trunkHeight: 8.8, canopyY: 8.2, canopyRadius: 2.45 },
+  5: { trunkRadius: 0.36, trunkHeight: 4.8, canopyY: 3.1, canopyRadius: 0.92 },
+  6: { trunkRadius: 0.34, trunkHeight: 1.7, canopyY: 1.15, canopyRadius: 0.85 },
+  8: { trunkRadius: 0.38, trunkHeight: 7.2, canopyY: 7.4, canopyRadius: 2.4 },
+  9: { trunkRadius: 0.36, trunkHeight: 9.6, canopyY: 6.8, canopyRadius: 1.95 },
+  10: { trunkRadius: 0.36, trunkHeight: 6.8, canopyY: 7.0, canopyRadius: 2.75 },
+  11: { trunkRadius: 0.72, trunkHeight: 7.2, canopyY: 7.6, canopyRadius: 2.4 },
+  12: { trunkRadius: 0.52, trunkHeight: 6.6, canopyY: 6.8, canopyRadius: 2.25 },
+  13: { trunkRadius: 0.38, trunkHeight: 7.8, canopyY: 7.5, canopyRadius: 2.3 },
+  14: { trunkRadius: 0.32, trunkHeight: 7.4, canopyY: 7.6, canopyRadius: 2.15 },
+  15: { trunkRadius: 0.34, trunkHeight: 9.0, canopyY: 6.6, canopyRadius: 2.1 },
+  16: { trunkRadius: 0.35, trunkHeight: 7.6, canopyY: 7.4, canopyRadius: 2.05 },
+  17: { trunkRadius: 0.24, trunkHeight: 3.9, canopyY: 4.1, canopyRadius: 1.7 },
+};
+
+const COLLIDER_TREE_KINDS: readonly FloraKind[] = [0, 1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+const chunkColliderCache = new Map<string, TreeCollider[]>();
+
+function getChunkTreeColliders(cx: number, cz: number, worldSeed: number): TreeCollider[] {
+  const key = `${worldSeed}:${cx},${cz}`;
+  const cached = chunkColliderCache.get(key);
+  if (cached) return cached;
+
+  const buckets = generateChunkFlora(cx, cz, worldSeed);
+  const out: TreeCollider[] = [];
+  for (const kind of COLLIDER_TREE_KINDS) {
+    const prof = TREE_COLLIDER_PROFILES[kind];
+    const buf = buckets[kind];
+    if (!prof || buf.length === 0) continue;
+    for (let i = 0; i < buf.length; i += 12) {
+      const wx = buf[i];
+      const baseY = buf[i + 1];
+      const wz = buf[i + 2];
+      const scaleXZ = buf[i + 3];
+      const scaleY = buf[i + 11];
+      out.push({
+        x: wx,
+        z: wz,
+        baseY,
+        topY: baseY + prof.trunkHeight * scaleY,
+        trunkRadius: prof.trunkRadius * scaleXZ,
+        canopyY: baseY + prof.canopyY * scaleY,
+        canopyRadius: prof.canopyRadius * scaleXZ,
+      });
+    }
+  }
+
+  chunkColliderCache.set(key, out);
+  if (chunkColliderCache.size > 48) {
+    const firstKey = chunkColliderCache.keys().next().value;
+    if (firstKey !== undefined) chunkColliderCache.delete(firstKey);
+  }
+  return out;
+}
+
+/** Returns all tree collision cylinders/canopy hook targets inside the active 3x3 chunk window. */
+export function getActiveTreeColliders(px: number, pz: number, worldSeed: number): TreeCollider[] {
+  const cx = Math.floor(px / CHUNK_SIZE);
+  const cz = Math.floor(pz / CHUNK_SIZE);
+  const all: TreeCollider[] = [];
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const list = getChunkTreeColliders(cx + dx, cz + dz, worldSeed);
+      for (let i = 0; i < list.length; i++) all.push(list[i]);
+    }
+  }
+  return all;
+}
+
+/** Resolves horizontal cylinder collisions against nearby tree trunks for a player capsule. */
+export function resolveTreeCollisions(
+  colliders: readonly TreeCollider[],
+  px: number,
+  footY: number,
+  topY: number,
+  pz: number,
+  playerRadius = 0.48,
+): { x: number; z: number } {
+  let outX = px;
+  let outZ = pz;
+  for (let i = 0; i < colliders.length; i++) {
+    const t = colliders[i];
+    if (topY < t.baseY || footY > t.topY) continue;
+    const minSep = t.trunkRadius + playerRadius;
+    const dx = outX - t.x;
+    const dz = outZ - t.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= minSep * minSep) continue;
+    const d = Math.sqrt(d2);
+    if (d > 1e-4) {
+      const push = minSep - d;
+      outX += (dx / d) * push;
+      outZ += (dz / d) * push;
+    } else {
+      outX += minSep;
+    }
+  }
+  return { x: outX, z: outZ };
+}
+
+export interface TreeRayHit {
+  x: number;
+  y: number;
+  z: number;
+  dist: number;
+  part: 'trunk' | 'canopy';
+}
+
+/** Raycasts against tree trunks (vertical cylinders) and tree canopies (elevated hook spheres). */
+export function raycastTrees(
+  colliders: readonly TreeCollider[],
+  origin: [number, number, number],
+  dir: [number, number, number],
+  maxDist: number,
+  aimAssistRadius = 0,
+): TreeRayHit | null {
+  let best: TreeRayHit | null = null;
+  let bestDist = maxDist;
+  const [ox, oy, oz] = origin;
+  const [dx, dy, dz] = dir;
+  const aXZ = dx * dx + dz * dz;
+
+  for (let i = 0; i < colliders.length; i++) {
+    const t = colliders[i];
+
+    // Quick bounding sphere cull around whole tree
+    const midY = (t.baseY + Math.max(t.topY, t.canopyY + t.canopyRadius)) * 0.5;
+    const bx = t.x - ox;
+    const by = midY - oy;
+    const bz = t.z - oz;
+    const proj = bx * dx + by * dy + bz * dz;
+    const boundR = Math.max(t.topY - t.baseY, t.canopyRadius * 2) + aimAssistRadius + 2.0;
+    if (proj < -boundR || proj > bestDist + boundR) continue;
+
+    // 1. Canopy sphere test (great high grapple points)
+    const cr = t.canopyRadius * 0.72 + aimAssistRadius;
+    const fx = ox - t.x;
+    const fy = oy - t.canopyY;
+    const fz = oz - t.z;
+    const b = fx * dx + fy * dy + fz * dz;
+    const c = fx * fx + fy * fy + fz * fz - cr * cr;
+    const disc = b * b - c;
+    if (disc >= 0) {
+      const sqrtD = Math.sqrt(disc);
+      const hitT = -b - sqrtD >= 0.4 ? -b - sqrtD : -b + sqrtD;
+      if (hitT >= 0.4 && hitT < bestDist) {
+        bestDist = hitT;
+        best = {
+          x: ox + dx * hitT,
+          y: oy + dy * hitT,
+          z: oz + dz * hitT,
+          dist: hitT,
+          part: 'canopy',
+        };
+      }
+    }
+
+    // 2. Trunk finite cylinder test
+    if (aXZ > 1e-6) {
+      const tr = t.trunkRadius + aimAssistRadius * 0.65;
+      const rx = ox - t.x;
+      const rz = oz - t.z;
+      const hb = rx * dx + rz * dz;
+      const hc = rx * rx + rz * rz - tr * tr;
+      const hDisc = hb * hb - aXZ * hc;
+      if (hDisc >= 0) {
+        const sqrtH = Math.sqrt(hDisc);
+        const tCyl = (-hb - sqrtH) / aXZ;
+        if (tCyl >= 0.4 && tCyl < bestDist) {
+          const hy = oy + dy * tCyl;
+          if (hy >= t.baseY && hy <= t.topY) {
+            bestDist = tCyl;
+            best = {
+              x: ox + dx * tCyl,
+              y: hy,
+              z: oz + dz * tCyl,
+              dist: tCyl,
+              part: 'trunk',
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return best;
 }
