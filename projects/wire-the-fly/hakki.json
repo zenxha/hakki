@@ -2,7 +2,7 @@
   "title": "Wire the fly",
   "tagline": "Be a fruit fly's nervous system: wire sensors to muscles and watch it act.",
   "kind": "web",
-  "status": "wip",
+  "status": "live",
   "tags": ["game", "neuroscience", "puzzle", "spiking-neurons"],
   "install": "npm ci",
   "test": "npm run typecheck && npm test",
