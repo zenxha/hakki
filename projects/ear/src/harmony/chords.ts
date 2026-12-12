@@ -13,15 +13,13 @@ import type {
   Chromagram,
   HarmonyResult,
   KeyEstimate,
-  KeyMode,
   Pitchgram,
 } from '../types';
 import {
-  formatChordSymbol,
+  formatChordSymbolForTonic,
   formatNashville,
   formatRomanNumeral,
-  keyLabel,
-  prefersFlats,
+  tonicLabel,
 } from './roman';
 
 // Key profiles calibrated for modern + classical harmony (Aeolian b7 + harmonic 7 balanced in minor)
@@ -354,13 +352,14 @@ function decodeChordsViterbi(
 }
 
 /**
- * Functional diatonic score of a decoded chord sequence under a candidate (tonic, mode).
- * Resolves relative major/minor ambiguity cleanly (e.g. F-G-Em-Am -> C major IV-V-iii-vi!).
+ * Functional diatonic score of a decoded chord sequence under a candidate tonal center.
+ * Evaluates both major-center and minor-center functional gravity internally and returns
+ * the strongest tonal gravity for that pitch class — avoiding any artificial major/minor UI split.
  */
-function scoreProgressionInKey(
+function scoreProgressionAroundTonic(
   chords: RawChordSegment[],
   tonic: number,
-  mode: KeyMode
+  gravity: 'major' | 'minor'
 ): number {
   if (chords.length === 0) return 0;
 
@@ -380,12 +379,12 @@ function scoreProgressionInKey(
     '3:M': 0.95, // bIII
     '5:m': 1.0,  // iv
     '7:m': 0.75, // v
-    '7:M': 1.15, // V (harmonic minor dominant!)
+    '7:M': 1.15, // V (harmonic dominant)
     '8:M': 0.95, // bVI
     '10:M': 0.9, // bVII
   };
 
-  const table = mode === 'major' ? majorDiatonic : minorDiatonic;
+  const table = gravity === 'major' ? majorDiatonic : minorDiatonic;
   let score = 0;
 
   const rels = chords.map((c) => ({
@@ -409,16 +408,11 @@ function scoreProgressionInKey(
     const a = rels[i];
     const b = rels[i + 1];
 
-    if (mode === 'major') {
-      // V -> I or V7 -> I authentic cadence
+    if (gravity === 'major') {
       if (a.rel === 7 && a.cls === 'M' && b.rel === 0 && b.cls === 'M') score += 0.95;
-      // ii -> V (classic jazz/pop predominant-dominant)
       if (a.rel === 2 && a.cls === 'm' && b.rel === 7 && b.cls === 'M') score += 0.65;
-      // IV -> V (two major triads a whole step apart — signature major-key move!)
       if (a.rel === 5 && a.cls === 'M' && b.rel === 7 && b.cls === 'M') score += 0.55;
-      // V -> vi deceptive resolution
       if (a.rel === 7 && a.cls === 'M' && b.rel === 9 && b.cls === 'm') score += 0.4;
-      // IV -> V -> iii -> vi (Royal Road / Ōdō Shinkō!)
       if (
         i + 3 < rels.length &&
         a.rel === 5 && a.cls === 'M' &&
@@ -429,14 +423,10 @@ function scoreProgressionInKey(
         score += 1.2;
       }
     } else {
-      // V -> i harmonic minor authentic cadence
       if (a.rel === 7 && a.cls === 'M' && b.rel === 0 && b.cls === 'm') score += 1.05;
-      // bVI -> bVII -> i (Aeolian cadence)
       if (a.rel === 8 && a.cls === 'M' && b.rel === 10 && b.cls === 'M') score += 0.45;
       if (a.rel === 10 && a.cls === 'M' && b.rel === 0 && b.cls === 'm') score += 0.55;
-      // i -> bVI (signature modern minor opening)
       if (a.rel === 0 && a.cls === 'm' && b.rel === 8 && b.cls === 'M') score += 0.65;
-      // bVI -> bIII -> bVII (iconic Aeolian minor axis: i - bVI - bIII - bVII)
       if (
         i + 3 < rels.length &&
         a.rel === 0 && a.cls === 'm' &&
@@ -449,10 +439,9 @@ function scoreProgressionInKey(
     }
   }
 
-  // First & last chord tonic resolution gravity
   const first = rels[0];
   const last = rels[rels.length - 1];
-  if (mode === 'major') {
+  if (gravity === 'major') {
     if (first.rel === 0 && first.cls === 'M') score += 0.55;
     if (last.rel === 0 && last.cls === 'M') score += 0.65;
   } else {
@@ -484,33 +473,32 @@ export function estimateKey(
     for (let pc = 0; pc < 12; pc++) meanChroma[pc] /= activeCount;
   }
 
-  const candidates: Array<{ tonic: number; mode: KeyMode; label: string; score: number }> = [];
+  // Score each of the 12 tonal centers using its strongest tonal gravity (no major/minor split)
+  const candidates: Array<{ tonic: number; label: string; score: number }> = [];
 
   for (let tonic = 0; tonic < 12; tonic++) {
-    for (const mode of ['major', 'minor'] as const) {
-      const profile = mode === 'major' ? MAJOR_PROFILE : MINOR_PROFILE;
-      const corr = pearsonCorrelation(meanChroma, profile, tonic);
-      const funcScore = scoreProgressionInKey(chords, tonic, mode);
-      // Blend global pitch-class correlation with functional chord-progression evidence
-      const combined = corr * 0.55 + funcScore * 0.45;
-      candidates.push({
-        tonic,
-        mode,
-        label: keyLabel(tonic, mode),
-        score: combined,
-      });
-    }
+    const majScore =
+      pearsonCorrelation(meanChroma, MAJOR_PROFILE, tonic) * 0.55 +
+      scoreProgressionAroundTonic(chords, tonic, 'major') * 0.45;
+    const minScore =
+      pearsonCorrelation(meanChroma, MINOR_PROFILE, tonic) * 0.55 +
+      scoreProgressionAroundTonic(chords, tonic, 'minor') * 0.45;
+    const bestScore = Math.max(majScore, minScore);
+    candidates.push({
+      tonic,
+      label: tonicLabel(tonic),
+      score: bestScore,
+    });
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const top = candidates[0] ?? { tonic: 0, mode: 'major' as KeyMode, label: 'C major', score: 0 };
+  const top = candidates[0] ?? { tonic: 0, label: 'C', score: 0 };
   const runnerUp = candidates[1] ?? { score: 0 };
   const margin = Math.max(0, top.score - runnerUp.score);
   const confidence = Math.max(0.1, Math.min(1, 0.45 + top.score * 0.35 + margin * 0.8));
 
   return {
     tonic: top.tonic,
-    mode: top.mode,
     label: top.label,
     confidence,
     candidates: candidates.slice(0, 6),
@@ -524,14 +512,13 @@ export function extractHarmony(
   const bassChroma = computeBassChroma(pitchgram);
   const rawChords = decodeChordsViterbi(chromagram, bassChroma);
   const key = estimateKey(chromagram, rawChords);
-  const useFlats = prefersFlats(key.tonic, key.mode);
 
   const chords: ChordSegment[] = rawChords.map((c) => ({
     root: c.root,
     quality: c.quality,
-    symbol: formatChordSymbol(c.root, c.quality, useFlats),
-    roman: formatRomanNumeral(c.root, c.quality, key.tonic, key.mode),
-    nashville: formatNashville(c.root, c.quality, key.tonic, key.mode),
+    symbol: formatChordSymbolForTonic(c.root, c.quality, key.tonic),
+    roman: formatRomanNumeral(c.root, c.quality, key.tonic),
+    nashville: formatNashville(c.root, c.quality, key.tonic),
     startSec: c.startSec,
     endSec: c.endSec,
     confidence: c.confidence,
