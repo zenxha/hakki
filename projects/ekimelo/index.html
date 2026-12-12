@@ -11,7 +11,7 @@
     <!-- Full-Viewport Real MLIT Tokyo Rail Map -->
     <div id="tokyo-map-root" class="map-canvas"></div>
 
-    <!-- Floating Quiet Top Bar -->
+    <!-- Floating Quiet Top Bar: Brand (left) + Map Time Lens & Tour (center over map) -->
     <header class="topbar">
       <div class="float-bar">
         <a class="brand-home" href="../">HAKKI</a>
@@ -19,116 +19,78 @@
         <span class="brand-sub">ekimelo</span>
       </div>
 
-      <div class="float-bar">
-        <button id="conductor-btn" class="txt-btn txt-btn-play" type="button" title="Space to toggle conductor switch (instant cutoff)">
-          <span class="led" id="play-led"></span>
-          <span id="conductor-label">play</span>
-        </button>
-
-        <label class="txt-btn" for="midi-file-input" title="Load any local Standard MIDI File (.mid)">
-          <span>load .mid</span>
-          <input id="midi-file-input" type="file" accept=".mid,.midi,audio/midi" hidden />
-        </label>
-
-        <span class="sep">·</span>
-
+      <div class="float-bar map-lens">
+        <span class="label-dim">era</span>
         <div class="inline-group" id="era-bar" role="group" aria-label="Era"></div>
-
         <span class="sep">·</span>
-
-        <button id="tour-btn" class="txt-btn" type="button">tour</button>
-        <button id="tab-archive" class="txt-btn" type="button">archive</button>
-
-        <canvas id="scope-canvas" class="scope" aria-label="Synth waveform"></canvas>
+        <button id="tour-btn" class="txt-btn" type="button" title="Auto-play around the Yamanote loop">tour loop</button>
       </div>
     </header>
 
-    <!-- Floating Station & Synth Panel (left rail on desktop, bottom sheet on mobile) -->
+    <!-- Floating Left Panel: Station / Archive + Unified Now Playing Bar -->
     <aside class="side-panel">
+      <nav class="panel-tabs" role="tablist" aria-label="Browse mode">
+        <button id="tab-station" class="panel-tab active" type="button" role="tab" aria-selected="true">station</button>
+        <button id="tab-archive" class="panel-tab" type="button" role="tab" aria-selected="false">archive <span id="archive-count" class="tab-count">45</span></button>
+      </nav>
+
       <div class="panel-scroll">
         <!-- Station Historic View -->
         <section id="view-station">
           <div class="station-head">
             <div>
-              <div class="station-code" id="station-eyebrow">jy 17 · shinjuku</div>
+              <div class="station-code" id="station-eyebrow">jy 01 · tokyo</div>
               <div class="station-name-row">
-                <h1 class="station-name" id="station-name">新宿</h1>
-                <span class="station-kana" id="station-kana">しんじゅく</span>
+                <h1 class="station-name" id="station-name">東京</h1>
+                <span class="station-kana" id="station-kana">とうきょう</span>
               </div>
             </div>
             <div class="step-group">
-              <button id="prev-station-btn" class="step-btn" type="button" aria-label="Previous station">←</button>
-              <button id="next-station-btn" class="step-btn" type="button" aria-label="Next station">→</button>
+              <button id="prev-station-btn" class="step-btn" type="button" aria-label="Previous station" title="Previous station (←)">←</button>
+              <button id="next-station-btn" class="step-btn" type="button" aria-label="Next station" title="Next station (→)">→</button>
             </div>
           </div>
 
-          <div class="history-list" id="history-list" style="margin-top:12px"></div>
-          <p class="station-note" id="station-trivia" style="margin-top:12px"></p>
+          <div class="history-list" id="history-list"></div>
+          <p class="station-note" id="station-trivia"></p>
         </section>
 
-        <!-- Full 45-Melody Archive View (map stays live beside it) -->
+        <!-- Searchable Full Melody Archive View -->
         <section id="view-archive" class="hidden">
-          <div class="station-head" style="margin-bottom:10px">
-            <span class="station-code">archive · 44 .mid + bell</span>
-            <button id="close-archive-btn" class="txt-btn" type="button">station ×</button>
-          </div>
-          <div class="archive-filters" id="catalog-filters" style="margin-bottom:10px"></div>
+          <input id="archive-search" class="archive-search" type="search" placeholder="search melodies or stations…" autocomplete="off" />
+          <div class="archive-filters" id="catalog-filters"></div>
           <div class="archive-list" id="catalog-grid"></div>
         </section>
       </div>
 
-      <!-- Pinned Synth Variation & Acoustics Dock -->
+      <!-- Unified Now Playing Dock -->
       <div class="panel-dock">
-        <div class="inline-group" id="synth-row" role="group" aria-label="Hardware synth variations"></div>
+        <div class="dock-transport">
+          <button id="conductor-btn" class="txt-btn txt-btn-play" type="button" title="Space to play/stop">
+            <span class="led" id="play-led"></span>
+            <span id="conductor-label">play</span>
+          </button>
+
+          <span id="now-playing-title" class="now-playing-title"></span>
+
+          <canvas id="scope-canvas" class="scope" aria-label="Synth waveform"></canvas>
+
+          <button id="loop-btn" class="txt-btn" type="button" title="Repeat endlessly">loop</button>
+        </div>
 
         <div class="dock-row">
-          <div class="inline-group">
-            <button id="pa-toggle" class="txt-btn" type="button" title="TOA platform horn speaker + concrete reverb">pa horn</button>
-            <button id="loop-btn" class="txt-btn" type="button" title="Repeat endlessly">loop</button>
-            <span class="sep">·</span>
-            <button id="export-midi-btn" class="txt-btn txt-btn-underline" type="button">.mid</button>
-          </div>
-
-          <button id="btn-details" class="txt-btn" type="button" aria-expanded="false">details +</button>
+          <button id="btn-details" class="txt-btn txt-btn-underline" type="button" aria-haspopup="dialog" aria-controls="details-modal" aria-expanded="false">
+            <span>piano roll &amp; sfx</span>
+            <span id="sfx-dot" class="sfx-dot hidden" title="Custom sound/FX active"></span>
+          </button>
+          <button id="export-midi-btn" class="txt-btn" type="button">export .mid</button>
         </div>
 
         <div id="status-summary" class="mono-muted">ready</div>
-
-        <!-- Collapsible Piano Roll & Fine-Tuning Drawer -->
-        <section id="details-panel" class="details-drawer hidden">
-          <div class="ctrl-grid">
-            <div class="ctrl-item" title="ROM pitch variation">
-              <span>pitch</span>
-              <button id="pitch-down" class="step-btn" type="button" aria-label="Pitch down">−</button>
-              <span id="pitch-val" class="ctrl-val">0 st</span>
-              <button id="pitch-up" class="step-btn" type="button" aria-label="Pitch up">+</button>
-            </div>
-
-            <div class="ctrl-item" title="ROM playback speed">
-              <span>spd</span>
-              <input id="speed-slider" class="mini-range" type="range" min="0.85" max="1.20" step="0.01" value="1.00" />
-              <span id="speed-val" class="ctrl-val">1.00×</span>
-            </div>
-
-            <div class="ctrl-item" title="UNI-PEX tremolo depth">
-              <span>trem</span>
-              <input id="tremolo-slider" class="mini-range" type="range" min="0" max="100" step="1" value="0" />
-              <span id="tremolo-val" class="ctrl-val">0%</span>
-            </div>
-
-            <button id="ambience-toggle" class="txt-btn" type="button">ambience</button>
-          </div>
-
-          <div class="oled-frame roll-frame">
-            <canvas id="piano-roll" aria-label="Melody piano roll"></canvas>
-          </div>
-
-          <div id="synth-desc" class="mono-muted"></div>
-        </section>
       </div>
     </aside>
 
-    <!-- Map Hover Readout, Zoom Controls & MLIT Attribution -->
+    <!-- Map Hover Readout, Line Key, Zoom Controls & Attribution -->
     <div class="map-bottom-right">
       <div id="map-hover-hud" class="map-hover-hud"></div>
       <div class="line-key" aria-label="Line colors">
@@ -143,6 +105,77 @@
         <button id="zoom-fit-btn" class="txt-btn" type="button" style="padding:0 6px;font-size:11px">fit</button>
       </div>
       <div class="map-attrib">国土数値情報 N02-25 (kaname) · shtr-m.net</div>
+    </div>
+
+    <!-- Piano Roll & SFX Studio Popup -->
+    <div id="details-modal" class="details-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="details-title">
+      <section id="details-panel" class="details-popup">
+        <div class="details-head">
+          <div class="details-title-group">
+            <div id="details-title" class="details-melody-title"></div>
+            <div id="details-meta" class="mono-muted"></div>
+          </div>
+          <div class="inline-group">
+            <button id="details-play-btn" class="txt-btn txt-btn-play" type="button" title="Space to play/stop">
+              <span class="led"></span>
+              <span id="details-play-label">play</span>
+            </button>
+            <span class="sep">·</span>
+            <button id="close-details-btn" class="txt-btn" type="button" aria-label="Close">×</button>
+          </div>
+        </div>
+
+        <div class="oled-frame roll-frame">
+          <canvas id="piano-roll" aria-label="Melody piano roll"></canvas>
+        </div>
+
+        <div class="sfx-panel">
+          <div class="sfx-voice-row">
+            <label class="synth-picker" for="synth-select">
+              <span class="label-dim">sound</span>
+              <select id="synth-select" class="mono-select" aria-label="Sound preset"></select>
+            </label>
+            <div id="synth-desc" class="mono-muted details-desc"></div>
+            <button id="sfx-reset-btn" class="txt-btn hidden" type="button" title="Restore original sound & tuning">reset</button>
+          </div>
+
+          <div class="ctrl-grid">
+            <div class="ctrl-item">
+              <span>pitch</span>
+              <button id="pitch-down" class="step-btn" type="button" aria-label="Pitch down">−</button>
+              <span id="pitch-val" class="ctrl-val">0 st</span>
+              <button id="pitch-up" class="step-btn" type="button" aria-label="Pitch up">+</button>
+            </div>
+
+            <div class="ctrl-item">
+              <span>speed</span>
+              <input id="speed-slider" class="mini-range" type="range" min="0.85" max="1.20" step="0.01" value="1.00" />
+              <span id="speed-val" class="ctrl-val">1.00×</span>
+            </div>
+
+            <div class="ctrl-item">
+              <span>tremolo</span>
+              <input id="tremolo-slider" class="mini-range" type="range" min="0" max="100" step="1" value="0" />
+              <span id="tremolo-val" class="ctrl-val">0%</span>
+            </div>
+          </div>
+
+          <div class="sfx-toggles">
+            <div class="inline-group">
+              <button id="pa-toggle" class="txt-btn" type="button" title="Platform horn speaker + concrete reverb">pa horn</button>
+              <button id="ambience-toggle" class="txt-btn" type="button" title="Station platform ambience">ambience</button>
+            </div>
+            <div class="inline-group">
+              <label class="txt-btn" for="midi-file-input" title="Load any local Standard MIDI File (.mid)">
+                <span>load .mid</span>
+                <input id="midi-file-input" type="file" accept=".mid,.midi,audio/midi" hidden />
+              </label>
+              <span class="sep">·</span>
+              <button id="details-export-btn" class="txt-btn" type="button">export .mid</button>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
 
     <div id="drop-overlay" class="drop-overlay hidden">

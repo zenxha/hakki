@@ -63,7 +63,7 @@ export class MelodyVisualizer {
     ctx.clearRect(0, 0, w, h);
 
     const gutterW = 40;
-    const gridW = Math.max(10, w - gutterW);
+    const gridW = Math.max(10, w - gutterW - 6);
     const totalDur = Math.max(1, this.durationSec / this.speedRatio);
     const playSec = this.synth.isPlaying ? this.synth.getPlaybackProgressSec() : -1;
 

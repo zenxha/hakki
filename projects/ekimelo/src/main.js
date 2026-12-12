@@ -9,27 +9,27 @@ import { encodeMidi, decodeMidi } from './midi.js';
 import { TokyoRailMap } from './map.js';
 import { MelodyVisualizer } from './visualizer.js';
 
-const SHORT_SYNTH_LABELS = {
-  'dx7-bell': 'dx7 bell',
-  'dx7-ep': 'dx7 ep',
-  'sc88-pcm': 'sc-88',
-  'toyo-rom': 'toyo',
-  'unipex-chime': 'uni-pex',
-  'unipex-tremolo': 'tremolo',
-  'sound-factory': 'sf',
-  'departure-bell': 'bell',
-};
+const DISPLAY_ERAS = ERAS.filter((e) => e.id !== 'all');
+const ERAS_BY_ID = Object.fromEntries(ERAS.map((e) => [e.id, e]));
 
 const CATALOG_CATEGORIES = [
-  { id: 'all', label: `all (${MELODIES_LIST.length})` },
-  { id: 'dawn', label: '1989' },
-  { id: 'unipex', label: 'uni-pex' },
-  { id: 'gokan', label: 'jr-sh' },
-  { id: 'toyo', label: 'toyo' },
-  { id: 'sf', label: 'teichiku' },
-  { id: 'local', label: 'local' },
-  { id: 'bell', label: 'bell' },
+  { id: 'all', label: 'all' },
+  { id: '1989', label: '1989', match: (m) => m.category === 'dawn' },
+  { id: 'jr-sh', label: 'jr-sh', match: (m) => m.category === 'gokan' },
+  { id: 'chimes', label: 'chimes', match: (m) => m.category === 'unipex' || m.category === 'toyo' || m.category === 'sf' },
+  { id: 'local', label: 'local', match: (m) => m.category === 'local' },
+  { id: 'bell', label: 'bell', match: (m) => m.category === 'bell' },
 ];
+
+// Map each melodyId to the station(s) that use it, for archive context & search
+const MELODY_STATIONS = new Map();
+for (const s of STATIONS) {
+  for (const h of s.history) {
+    if (!MELODY_STATIONS.has(h.melodyId)) MELODY_STATIONS.set(h.melodyId, []);
+    const list = MELODY_STATIONS.get(h.melodyId);
+    if (!list.some((x) => x.id === s.id)) list.push(s);
+  }
+}
 
 const synth = new EkiMeloSynth();
 
@@ -38,6 +38,9 @@ const state = {
   stationId: 'tokyo',
   activeHistoryIndex: 0,
   melody: MELODIES_BY_ID['jr-sh3-tokyo'],
+  defaultSynthId: 'dx7-bell',
+  defaultPitchShift: 0,
+  defaultTremoloDepth: 0.0,
   loadedData: null,
   customMidi: null,
   synthId: 'dx7-bell',
@@ -51,6 +54,7 @@ const state = {
   tourTimer: null,
   archiveOpen: false,
   catalogFilter: 'all',
+  catalogQuery: '',
   detailsOpen: false,
   loadSeq: 0,
 };
@@ -58,8 +62,10 @@ const state = {
 // DOM references
 const eraBarEl = document.getElementById('era-bar');
 const tourBtn = document.getElementById('tour-btn');
+const tabStationBtn = document.getElementById('tab-station');
 const tabArchiveBtn = document.getElementById('tab-archive');
-const closeArchiveBtn = document.getElementById('close-archive-btn');
+const archiveCountEl = document.getElementById('archive-count');
+const archiveSearchEl = document.getElementById('archive-search');
 const viewStationEl = document.getElementById('view-station');
 const viewArchiveEl = document.getElementById('view-archive');
 const mapRootEl = document.getElementById('tokyo-map-root');
@@ -70,6 +76,7 @@ const zoomFitBtn = document.getElementById('zoom-fit-btn');
 const catalogFiltersEl = document.getElementById('catalog-filters');
 const catalogGridEl = document.getElementById('catalog-grid');
 const statusSummaryEl = document.getElementById('status-summary');
+const nowPlayingTitleEl = document.getElementById('now-playing-title');
 const stationEyebrowEl = document.getElementById('station-eyebrow');
 const stationNameEl = document.getElementById('station-name');
 const stationKanaEl = document.getElementById('station-kana');
@@ -79,8 +86,10 @@ const nextStationBtn = document.getElementById('next-station-btn');
 const historyListEl = document.getElementById('history-list');
 const conductorBtn = document.getElementById('conductor-btn');
 const conductorLabelEl = document.getElementById('conductor-label');
-const synthRowEl = document.getElementById('synth-row');
+const synthSelectEl = document.getElementById('synth-select');
 const synthDescEl = document.getElementById('synth-desc');
+const sfxResetBtn = document.getElementById('sfx-reset-btn');
+const sfxDotEl = document.getElementById('sfx-dot');
 const pitchDownBtn = document.getElementById('pitch-down');
 const pitchUpBtn = document.getElementById('pitch-up');
 const pitchValEl = document.getElementById('pitch-val');
@@ -92,11 +101,17 @@ const paToggleBtn = document.getElementById('pa-toggle');
 const ambienceToggleBtn = document.getElementById('ambience-toggle');
 const loopBtn = document.getElementById('loop-btn');
 const exportMidiBtn = document.getElementById('export-midi-btn');
+const detailsExportBtn = document.getElementById('details-export-btn');
 const midiFileInput = document.getElementById('midi-file-input');
 const pianoRollCanvas = document.getElementById('piano-roll');
 const scopeCanvas = document.getElementById('scope-canvas');
 const detailsBtn = document.getElementById('btn-details');
-const detailsPanel = document.getElementById('details-panel');
+const detailsModal = document.getElementById('details-modal');
+const closeDetailsBtn = document.getElementById('close-details-btn');
+const detailsTitleEl = document.getElementById('details-title');
+const detailsMetaEl = document.getElementById('details-meta');
+const detailsPlayBtn = document.getElementById('details-play-btn');
+const detailsPlayLabelEl = document.getElementById('details-play-label');
 const dropOverlay = document.getElementById('drop-overlay');
 
 const visualizer = new MelodyVisualizer(pianoRollCanvas, scopeCanvas, synth);
@@ -119,17 +134,37 @@ const railMap = new TokyoRailMap(mapRootEl, {
   },
 });
 
+function setDetailsOpen(open) {
+  state.detailsOpen = open;
+  detailsModal.classList.toggle('hidden', !open);
+  detailsBtn.classList.toggle('active', open);
+  detailsBtn.setAttribute('aria-expanded', String(open));
+  if (open) {
+    updateVisualizer();
+    closeDetailsBtn.focus();
+  }
+}
+
 function setArchiveOpen(open) {
   state.archiveOpen = open;
+  tabStationBtn.classList.toggle('active', !open);
+  tabStationBtn.setAttribute('aria-selected', String(!open));
   tabArchiveBtn.classList.toggle('active', open);
+  tabArchiveBtn.setAttribute('aria-selected', String(open));
   viewStationEl.classList.toggle('hidden', open);
   viewArchiveEl.classList.toggle('hidden', !open);
 }
 
-// === ERA FILTER ===
+// === ERA LENS ===
+function isEntryInEra(entry, eraId) {
+  const era = ERAS_BY_ID[eraId];
+  if (!era || eraId === 'all') return true;
+  return entry.startYear <= era.year && era.year <= entry.endYear;
+}
+
 function renderEraBar() {
   eraBarEl.innerHTML = '';
-  for (const era of ERAS) {
+  for (const era of DISPLAY_ERAS) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `txt-btn ${state.eraId === era.id ? 'active' : ''}`;
@@ -164,14 +199,10 @@ function selectStation(stationId, autoPlay = false) {
   selectHistoryEntry(idx, autoPlay);
 }
 
-function hopYamanote(delta) {
-  const loopStations = STATIONS
-    .filter((s) => s.yamanoteIndex !== null)
-    .sort((a, b) => a.yamanoteIndex - b.yamanoteIndex);
-  const cur = STATIONS_BY_ID[state.stationId];
-  let idx = cur?.yamanoteIndex ?? 0;
-  idx = (idx + delta + loopStations.length) % loopStations.length;
-  selectStation(loopStations[idx].id, true);
+function stepStation(delta) {
+  const curIdx = STATIONS.findIndex((s) => s.id === state.stationId);
+  const nextIdx = ((curIdx >= 0 ? curIdx : 0) + delta + STATIONS.length) % STATIONS.length;
+  selectStation(STATIONS[nextIdx].id, true);
 }
 
 function renderStationDetails() {
@@ -191,12 +222,13 @@ function renderHistoryList() {
     const mel = MELODIES_BY_ID[h.melodyId];
     if (!mel) return;
     const isActive = !state.customMidi && idx === state.activeHistoryIndex;
+    const inEra = isEntryInEra(h, state.eraId);
 
     const row = document.createElement('div');
-    row.className = `history-row ${isActive ? 'active' : ''} ${isActive && synth.isPlaying ? 'is-playing' : ''}`;
+    row.className = `history-row ${isActive ? 'active' : ''} ${isActive && synth.isPlaying ? 'is-playing' : ''} ${!inEra ? 'out-of-era' : ''}`;
     row.innerHTML = `
       <div class="hist-left">
-        <span class="hist-dot"></span>
+        <span class="hist-icon" aria-hidden="true"></span>
         <div class="hist-text">
           <div class="hist-name">${mel.titleJa}</div>
           <div class="hist-sub">${h.platform}</div>
@@ -217,12 +249,19 @@ async function activateMelody(mel, synthId, pitchShift, autoPlay, onFinished = n
   const seq = ++state.loadSeq;
   state.customMidi = null;
   state.melody = mel;
-  state.synthId = synthId || mel.defaultSynth;
-  state.pitchShift = pitchShift ?? mel.defaultPitchShift ?? 0;
-  state.speedRatio = 1.0;
+  const resolvedSynth = synthId || mel.defaultSynth;
+  const resolvedPitch = pitchShift ?? mel.defaultPitchShift ?? 0;
+  const preset = SYNTH_PRESETS_BY_ID[resolvedSynth];
+  const resolvedTremolo = mel.defaultTremolo || preset?.defaultTremolo || 0;
 
-  const preset = SYNTH_PRESETS_BY_ID[state.synthId];
-  state.tremoloDepth = mel.defaultTremolo || preset?.defaultTremolo || 0;
+  state.defaultSynthId = resolvedSynth;
+  state.defaultPitchShift = resolvedPitch;
+  state.defaultTremoloDepth = resolvedTremolo;
+
+  state.synthId = resolvedSynth;
+  state.pitchShift = resolvedPitch;
+  state.speedRatio = 1.0;
+  state.tremoloDepth = resolvedTremolo;
 
   syncControlsUI();
   renderHistoryList();
@@ -255,7 +294,6 @@ function selectHistoryEntry(idx, autoPlay = false, onFinished = null) {
 function selectDirectMelody(melodyId, autoPlay = true) {
   const mel = MELODIES_BY_ID[melodyId];
   if (!mel) return;
-  // Also highlight a home station on the map if one uses this melody
   const hostStation = STATIONS.find((s) => s.history.some((h) => h.melodyId === melodyId));
   if (hostStation) {
     state.stationId = hostStation.id;
@@ -266,32 +304,38 @@ function selectDirectMelody(melodyId, autoPlay = true) {
   activateMelody(mel, mel.defaultSynth, mel.defaultPitchShift ?? 0, autoPlay);
 }
 
-// === SYNTH & FINE-TUNING ===
-function renderSynthRow() {
-  synthRowEl.innerHTML = '<span class="label-dim">synth</span>';
+// === SOUND & SFX ===
+function populateSynthSelect() {
+  synthSelectEl.innerHTML = '';
   for (const preset of SYNTH_PRESETS) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `txt-btn ${state.synthId === preset.id ? 'active' : ''}`;
-    btn.textContent = SHORT_SYNTH_LABELS[preset.id] || preset.id;
-    btn.title = `${preset.nameJa} (${preset.era})`;
-    btn.addEventListener('click', () => {
-      state.synthId = preset.id;
-      state.tremoloDepth = preset.defaultTremolo;
-      syncControlsUI();
-      updateStatusSummary();
-      startPlayback();
-    });
-    synthRowEl.appendChild(btn);
+    const opt = document.createElement('option');
+    opt.value = preset.id;
+    opt.textContent = preset.nameEn;
+    synthSelectEl.appendChild(opt);
   }
+}
+
+function isSfxModified() {
+  return (
+    state.synthId !== state.defaultSynthId ||
+    state.pitchShift !== state.defaultPitchShift ||
+    Math.abs(state.speedRatio - 1.0) >= 0.005 ||
+    Math.abs(state.tremoloDepth - state.defaultTremoloDepth) >= 0.01 ||
+    state.paMode ||
+    state.ambience
+  );
+}
+
+function renderSynthSelection() {
+  synthSelectEl.value = state.synthId;
   const active = SYNTH_PRESETS_BY_ID[state.synthId];
   if (active) {
-    synthDescEl.textContent = `${active.nameJa} — ${active.desc}`;
+    synthDescEl.textContent = active.desc;
   }
 }
 
 function syncControlsUI() {
-  renderSynthRow();
+  renderSynthSelection();
 
   pitchValEl.textContent = state.pitchShift === 0
     ? '0 st'
@@ -306,9 +350,11 @@ function syncControlsUI() {
 
   paToggleBtn.classList.toggle('active', state.paMode);
   ambienceToggleBtn.classList.toggle('active', state.ambience && state.paMode);
-  ambienceToggleBtn.disabled = !state.paMode;
-  ambienceToggleBtn.style.opacity = state.paMode ? '1' : '0.35';
   loopBtn.classList.toggle('active', state.loop);
+
+  const modified = isSfxModified();
+  sfxResetBtn.classList.toggle('hidden', !modified);
+  sfxDotEl.classList.toggle('hidden', !modified);
 
   synth.setConfig({
     synthId: state.synthId,
@@ -321,6 +367,19 @@ function syncControlsUI() {
   });
 }
 
+function resetSfx() {
+  state.synthId = state.defaultSynthId;
+  state.pitchShift = state.defaultPitchShift;
+  state.speedRatio = 1.0;
+  state.tremoloDepth = state.defaultTremoloDepth;
+  state.paMode = false;
+  state.ambience = false;
+  syncControlsUI();
+  updateStatusSummary();
+  updateVisualizer();
+  if (synth.isPlaying) startPlayback();
+}
+
 function getActivePlaybackSource() {
   return state.customMidi || state.loadedData;
 }
@@ -328,13 +387,19 @@ function getActivePlaybackSource() {
 function updateStatusSummary() {
   const src = getActivePlaybackSource();
   if (state.customMidi) {
+    nowPlayingTitleEl.textContent = state.customMidi.trackName;
     statusSummaryEl.textContent = `${state.customMidi.trackName} · ${state.customMidi.notes.length} notes`;
+    detailsTitleEl.textContent = state.customMidi.trackName;
+    detailsMetaEl.textContent = `${state.customMidi.notes.length} notes`;
     return;
   }
   const m = state.melody;
   const fileLabel = m.midiFile || 'jnr bell';
   const noteInfo = src ? `${src.notes.length} notes · ${Math.round(src.bpm * state.speedRatio)} bpm` : 'loading';
+  nowPlayingTitleEl.textContent = m.titleJa;
   statusSummaryEl.textContent = `${fileLabel} · ${noteInfo}`;
+  detailsTitleEl.textContent = m.titleJa;
+  detailsMetaEl.textContent = noteInfo;
 }
 
 function updateVisualizer() {
@@ -373,6 +438,8 @@ function stopPlayback() {
 function updatePlaybackUI(isPlaying) {
   conductorBtn.classList.toggle('is-on', isPlaying);
   conductorLabelEl.textContent = isPlaying ? 'stop' : 'play';
+  detailsPlayBtn.classList.toggle('is-on', isPlaying);
+  detailsPlayLabelEl.textContent = isPlaying ? 'stop' : 'play';
   railMap.setPlaying(isPlaying ? state.stationId : null);
   updateStatusSummary();
   updateVisualizer();
@@ -428,7 +495,7 @@ function stopTour() {
     state.tourTimer = null;
   }
   tourBtn.classList.remove('active');
-  tourBtn.textContent = 'tour';
+  tourBtn.textContent = 'tour loop';
   railMap.setTourStation(null);
 }
 
@@ -451,24 +518,41 @@ function renderCatalogFilters() {
 
 function renderCatalog() {
   catalogGridEl.innerHTML = '';
-  const items = state.catalogFilter === 'all'
-    ? MELODIES_LIST
-    : MELODIES_LIST.filter((m) => m.category === state.catalogFilter);
+  const cat = CATALOG_CATEGORIES.find((c) => c.id === state.catalogFilter);
+  const q = state.catalogQuery.trim().toLowerCase();
+
+  const items = MELODIES_LIST.filter((m) => {
+    if (cat?.match && !cat.match(m)) return false;
+    if (!q) return true;
+    const stations = MELODY_STATIONS.get(m.id) || [];
+    const stationText = stations.map((s) => `${s.nameJa} ${s.nameEn} ${s.kana}`).join(' ');
+    const hay = `${m.titleJa} ${m.titleEn} ${m.composer} ${m.midiFile || ''} ${stationText}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!items.length) {
+    catalogGridEl.innerHTML = '<div class="archive-empty">no matching melodies</div>';
+    return;
+  }
 
   for (const m of items) {
     const row = document.createElement('div');
     const isActive = !state.customMidi && state.melody.id === m.id;
-    row.className = `archive-row ${isActive ? 'active' : ''}`;
-    const dotClass = isActive && synth.isPlaying ? 'led live' : 'hist-dot';
+    row.className = `archive-row ${isActive ? 'active' : ''} ${isActive && synth.isPlaying ? 'is-playing' : ''}`;
+
+    const stations = MELODY_STATIONS.get(m.id) || [];
+    const stationLabel = stations.length
+      ? stations.slice(0, 2).map((s) => s.nameEn).join(', ') + (stations.length > 2 ? ` +${stations.length - 2}` : '')
+      : m.composer;
+
     row.innerHTML = `
-      <div>
-        <div class="archive-title">
-          <span class="${dotClass}"></span>
-          <span>${m.titleJa}</span>
+      <div class="hist-left">
+        <span class="hist-icon" aria-hidden="true"></span>
+        <div class="hist-text">
+          <div class="hist-name">${m.titleJa}</div>
+          <div class="hist-sub">${stationLabel} · ${m.era}</div>
         </div>
-        <div class="archive-sub">${m.composer} · ${m.era}</div>
       </div>
-      <div class="archive-right">${m.midiFile ? m.midiFile.replace('.mid', '') : 'bell'}</div>
     `;
     row.addEventListener('click', () => {
       stopTour();
@@ -540,17 +624,25 @@ conductorBtn.addEventListener('click', () => {
 
 prevStationBtn.addEventListener('click', () => {
   stopTour();
-  hopYamanote(-1);
+  stepStation(-1);
 });
 
 nextStationBtn.addEventListener('click', () => {
   stopTour();
-  hopYamanote(1);
+  stepStation(1);
 });
 
 tourBtn.addEventListener('click', startTour);
-tabArchiveBtn.addEventListener('click', () => setArchiveOpen(!state.archiveOpen));
-closeArchiveBtn.addEventListener('click', () => setArchiveOpen(false));
+tabStationBtn.addEventListener('click', () => setArchiveOpen(false));
+tabArchiveBtn.addEventListener('click', () => {
+  setArchiveOpen(true);
+  archiveSearchEl.focus();
+});
+
+archiveSearchEl.addEventListener('input', () => {
+  state.catalogQuery = archiveSearchEl.value;
+  renderCatalog();
+});
 
 zoomInBtn.addEventListener('click', () => railMap.zoomBy(1.25));
 zoomOutBtn.addEventListener('click', () => railMap.zoomBy(1 / 1.25));
@@ -588,6 +680,18 @@ tremoloSlider.addEventListener('change', () => {
   if (synth.isPlaying) startPlayback();
 });
 
+synthSelectEl.addEventListener('change', () => {
+  const preset = SYNTH_PRESETS_BY_ID[synthSelectEl.value];
+  if (!preset) return;
+  state.synthId = preset.id;
+  state.tremoloDepth = preset.defaultTremolo;
+  syncControlsUI();
+  updateStatusSummary();
+  startPlayback();
+});
+
+sfxResetBtn.addEventListener('click', resetSfx);
+
 paToggleBtn.addEventListener('click', () => {
   state.paMode = !state.paMode;
   if (!state.paMode) state.ambience = false;
@@ -595,8 +699,8 @@ paToggleBtn.addEventListener('click', () => {
 });
 
 ambienceToggleBtn.addEventListener('click', () => {
-  if (!state.paMode) return;
   state.ambience = !state.ambience;
+  if (state.ambience) state.paMode = true;
   syncControlsUI();
 });
 
@@ -607,13 +711,25 @@ loopBtn.addEventListener('click', () => {
 });
 
 exportMidiBtn.addEventListener('click', exportCurrentMidi);
+detailsExportBtn.addEventListener('click', exportCurrentMidi);
 
 detailsBtn.addEventListener('click', () => {
-  state.detailsOpen = !state.detailsOpen;
-  detailsPanel.classList.toggle('hidden', !state.detailsOpen);
-  detailsBtn.textContent = state.detailsOpen ? 'details −' : 'details +';
-  detailsBtn.setAttribute('aria-expanded', String(state.detailsOpen));
-  if (state.detailsOpen) updateVisualizer();
+  setDetailsOpen(!state.detailsOpen);
+});
+
+closeDetailsBtn.addEventListener('click', () => {
+  setDetailsOpen(false);
+  detailsBtn.focus();
+});
+
+detailsModal.addEventListener('click', (ev) => {
+  if (ev.target === detailsModal) setDetailsOpen(false);
+});
+
+detailsPlayBtn.addEventListener('click', () => {
+  stopTour();
+  if (synth.isPlaying) stopPlayback();
+  else startPlayback();
 });
 
 midiFileInput.addEventListener('change', () => {
@@ -643,7 +759,13 @@ window.addEventListener('drop', (ev) => {
 });
 
 window.addEventListener('keydown', (ev) => {
-  if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA') return;
+  if (ev.key === 'Escape' && state.detailsOpen) {
+    ev.preventDefault();
+    setDetailsOpen(false);
+    detailsBtn.focus();
+    return;
+  }
+  if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA' || ev.target.tagName === 'SELECT') return;
   if (ev.code === 'Space') {
     ev.preventDefault();
     stopTour();
@@ -652,16 +774,18 @@ window.addEventListener('keydown', (ev) => {
   } else if (ev.key === 'ArrowRight') {
     ev.preventDefault();
     stopTour();
-    hopYamanote(1);
+    stepStation(1);
   } else if (ev.key === 'ArrowLeft') {
     ev.preventDefault();
     stopTour();
-    hopYamanote(-1);
+    stepStation(-1);
   }
 });
 
 // Boot: fetch real MLIT Tokyo rail geometry and select Tokyo Station
 async function boot() {
+  archiveCountEl.textContent = String(MELODIES_LIST.length);
+  populateSynthSelect();
   renderEraBar();
   renderCatalogFilters();
   renderCatalog();
