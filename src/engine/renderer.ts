@@ -1,4 +1,5 @@
 import { mat4 } from 'wgpu-matrix';
+import type { CombatManager } from '../game/combat';
 import type { EcosystemSim } from '../game/ecosystem';
 import type { CreatureGenome } from '../procgen/genome';
 import type { ProceduralMesh } from '../procgen/meshBuilder';
@@ -6,6 +7,7 @@ import { createFloraMeshes, type FloraKind, type FloraMeshAsset, generateChunkFl
 import { createIndexBuffer, createVertexBuffer, type GpuContext } from './gpu';
 import creatureWgsl from './shaders/creature.wgsl?raw';
 import floraWgsl from './shaders/flora.wgsl?raw';
+import fxWgsl from './shaders/fx.wgsl?raw';
 import skyWgsl from './shaders/sky.wgsl?raw';
 import sporesComputeWgsl from './shaders/sporesCompute.wgsl?raw';
 import sporesRenderWgsl from './shaders/sporesRender.wgsl?raw';
@@ -15,6 +17,37 @@ import { buildTerrainChunk, buildWaterPlane, CHUNK_SIZE, type TerrainChunkGpu } 
 
 const SPORE_COUNT = 2048;
 const MAX_INSTANCES_PER_SPECIES = 48;
+const MAX_FX_INSTANCES = 256;
+
+function buildUnitSphere(rings = 8, segs = 12): { vertices: Float32Array; indices: Uint16Array; indexCount: number } {
+  const verts: number[] = [];
+  const idxs: number[] = [];
+  for (let r = 0; r <= rings; r++) {
+    const phi = (r / rings) * Math.PI;
+    const sp = Math.sin(phi);
+    const cp = Math.cos(phi);
+    for (let s = 0; s <= segs; s++) {
+      const th = (s / segs) * Math.PI * 2;
+      const nx = sp * Math.cos(th);
+      const ny = cp;
+      const nz = sp * Math.sin(th);
+      verts.push(nx, ny, nz, nx, ny, nz);
+    }
+  }
+  const stride = segs + 1;
+  for (let r = 0; r < rings; r++) {
+    for (let s = 0; s < segs; s++) {
+      const a = r * stride + s;
+      const b = a + stride;
+      idxs.push(a, a + 1, b + 1, a, b + 1, b);
+    }
+  }
+  return {
+    vertices: new Float32Array(verts),
+    indices: new Uint16Array(idxs),
+    indexCount: idxs.length,
+  };
+}
 
 interface SpeciesGpuBuffers {
   vertexBuffer: GPUBuffer;
@@ -43,8 +76,16 @@ export class WorldRenderer {
   private waterPipeline: GPURenderPipeline;
   private floraPipeline: GPURenderPipeline;
   readonly creaturePipeline: GPURenderPipeline;
+  private fxPipeline: GPURenderPipeline;
   private sporesComputePipeline: GPUComputePipeline;
   private sporesRenderPipeline: GPURenderPipeline;
+
+  private fxVertexBuffer: GPUBuffer;
+  private fxIndexBuffer: GPUBuffer;
+  private fxIndexCount: number;
+  private fxInstanceBuffer: GPUBuffer;
+  private fxBindGroup: GPUBindGroup;
+  private fxScratch = new Float32Array(MAX_FX_INSTANCES * 12);
 
   private sporesBuffer: GPUBuffer;
   private sporesSimUniformBuffer: GPUBuffer;
@@ -64,7 +105,7 @@ export class WorldRenderer {
   private worldSeed: number;
 
   private speciesGpu = new Map<string, SpeciesGpuBuffers>();
-  private speciesScratch = new Float32Array(MAX_INSTANCES_PER_SPECIES * 32);
+  private speciesScratch = new Float32Array(MAX_INSTANCES_PER_SPECIES * 40);
 
   constructor(gpu: GpuContext, canvas: HTMLCanvasElement, worldSeed: number, sim: EcosystemSim) {
     this.gpu = gpu;
@@ -238,6 +279,53 @@ export class WorldRenderer {
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     });
 
+    // FX & Projectiles pipeline
+    const fxModule = device.createShaderModule({ code: fxWgsl });
+    this.fxPipeline = device.createRenderPipeline({
+      layout: framePlusStorageLayout,
+      vertex: {
+        module: fxModule,
+        entryPoint: 'vs_main',
+        buffers: [
+          {
+            arrayStride: 24,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module: fxModule,
+        entryPoint: 'fs_main',
+        targets: [
+          {
+            format,
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    });
+
+    const sphere = buildUnitSphere(8, 12);
+    this.fxVertexBuffer = createVertexBuffer(device, sphere.vertices);
+    this.fxIndexBuffer = createIndexBuffer(device, sphere.indices);
+    this.fxIndexCount = sphere.indexCount;
+    this.fxInstanceBuffer = device.createBuffer({
+      size: MAX_FX_INSTANCES * 48,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.fxBindGroup = device.createBindGroup({
+      layout: this.storageReadLayout,
+      entries: [{ binding: 0, resource: { buffer: this.fxInstanceBuffer } }],
+    });
+
     // Compute & Render Spores pipelines
     const sporesComputeModule = device.createShaderModule({ code: sporesComputeWgsl });
     this.sporesComputePipeline = device.createComputePipeline({
@@ -322,7 +410,7 @@ export class WorldRenderer {
     const { device } = this.gpu;
     for (const [id, mesh] of sim.speciesMeshes) {
       const instanceBuffer = device.createBuffer({
-        size: MAX_INSTANCES_PER_SPECIES * 128,
+        size: MAX_INSTANCES_PER_SPECIES * 160,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
       const bindGroup = device.createBindGroup({
@@ -465,11 +553,13 @@ export class WorldRenderer {
     timeOfDay: number,
     fogTint: [number, number, number],
     sim: EcosystemSim,
+    fovDeg = 68,
+    combat?: CombatManager,
   ): void {
     this.ensureChunksAround(camPos[0], camPos[2]);
 
     const aspect = this.width / this.height;
-    const proj = mat4.perspective((68 * Math.PI) / 180, aspect, 0.2, 420);
+    const proj = mat4.perspective((fovDeg * Math.PI) / 180, aspect, 0.14, 420);
 
     const cp = Math.cos(pitch);
     const sp = Math.sin(pitch);
@@ -524,23 +614,38 @@ export class WorldRenderer {
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
         const g = c.genome;
-        const base = i * 32;
-        const cs = Math.cos(c.yaw);
-        const sn = Math.sin(c.yaw);
-        // Column-major Y-rotation + translation
-        this.speciesScratch[base + 0] = cs;
-        this.speciesScratch[base + 1] = 0;
-        this.speciesScratch[base + 2] = -sn;
+        const base = i * 40;
+        const cy = Math.cos(c.yaw);
+        const sy = Math.sin(c.yaw);
+        const cp = Math.cos(c.pitch);
+        const sp = Math.sin(c.pitch);
+        const cr = Math.cos(c.roll);
+        const sr = Math.sin(c.roll);
+
+        // Column 0: Ry * Rx * Rz * (1, 0, 0)
+        const c0x = cr;
+        const c0y = sr * cp;
+        const c0z = sr * sp;
+        this.speciesScratch[base + 0] = cy * c0x + sy * c0z;
+        this.speciesScratch[base + 1] = c0y;
+        this.speciesScratch[base + 2] = -sy * c0x + cy * c0z;
         this.speciesScratch[base + 3] = 0;
 
-        this.speciesScratch[base + 4] = 0;
-        this.speciesScratch[base + 5] = 1;
-        this.speciesScratch[base + 6] = 0;
+        // Column 1: Ry * Rx * Rz * (0, 1, 0)
+        const c1x = -sr;
+        const c1y = cr * cp;
+        const c1z = cr * sp;
+        this.speciesScratch[base + 4] = cy * c1x + sy * c1z;
+        this.speciesScratch[base + 5] = c1y;
+        this.speciesScratch[base + 6] = -sy * c1x + cy * c1z;
         this.speciesScratch[base + 7] = 0;
 
-        this.speciesScratch[base + 8] = sn;
-        this.speciesScratch[base + 9] = 0;
-        this.speciesScratch[base + 10] = cs;
+        // Column 2: Ry * Rx * Rz * (0, 0, 1)
+        const c2y = -sp;
+        const c2z = cp;
+        this.speciesScratch[base + 8] = sy * c2z;
+        this.speciesScratch[base + 9] = c2y;
+        this.speciesScratch[base + 10] = cy * c2z;
         this.speciesScratch[base + 11] = 0;
 
         this.speciesScratch[base + 12] = c.x;
@@ -564,19 +669,88 @@ export class WorldRenderer {
         this.speciesScratch[base + 27] = c.scanHighlight;
 
         const gaitNum =
-          g.locomotion === 'slither' ? 0 : g.locomotion === 'stride' ? 1 : g.locomotion === 'hover' ? 2 : 3;
+          g.locomotion === 'slither'
+            ? 0
+            : g.locomotion === 'stride'
+              ? 1
+              : g.locomotion === 'hover'
+                ? 2
+                : g.locomotion === 'hop'
+                  ? 3
+                  : 4;
         this.speciesScratch[base + 28] = c.phase;
         this.speciesScratch[base + 29] = c.speed;
         this.speciesScratch[base + 30] = gaitNum;
         this.speciesScratch[base + 31] = c.callPulse;
+
+        const injury = 1 - c.hp / Math.max(1, c.maxHp);
+        const enraged = c.behavior === 'enraged' ? 1 : 0;
+        const deadFade = c.dead ? Math.min(1, 1 - c.deathTimer / 3.2) : 0;
+        this.speciesScratch[base + 32] = c.hitFlash;
+        this.speciesScratch[base + 33] = injury;
+        this.speciesScratch[base + 34] = enraged;
+        this.speciesScratch[base + 35] = deadFade;
+        this.speciesScratch[base + 36] = 0;
+        this.speciesScratch[base + 37] = 0;
+        this.speciesScratch[base + 38] = 0;
+        this.speciesScratch[base + 39] = 0;
       }
       this.gpu.device.queue.writeBuffer(
         gpuEntry.instanceBuffer,
         0,
         this.speciesScratch.buffer,
         0,
-        list.length * 128,
+        list.length * 160,
       );
+    }
+
+    // Pack combat projectiles and FX
+    let fxCount = 0;
+    if (combat) {
+      for (const p of combat.projectiles) {
+        if (fxCount >= MAX_FX_INSTANCES) break;
+        const b = fxCount * 12;
+        this.fxScratch[b + 0] = p.x;
+        this.fxScratch[b + 1] = p.y;
+        this.fxScratch[b + 2] = p.z;
+        this.fxScratch[b + 3] = p.kind === 'rocket' ? 0.34 : 0.14;
+        if (p.kind === 'rocket') {
+          this.fxScratch[b + 4] = 1.0;
+          this.fxScratch[b + 5] = 0.42;
+          this.fxScratch[b + 6] = 0.18;
+        } else {
+          this.fxScratch[b + 4] = 1.0;
+          this.fxScratch[b + 5] = 0.85;
+          this.fxScratch[b + 6] = 0.32;
+        }
+        this.fxScratch[b + 7] = 0.96;
+        this.fxScratch[b + 8] = 0;
+        this.fxScratch[b + 9] = 0;
+        this.fxScratch[b + 10] = 0;
+        this.fxScratch[b + 11] = 0;
+        fxCount++;
+      }
+      for (const f of combat.fx) {
+        if (fxCount >= MAX_FX_INSTANCES) break;
+        const b = fxCount * 12;
+        const alpha = f.alpha * Math.max(0, f.life / f.maxLife);
+        this.fxScratch[b + 0] = f.x;
+        this.fxScratch[b + 1] = f.y;
+        this.fxScratch[b + 2] = f.z;
+        this.fxScratch[b + 3] = f.scale;
+        this.fxScratch[b + 4] = f.r;
+        this.fxScratch[b + 5] = f.g;
+        this.fxScratch[b + 6] = f.b;
+        this.fxScratch[b + 7] = alpha;
+        this.fxScratch[b + 8] = f.yaw;
+        this.fxScratch[b + 9] = f.pitch;
+        this.fxScratch[b + 10] = f.shapeKind;
+        this.fxScratch[b + 11] = 0;
+        fxCount++;
+      }
+      if (fxCount > 0) {
+        this.gpu.device.queue.writeBuffer(this.fxInstanceBuffer, 0, this.fxScratch.buffer, 0, fxCount * 48);
+      }
     }
 
     const encoder = this.gpu.device.createCommandEncoder();
@@ -655,6 +829,16 @@ export class WorldRenderer {
     rPass.setIndexBuffer(this.waterMesh.indexBuffer, 'uint16');
     rPass.drawIndexed(this.waterMesh.indexCount);
 
+    // Projectiles & combat FX
+    if (fxCount > 0) {
+      rPass.setPipeline(this.fxPipeline);
+      rPass.setBindGroup(0, this.frameBindGroup);
+      rPass.setBindGroup(1, this.fxBindGroup);
+      rPass.setVertexBuffer(0, this.fxVertexBuffer);
+      rPass.setIndexBuffer(this.fxIndexBuffer, 'uint16');
+      rPass.drawIndexed(this.fxIndexCount, fxCount);
+    }
+
     // Floating spores
     rPass.setPipeline(this.sporesRenderPipeline);
     rPass.setBindGroup(0, this.frameBindGroup);
@@ -679,6 +863,9 @@ export class WorldRenderer {
   destroy(): void {
     this.depthTexture?.destroy();
     this.frameUniformBuffer.destroy();
+    this.fxVertexBuffer.destroy();
+    this.fxIndexBuffer.destroy();
+    this.fxInstanceBuffer.destroy();
     this.sporesBuffer.destroy();
     this.sporesSimUniformBuffer.destroy();
     this.waterMesh.vertexBuffer.destroy();
@@ -750,7 +937,7 @@ export class SpecimenPreviewRenderer {
     });
 
     this.instanceBuffer = gpu.device.createBuffer({
-      size: 128,
+      size: 160,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.instanceBindGroup = gpu.device.createBindGroup({
@@ -793,7 +980,7 @@ export class SpecimenPreviewRenderer {
     this.gpu.device.queue.writeBuffer(this.frameUniformBuffer, 0, frameData);
 
     const g = this.genome;
-    const inst = new Float32Array(32);
+    const inst = new Float32Array(40);
     inst[0] = 1;
     inst[5] = 1;
     inst[10] = 1;
@@ -802,8 +989,17 @@ export class SpecimenPreviewRenderer {
     inst.set([g.colorB[0], g.colorB[1], g.colorB[2], g.patternScale], 20);
     inst.set([g.glowColor[0], g.glowColor[1], g.glowColor[2], 0], 24);
     const gaitNum =
-      g.locomotion === 'slither' ? 0 : g.locomotion === 'stride' ? 1 : g.locomotion === 'hover' ? 2 : 3;
+      g.locomotion === 'slither'
+        ? 0
+        : g.locomotion === 'stride'
+          ? 1
+          : g.locomotion === 'hover'
+            ? 2
+            : g.locomotion === 'hop'
+              ? 3
+              : 4;
     inst.set([time * 3.2, 2.5, gaitNum, callPulse], 28);
+    inst.set([0, 0, 0, 0], 32);
     this.gpu.device.queue.writeBuffer(this.instanceBuffer, 0, inst);
 
     const encoder = this.gpu.device.createCommandEncoder();

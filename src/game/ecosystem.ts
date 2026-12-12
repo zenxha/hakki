@@ -12,20 +12,41 @@ export interface CreatureEntity {
   y: number;
   z: number;
   yaw: number;
-  vx: number;
-  vz: number;
+  pitch: number;
+  roll: number;
   speed: number;
   phase: number;
   behavior: BehaviorState;
   stateTimer: number;
   callPulse: number;
   targetYaw: number;
+  targetDepthY: number;
   scanHighlight: number;
+
+  // Body / injury physics & combat state
+  hp: number;
+  maxHp: number;
+  knockVx: number;
+  knockVy: number;
+  knockVz: number;
+  hitFlash: number;
+  enragedTimer: number;
+  attackCooldown: number;
+  dead: boolean;
+  deathTimer: number;
 }
 
 export interface TargetHit {
   creature: CreatureEntity;
   distance: number;
+  point: [number, number, number];
+}
+
+export interface PlayerHitEvent {
+  pushX: number;
+  pushY: number;
+  pushZ: number;
+  creatureName: string;
 }
 
 export class EcosystemSim {
@@ -47,15 +68,20 @@ export class EcosystemSim {
       this.speciesMeshes.set(species.id, buildCreatureMesh(species));
     }
 
-    this.populateAround(spawnCenter.x, spawnCenter.z, 38);
+    this.populateAround(spawnCenter.x, spawnCenter.z, 34, 14);
   }
 
-  private pickSpeciesForBiome(biome: CreatureGenome['biome']): CreatureGenome {
-    const candidates = this.speciesCatalog.filter((s) => s.biome === biome);
+  private pickLandSpeciesForBiome(biome: CreatureGenome['biome']): CreatureGenome {
+    const candidates = this.speciesCatalog.filter((s) => s.habitat !== 'aquatic' && s.biome === biome);
     return candidates[Math.floor(this.rng() * candidates.length)];
   }
 
-  private spawnOne(cx: number, cz: number, minR: number, maxR: number): void {
+  private pickAquaticSpecies(): CreatureGenome {
+    const candidates = this.speciesCatalog.filter((s) => s.habitat === 'aquatic');
+    return candidates[Math.floor(this.rng() * candidates.length)];
+  }
+
+  private spawnLandOne(cx: number, cz: number, minR: number, maxR: number): boolean {
     for (let attempt = 0; attempt < 8; attempt++) {
       const ang = this.rng() * Math.PI * 2;
       const dist = minR + this.rng() * (maxR - minR);
@@ -63,37 +89,122 @@ export class EcosystemSim {
       const z = cz + Math.sin(ang) * dist;
       const sample = sampleTerrain(x, z, this.worldSeed);
 
-      if (sample.height < WATER_LEVEL - 0.4 && sample.biome !== 'tidal') continue;
+      if (sample.height < WATER_LEVEL - 0.35 && sample.biome !== 'tidal') continue;
 
-      const genome = this.pickSpeciesForBiome(sample.biome);
+      const genome = this.pickLandSpeciesForBiome(sample.biome);
       const mesh = this.speciesMeshes.get(genome.id)!;
-      const y = Math.max(WATER_LEVEL + 0.15, sample.height) + mesh.groundOffset + genome.hoverHeight;
-      const yaw = this.rng() * Math.PI * 2;
+      const y = Math.max(WATER_LEVEL + 0.12, sample.height) + mesh.groundOffset + genome.hoverHeight;
+      this.pushEntity(genome, x, y, z, y);
+      return true;
+    }
+    return false;
+  }
 
-      this.creatures.push({
-        uid: this.nextUid++,
-        genome,
-        x,
-        y,
-        z,
-        yaw,
-        vx: Math.sin(yaw) * genome.baseSpeed * 0.5,
-        vz: Math.cos(yaw) * genome.baseSpeed * 0.5,
-        speed: genome.baseSpeed * 0.6,
-        phase: this.rng() * Math.PI * 2,
-        behavior: 'wandering',
-        stateTimer: 2 + this.rng() * 5,
-        callPulse: 0,
-        targetYaw: yaw,
-        scanHighlight: 0,
-      });
-      return;
+  private spawnAquaticOne(cx: number, cz: number, minR: number, maxR: number): boolean {
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const ang = this.rng() * Math.PI * 2;
+      const dist = minR + this.rng() * (maxR - minR);
+      const x = cx + Math.cos(ang) * dist;
+      const z = cz + Math.sin(ang) * dist;
+      const sample = sampleTerrain(x, z, this.worldSeed);
+
+      if (sample.height > WATER_LEVEL - 1.6) continue;
+
+      const genome = this.pickAquaticSpecies();
+      const minSub = sample.height + 0.7;
+      const maxSub = WATER_LEVEL - 0.55;
+      const swimY = minSub + this.rng() * Math.max(0.2, maxSub - minSub);
+      this.pushEntity(genome, x, swimY, z, swimY);
+      return true;
+    }
+    return false;
+  }
+
+  private pushEntity(genome: CreatureGenome, x: number, y: number, z: number, targetDepthY: number): void {
+    const yaw = this.rng() * Math.PI * 2;
+    this.creatures.push({
+      uid: this.nextUid++,
+      genome,
+      x,
+      y,
+      z,
+      yaw,
+      pitch: 0,
+      roll: 0,
+      speed: genome.baseSpeed * 0.55,
+      phase: this.rng() * Math.PI * 2,
+      behavior: 'wandering',
+      stateTimer: 2 + this.rng() * 5,
+      callPulse: 0,
+      targetYaw: yaw,
+      targetDepthY,
+      scanHighlight: 0,
+      hp: genome.maxHp,
+      maxHp: genome.maxHp,
+      knockVx: 0,
+      knockVy: 0,
+      knockVz: 0,
+      hitFlash: 0,
+      enragedTimer: 0,
+      attackCooldown: 0,
+      dead: false,
+      deathTimer: 0,
+    });
+  }
+
+  private populateAround(px: number, pz: number, landTarget: number, aquaTarget: number): void {
+    for (let i = 0; i < landTarget; i++) this.spawnLandOne(px, pz, 12, 92);
+    for (let i = 0; i < aquaTarget * 2; i++) {
+      const aquaCount = this.creatures.filter((c) => c.genome.habitat === 'aquatic').length;
+      if (aquaCount >= aquaTarget) break;
+      this.spawnAquaticOne(px, pz, 10, 95);
     }
   }
 
-  private populateAround(px: number, pz: number, targetCount: number): void {
-    while (this.creatures.length < targetCount) {
-      this.spawnOne(px, pz, 12, 95);
+  damageCreature(
+    uid: number,
+    damage: number,
+    impulse: [number, number, number],
+    time: number,
+  ): { creature: CreatureEntity; reaction: 'fleeing' | 'enraged' | 'killed' } | null {
+    const c = this.creatures.find((item) => item.uid === uid && !item.dead);
+    if (!c) return null;
+
+    const mass = 0.65 + c.genome.size * 0.58;
+    c.hp = Math.max(0, c.hp - damage);
+    c.hitFlash = 1.0;
+    c.knockVx += impulse[0] / mass;
+    c.knockVy += impulse[1] / mass;
+    c.knockVz += impulse[2] / mass;
+    c.roll += (Math.random() - 0.5) * 0.9;
+    c.pitch -= 0.32;
+
+    if (c.hp <= 0) {
+      c.dead = true;
+      c.deathTimer = 3.2;
+      c.knockVy += 3.5 / mass;
+      c.callPulse = 1.0;
+      this.tryPlayAmbientCry(c, 8, time, true);
+      return { creature: c, reaction: 'killed' };
+    }
+
+    const temp = c.genome.temperament;
+    const willEnrage =
+      temp === 'territorial' || (temp === 'curious' && Math.random() < 0.65);
+
+    if (willEnrage) {
+      c.behavior = 'enraged';
+      c.enragedTimer = 11.0;
+      c.stateTimer = 11.0;
+      c.callPulse = 1.0;
+      this.tryPlayAmbientCry(c, 10, time, true);
+      return { creature: c, reaction: 'enraged' };
+    } else {
+      c.behavior = 'fleeing';
+      c.stateTimer = 4.5;
+      c.callPulse = 0.8;
+      this.tryPlayAmbientCry(c, 10, time, true);
+      return { creature: c, reaction: 'fleeing' };
     }
   }
 
@@ -103,21 +214,32 @@ export class EcosystemSim {
     playerPos: { x: number; y: number; z: number },
     playerSpeed: number,
     isCrouching: boolean,
+    onPlayerHit?: (ev: PlayerHitEvent) => void,
   ): void {
     const maxDist = 115;
-    const minCount = 38;
+    let landCount = 0;
+    let aquaCount = 0;
 
-    // Recycle distant creatures
     for (let i = this.creatures.length - 1; i >= 0; i--) {
       const c = this.creatures[i];
       const dx = c.x - playerPos.x;
       const dz = c.z - playerPos.z;
-      if (dx * dx + dz * dz > maxDist * maxDist) {
+      if (dx * dx + dz * dz > maxDist * maxDist || (c.dead && c.deathTimer <= 0)) {
         this.creatures.splice(i, 1);
+      } else if (c.genome.habitat === 'aquatic') {
+        aquaCount++;
+      } else {
+        landCount++;
       }
     }
-    while (this.creatures.length < minCount) {
-      this.spawnOne(playerPos.x, playerPos.z, 55, 102);
+
+    let safety = 0;
+    while (landCount < 34 && safety++ < 12) {
+      if (this.spawnLandOne(playerPos.x, playerPos.z, 52, 102)) landCount++;
+    }
+    safety = 0;
+    while (aquaCount < 14 && safety++ < 18) {
+      if (this.spawnAquaticOne(playerPos.x, playerPos.z, 35, 98)) aquaCount++;
     }
 
     const stealthMult = isCrouching ? 0.52 : playerSpeed > 10 ? 1.35 : 1.0;
@@ -129,42 +251,105 @@ export class EcosystemSim {
 
       c.stateTimer -= dt;
       c.callPulse = Math.max(0, c.callPulse - dt * 1.4);
-      c.scanHighlight = Math.max(0, c.scanHighlight - dt * 3.5);
+      c.scanHighlight = Math.max(0, c.scanHighlight - dt * 5.0);
+      c.hitFlash = Math.max(0, c.hitFlash - dt * 5.5);
+      c.enragedTimer = Math.max(0, c.enragedTimer - dt);
+      c.attackCooldown = Math.max(0, c.attackCooldown - dt);
+
+      // Apply knockback velocity & gravity/fluid drag
+      const inWater = c.y < WATER_LEVEL;
+      const drag = inWater ? Math.exp(-5.0 * dt) : Math.exp(-4.2 * dt);
+      c.x += c.knockVx * dt;
+      c.y += c.knockVy * dt;
+      c.z += c.knockVz * dt;
+      c.knockVx *= drag;
+      c.knockVz *= drag;
+
+      const sampleNow = sampleTerrain(c.x, c.z, this.worldSeed);
+      const groundFloor = sampleNow.height + (c.dead ? 0.25 * g.size : mesh.groundOffset);
+
+      if (c.dead) {
+        c.deathTimer -= dt;
+        c.knockVy -= (inWater ? 5.0 : 22.0) * dt;
+        if (c.y <= groundFloor) {
+          c.y = groundFloor;
+          if (c.knockVy < -1.5) c.knockVy *= -0.35;
+          else c.knockVy = 0;
+          c.knockVx *= Math.exp(-8.0 * dt);
+          c.knockVz *= Math.exp(-8.0 * dt);
+        }
+        // Ragdoll flop onto side
+        c.roll += (Math.PI * 0.5 - c.roll) * Math.min(1, dt * 6.0);
+        c.pitch += (0 - c.pitch) * Math.min(1, dt * 4.0);
+        continue;
+      }
+
+      if (g.habitat !== 'aquatic') {
+        c.knockVy -= 22.0 * dt;
+        const standFloor = Math.max(WATER_LEVEL + 0.12, sampleNow.height) + mesh.groundOffset + g.hoverHeight;
+        if (c.y <= standFloor) {
+          c.y = standFloor;
+          c.knockVy = 0;
+        }
+      } else {
+        c.knockVy *= drag;
+      }
 
       const dxP = c.x - playerPos.x;
+      const dyP = c.y - (playerPos.y + 1.0);
       const dzP = c.z - playerPos.z;
       const distPlayer = Math.hypot(dxP, dzP);
       const angleAwayFromPlayer = Math.atan2(dxP, dzP);
       const angleTowardPlayer = Math.atan2(-dxP, -dzP);
 
-      // Proximity temperament reactions
-      if (g.temperament === 'skittish' && distPlayer < 17 * stealthMult) {
+      // Enraged combat behavior overrides passive AI
+      if (c.enragedTimer > 0 && distPlayer < 48) {
+        c.behavior = 'enraged';
+        c.targetYaw = angleTowardPlayer;
+        if (g.habitat === 'aquatic') {
+          c.targetDepthY = Math.min(WATER_LEVEL - 0.5, Math.max(sampleNow.height + 0.6, playerPos.y + 0.8));
+        }
+
+        const reach = mesh.radius * 0.75 + 1.4;
+        if (Math.hypot(dxP, dyP, dzP) < reach && c.attackCooldown <= 0) {
+          c.attackCooldown = 1.65;
+          c.callPulse = 1.0;
+          c.knockVx += Math.sin(c.yaw) * 4.0;
+          c.knockVz += Math.cos(c.yaw) * 4.0;
+          this.tryPlayAmbientCry(c, distPlayer, time, true);
+          onPlayerHit?.({
+            pushX: -Math.sin(angleTowardPlayer) * (6.5 + g.size * 2.5),
+            pushY: 3.8,
+            pushZ: -Math.cos(angleTowardPlayer) * (6.5 + g.size * 2.5),
+            creatureName: g.commonName,
+          });
+        }
+      } else if (g.temperament === 'skittish' && distPlayer < 15 * stealthMult) {
         c.behavior = 'fleeing';
         c.targetYaw = angleAwayFromPlayer;
         c.stateTimer = 2.0;
-      } else if (g.temperament === 'curious' && distPlayer < 20 && distPlayer > 5.5 && c.behavior !== 'calling') {
+      } else if (g.temperament === 'curious' && distPlayer < 18 && distPlayer > 5.5 && c.behavior !== 'calling') {
         c.behavior = 'investigating';
         c.targetYaw = angleTowardPlayer;
         c.stateTimer = 1.6;
-      } else if (g.temperament === 'territorial' && distPlayer < 14 && c.behavior !== 'calling') {
+      } else if (g.temperament === 'territorial' && distPlayer < 13 && c.behavior !== 'calling') {
         if (c.behavior !== 'displaying') {
           c.callPulse = 1.0;
-          this.tryPlayAmbientCry(c, distPlayer, time);
+          this.tryPlayAmbientCry(c, distPlayer, time, false);
         }
         c.behavior = 'displaying';
         c.targetYaw = angleTowardPlayer;
         c.stateTimer = 1.8;
       } else if (c.stateTimer <= 0) {
-        // Choose next natural autonomous behavior
         const roll = hash2D(c.uid + Math.floor(time * 2), Math.floor(c.x), this.worldSeed);
-        if (roll < 0.24) {
+        if (roll < 0.22) {
           c.behavior = 'grazing';
-          c.stateTimer = 2.2 + this.rng() * 3.2;
-        } else if (roll < 0.36) {
+          c.stateTimer = 2.2 + this.rng() * 3.0;
+        } else if (roll < 0.34) {
           c.behavior = 'calling';
           c.callPulse = 1.0;
           c.stateTimer = 1.3;
-          this.tryPlayAmbientCry(c, distPlayer, time);
+          this.tryPlayAmbientCry(c, distPlayer, time, false);
         } else if (roll < 0.62 && g.socialAffinity > 0.45) {
           c.behavior = 'flocking';
           c.stateTimer = 3.0 + this.rng() * 3.5;
@@ -172,16 +357,20 @@ export class EcosystemSim {
           c.behavior = 'wandering';
           c.targetYaw = c.yaw + (this.rng() - 0.5) * 2.1;
           c.stateTimer = 2.5 + this.rng() * 4.0;
+          if (g.habitat === 'aquatic') {
+            const minSub = sampleNow.height + 0.7;
+            const maxSub = WATER_LEVEL - 0.6;
+            c.targetDepthY = minSub + this.rng() * Math.max(0.2, maxSub - minSub);
+          }
         }
       }
 
-      // Flocking steering toward nearest kin
       if (c.behavior === 'flocking') {
         let sumX = 0;
         let sumZ = 0;
         let count = 0;
         for (let j = 0; j < this.creatures.length; j++) {
-          if (i === j) continue;
+          if (i === j || this.creatures[j].dead) continue;
           const other = this.creatures[j];
           if (other.genome.id !== g.id) continue;
           const d = Math.hypot(other.x - c.x, other.z - c.z);
@@ -198,66 +387,152 @@ export class EcosystemSim {
         }
       }
 
-      // Desired speed by behavior
-      let desiredSpeed = g.baseSpeed;
-      if (c.behavior === 'grazing' || c.behavior === 'calling') desiredSpeed = 0.15;
-      else if (c.behavior === 'displaying') desiredSpeed = distPlayer > 8 ? g.baseSpeed * 0.45 : 0.1;
-      else if (c.behavior === 'investigating') desiredSpeed = distPlayer > 7.5 ? g.baseSpeed * 0.65 : 0.1;
-      else if (c.behavior === 'fleeing') desiredSpeed = g.baseSpeed * 1.95;
+      // Injury slows creatures slightly unless fleeing or enraged
+      const injuryRatio = 1 - c.hp / c.maxHp;
+      const injuryMoveMult = c.behavior === 'enraged' || c.behavior === 'fleeing' ? 1.0 : 1.0 - injuryRatio * 0.35;
 
-      // Smooth turn
+      let desiredSpeed = g.baseSpeed * injuryMoveMult;
+      if (c.behavior === 'grazing' || c.behavior === 'calling') desiredSpeed = 0.15;
+      else if (c.behavior === 'displaying') desiredSpeed = distPlayer > 7.5 ? g.baseSpeed * 0.45 : 0.1;
+      else if (c.behavior === 'investigating') desiredSpeed = distPlayer > 7.0 ? g.baseSpeed * 0.65 : 0.1;
+      else if (c.behavior === 'fleeing') desiredSpeed = g.baseSpeed * 2.05;
+      else if (c.behavior === 'enraged') desiredSpeed = g.baseSpeed * 2.15;
+
       let diff = c.targetYaw - c.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      c.yaw += diff * Math.min(1, dt * 3.5);
+      const turnRate = c.behavior === 'enraged' || c.behavior === 'fleeing' ? 5.5 : 3.4;
+      c.yaw += diff * Math.min(1, dt * turnRate);
       c.speed += (desiredSpeed - c.speed) * Math.min(1, dt * 4.5);
 
       const nx = c.x + Math.sin(c.yaw) * c.speed * dt;
       const nz = c.z + Math.cos(c.yaw) * c.speed * dt;
       const nextSample = sampleTerrain(nx, nz, this.worldSeed);
 
-      // Avoid deep water for land species
-      if (nextSample.height < WATER_LEVEL - 0.35 && g.biome !== 'tidal' && g.locomotion !== 'hover') {
-        c.targetYaw += Math.PI * 0.75;
+      if (g.habitat === 'aquatic') {
+        if (nextSample.height > WATER_LEVEL - 0.8) {
+          // Turn back toward deeper water
+          c.targetYaw += Math.PI * 0.8;
+        } else {
+          c.x = nx;
+          c.z = nz;
+          const clampedDepth = Math.min(WATER_LEVEL - 0.55, Math.max(nextSample.height + 0.65, c.targetDepthY));
+          const dy = clampedDepth - c.y;
+          c.y += dy * Math.min(1, dt * 2.2);
+          const targetPitch = Math.max(-0.55, Math.min(0.55, -dy * 0.25));
+          c.pitch += (targetPitch - c.pitch) * Math.min(1, dt * 4.5);
+        }
       } else {
-        c.x = nx;
-        c.z = nz;
-        const targetY =
-          Math.max(WATER_LEVEL + 0.12, nextSample.height) + mesh.groundOffset + g.hoverHeight;
-        c.y += (targetY - c.y) * Math.min(1, dt * 8.0);
+        if (nextSample.height < WATER_LEVEL - 0.35 && g.biome !== 'tidal' && g.locomotion !== 'hover') {
+          c.targetYaw += Math.PI * 0.75;
+        } else {
+          c.x = nx;
+          c.z = nz;
+          if (c.knockVy === 0) {
+            const targetY =
+              Math.max(WATER_LEVEL + 0.12, nextSample.height) + mesh.groundOffset + g.hoverHeight;
+            c.y += (targetY - c.y) * Math.min(1, dt * 8.0);
+          }
+          // Subtle injury limp roll + recoil pitch recovery
+          const limpRoll = injuryRatio > 0.25 ? Math.sin(c.phase * 1.1) * injuryRatio * 0.24 : 0;
+          c.roll += (limpRoll - c.roll) * Math.min(1, dt * 5.0);
+          c.pitch += (0 - c.pitch) * Math.min(1, dt * 5.0);
+        }
       }
 
       c.phase += dt * (2.5 + c.speed * 1.6);
     }
   }
 
-  private tryPlayAmbientCry(c: CreatureEntity, dist: number, time: number): void {
-    if (dist > 34 || time - this.lastCryAt < 1.6) return;
+  private tryPlayAmbientCry(c: CreatureEntity, dist: number, time: number, urgent: boolean): void {
+    if (dist > 36 || (!urgent && time - this.lastCryAt < 1.6)) return;
     this.lastCryAt = time;
-    const atten = Math.max(0.03, 0.14 * (1 - dist / 36));
-    bioSynth.playCreatureCry(c.genome.vocal, atten);
+    const atten = Math.max(0.04, 0.16 * (1 - dist / 38));
+    const vocal =
+      c.behavior === 'enraged'
+        ? { ...c.genome.vocal, baseFreq: c.genome.vocal.baseFreq * 0.72, noiseMix: Math.min(0.7, c.genome.vocal.noiseMix + 0.25) }
+        : c.genome.vocal;
+    bioSynth.playCreatureCry(vocal, atten);
   }
 
+  /**
+   * Tight oriented-capsule raycast along each creature's spine segment,
+   * with terrain line-of-sight occlusion check.
+   */
   findTargetInSight(
     origin: [number, number, number],
     dir: [number, number, number],
-    maxDistance = 42,
+    maxDistance = 28,
   ): TargetHit | null {
     let best: TargetHit | null = null;
+
     for (const c of this.creatures) {
-      const mesh = this.speciesMeshes.get(c.genome.id);
-      const hitRadius = (mesh?.radius ?? 1.0) * 1.35 + 0.45;
+      if (c.dead) continue;
+      const g = c.genome;
+      const halfLen = g.lengthRatio * g.size * 0.85;
+      const cp = Math.cos(c.pitch);
+      const fx = Math.sin(c.yaw) * cp;
+      const fy = -Math.sin(c.pitch);
+      const fz = Math.cos(c.yaw) * cp;
 
-      const ox = c.x - origin[0];
-      const oy = c.y - origin[1];
-      const oz = c.z - origin[2];
-      const proj = ox * dir[0] + oy * dir[1] + oz * dir[2];
-      if (proj < 1.2 || proj > maxDistance) continue;
+      // Spine segment P0 -> P1
+      const p0x = c.x - fx * halfLen;
+      const p0y = c.y - fy * halfLen;
+      const p0z = c.z - fz * halfLen;
+      const sx = fx * halfLen * 2;
+      const sy = fy * halfLen * 2;
+      const sz = fz * halfLen * 2;
 
-      const perpSq = ox * ox + oy * oy + oz * oz - proj * proj;
-      if (perpSq <= hitRadius * hitRadius) {
-        if (!best || proj < best.distance) {
-          best = { creature: c, distance: proj };
+      const wx = origin[0] - p0x;
+      const wy = origin[1] - p0y;
+      const wz = origin[2] - p0z;
+
+      const b = dir[0] * sx + dir[1] * sy + dir[2] * sz;
+      const cDot = dir[0] * wx + dir[1] * wy + dir[2] * wz;
+      const e = sx * sx + sy * sy + sz * sz;
+      const f = sx * wx + sy * wy + sz * wz;
+      const denom = e - b * b;
+
+      let t = denom > 1e-5 ? (f - b * cDot) / denom : 0.5;
+      t = Math.max(0, Math.min(1, t));
+      let s = b * t - cDot;
+      if (s < 0) {
+        s = 0;
+        t = e > 1e-5 ? Math.max(0, Math.min(1, f / e)) : 0.5;
+      } else if (s > maxDistance) {
+        continue;
+      }
+
+      if (s < 0.7 || s > maxDistance) continue;
+
+      const rx = origin[0] + dir[0] * s;
+      const ry = origin[1] + dir[1] * s;
+      const rz = origin[2] + dir[2] * s;
+
+      const qx = p0x + sx * t;
+      const qy = p0y + sy * t;
+      const qz = p0z + sz * t;
+
+      const distToSpine = Math.hypot(rx - qx, ry - qy, rz - qz);
+      const tightRadius = Math.max(g.widthRatio, g.heightRatio) * g.size * 0.65 + 0.14;
+
+      if (distToSpine <= tightRadius) {
+        if (!best || s < best.distance) {
+          // Verify line of sight isn't blocked by terrain
+          let occluded = false;
+          for (let step = 1; step <= 4; step++) {
+            const frac = (step / 5) * s;
+            const tx = origin[0] + dir[0] * frac;
+            const ty = origin[1] + dir[1] * frac;
+            const tz = origin[2] + dir[2] * frac;
+            if (ty < sampleTerrain(tx, tz, this.worldSeed).height - 0.15) {
+              occluded = true;
+              break;
+            }
+          }
+          if (!occluded) {
+            best = { creature: c, distance: s, point: [rx, ry, rz] };
+          }
         }
       }
     }

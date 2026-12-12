@@ -11,7 +11,8 @@ struct CreatureInstance {
   colorA: vec4<f32>,      // w = patternType (0..3)
   colorB: vec4<f32>,      // w = patternScale
   glowColor: vec4<f32>,   // w = scanHighlight (0..1)
-  animParams: vec4<f32>,  // x = phase, y = speed, z = gait (0:slither,1:stride,2:hover,3:hop), w = callPulse
+  animParams: vec4<f32>,  // x = phase, y = speed, z = gait (0:slither,1:stride,2:hover,3:hop,4:swim), w = callPulse
+  stateParams: vec4<f32>, // x = hitFlash, y = injury, z = enraged, w = deadFade
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -39,39 +40,43 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   let speed = inst.animParams.y;
   let gait = inst.animParams.z;
   let callPulse = inst.animParams.w;
+  let deadFade = inst.stateParams.w;
 
   var p = in.pos;
   let tag = in.partInfo.y;
 
-  // Breathing / vocalizing puff
-  p *= 1.0 + callPulse * 0.08 * sin(frame.cameraPos.w * 24.0);
+  // Dissolve shrink after death + breathing / vocalizing puff
+  p *= (1.0 - deadFade * 0.72) * (1.0 + callPulse * 0.08 * sin(frame.cameraPos.w * 24.0));
 
-  if (tag < 0.5) {
-    // Spine / torso undulation
-    let spineWave = sin(phase - in.partInfo.x * 5.2);
-    let amp = select(0.05, 0.22, gait < 0.5) * clamp(0.35 + speed * 0.2, 0.2, 1.3);
-    p.x += spineWave * amp;
-    if (gait > 1.5 && gait < 2.5) {
-      // Hover float
-      p.y += sin(phase * 0.65) * 0.12;
-    } else if (gait >= 2.5) {
-      // Hop bounce
-      p.y += abs(sin(phase * 0.8)) * 0.18 * clamp(speed * 0.25, 0.1, 1.0);
+  if (deadFade < 0.01) {
+    if (tag < 0.5) {
+      let spineWave = sin(phase - in.partInfo.x * 5.6);
+      if (gait > 3.5) {
+        // Aquatic swim propulsion: stronger wave toward tail (partInfo.x -> 0)
+        let tailMask = 1.15 - in.partInfo.x * 0.75;
+        p.x += spineWave * 0.24 * tailMask * clamp(0.4 + speed * 0.16, 0.3, 1.3);
+      } else {
+        let amp = select(0.05, 0.22, gait < 0.5) * clamp(0.35 + speed * 0.2, 0.2, 1.3);
+        p.x += spineWave * amp;
+        if (gait > 1.5 && gait < 2.5) {
+          p.y += sin(phase * 0.65) * 0.12;
+        } else if (gait >= 2.5) {
+          p.y += abs(sin(phase * 0.8)) * 0.18 * clamp(speed * 0.25, 0.1, 1.0);
+        }
+      }
+    } else if (tag < 2.0) {
+      let drop = tag - 1.0;
+      let legPhase = phase + in.partInfo.x;
+      let strideAmp = clamp(0.15 + speed * 0.12, 0.12, 0.55);
+      p.z += sin(legPhase) * drop * strideAmp;
+      p.y += max(0.0, cos(legPhase)) * drop * strideAmp * 0.45;
+    } else if (tag < 3.0) {
+      let span = tag - 2.0;
+      let side = in.partInfo.x;
+      let flap = sin(phase * 1.4 - span * 0.9);
+      p.y += flap * span * 0.48;
+      p.x -= side * abs(flap) * span * 0.1;
     }
-  } else if (tag < 2.0) {
-    // Limb swing anchored at drop = 0
-    let drop = tag - 1.0;
-    let legPhase = phase + in.partInfo.x;
-    let strideAmp = clamp(0.15 + speed * 0.12, 0.12, 0.55);
-    p.z += sin(legPhase) * drop * strideAmp;
-    p.y += max(0.0, cos(legPhase)) * drop * strideAmp * 0.45;
-  } else if (tag < 3.0) {
-    // Wing / fin flap anchored at root (span = 0)
-    let span = tag - 2.0;
-    let side = in.partInfo.x;
-    let flap = sin(phase * 1.4 - span * 0.9);
-    p.y += flap * span * 0.48;
-    p.x -= side * abs(flap) * span * 0.1;
   }
 
   let world = inst.model * vec4<f32>(p, 1.0);
@@ -122,37 +127,42 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let pType = i32(inst.colorA.w + 0.5);
   let pScale = inst.colorB.w;
   let tag = in.partInfo.y;
+  let hitFlash = inst.stateParams.x;
+  let injury = inst.stateParams.y;
+  let enraged = inst.stateParams.z;
+  let deadFade = inst.stateParams.w;
 
   var patternMask = 0.0;
   if (pType == 0) {
-    // Transverse stripes
     patternMask = smoothstep(0.1, 0.5, sin(in.localPos.z * pScale + noise3(in.localPos * 2.0) * 1.4));
   } else if (pType == 1) {
-    // Organic spots
     patternMask = smoothstep(0.58, 0.72, noise3(in.localPos * pScale));
   } else if (pType == 2) {
-    // Dorsal saddle bands
     patternMask = smoothstep(-0.1, 0.35, in.localPos.y) * 0.85;
   } else {
-    // Bioluminescent rings
     patternMask = smoothstep(0.75, 0.92, abs(sin(in.localPos.z * pScale * 0.9)));
   }
 
   var albedo = mix(inst.colorA.rgb, inst.colorB.rgb, patternMask);
+  // Subtle injury bruising/scarring
+  if (injury > 0.05) {
+    let scar = smoothstep(0.55, 0.75, noise3(in.localPos * 4.5));
+    albedo = mix(albedo, vec3<f32>(0.42, 0.09, 0.12), injury * scar * 0.65);
+  }
+
+  let activeGlow = mix(inst.glowColor.rgb, vec3<f32>(1.0, 0.22, 0.14), enraged);
   var emissive = vec3<f32>(0.0);
 
   if (tag >= 2.9 && tag < 3.5) {
-    // Eyes
     albedo = vec3<f32>(0.05, 0.06, 0.09);
-    emissive = inst.glowColor.rgb * (0.9 + inst.animParams.w * 0.8);
+    emissive = activeGlow * (0.9 + inst.animParams.w * 0.8 + enraged * 0.9);
   } else if (tag >= 3.9) {
-    // Horns / crests
     albedo = inst.colorB.rgb * 1.15;
-    emissive = inst.glowColor.rgb * (0.28 + inst.animParams.w * 0.9);
+    emissive = activeGlow * (0.28 + inst.animParams.w * 0.9 + enraged * 0.5);
   } else if (pType == 3) {
-    emissive = inst.glowColor.rgb * patternMask * (0.45 + 0.45 * (1.0 - dayFactor) + inst.animParams.w * 0.7);
+    emissive = activeGlow * patternMask * (0.45 + 0.45 * (1.0 - dayFactor) + inst.animParams.w * 0.7);
   } else {
-    emissive = inst.glowColor.rgb * inst.animParams.w * 0.45;
+    emissive = activeGlow * (inst.animParams.w * 0.45 + enraged * 0.22);
   }
 
   let ndl = max(dot(n, sun), 0.0);
@@ -161,20 +171,32 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let sunLight = mix(vec3<f32>(0.25, 0.34, 0.55), vec3<f32>(1.0, 0.95, 0.88), dayFactor) * ndl;
   let rim = pow(1.0 - max(dot(viewDir, n), 0.0), 3.2);
 
-  var col = albedo * (ambient + sunLight) + emissive + inst.glowColor.rgb * rim * 0.28;
+  var col = albedo * (ambient + sunLight) + emissive + activeGlow * rim * (0.28 + enraged * 0.55);
+  col *= (1.0 - deadFade * 0.65);
+
+  // Underwater caustics on submerged creatures
+  if (in.worldPos.y < 0.0 && frame.fogColor.w > 0.0) {
+    let caustic = pow(0.5 + 0.5 * sin(in.worldPos.x * 1.4 + frame.cameraPos.w * 2.2) * cos(in.worldPos.z * 1.4 - frame.cameraPos.w * 1.8), 3.0);
+    col += vec3<f32>(0.14, 0.55, 0.62) * caustic * max(n.y, 0.0) * 0.45;
+  }
+
+  // Hit flash on weapon impact
+  col = mix(col, vec3<f32>(1.0, 0.88, 0.72), hitFlash * 0.75);
 
   // Scanner reticle target highlight
   let scanHighlight = inst.glowColor.w;
   if (scanHighlight > 0.01) {
     let scanWave = 0.5 + 0.5 * sin(in.worldPos.y * 12.0 - frame.cameraPos.w * 9.0);
-    col += vec3<f32>(0.22, 0.95, 0.88) * scanHighlight * (0.25 + 0.45 * scanWave + rim * 0.6);
+    col += vec3<f32>(0.22, 0.95, 0.88) * scanHighlight * (0.22 + 0.4 * scanWave + rim * 0.5);
   }
 
-  // Distance fog (disabled if fogDensity == 0, e.g. Field Guide 3D preview)
   if (frame.fogColor.w > 0.0) {
     let dist = length(in.worldPos - frame.cameraPos.xyz);
-    let fog = 1.0 - exp(-dist * frame.fogColor.w);
-    col = mix(col, frame.fogColor.rgb, clamp(fog, 0.0, 1.0));
+    let underwaterCam = frame.cameraPos.y < 0.0;
+    let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
+    let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+    let fog = 1.0 - exp(-dist * fogDensity);
+    col = mix(col, fogCol, clamp(fog, 0.0, 1.0));
   }
 
   return vec4<f32>(col, 1.0);

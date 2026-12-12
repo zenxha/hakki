@@ -67,6 +67,11 @@ export function sampleTerrain(x: number, z: number, seed: number): TerrainSample
   const mountainMask = Math.max(0, Math.min(1, (base + 0.15) * 1.4));
   let height = base * 22 + ridge * ridge * 36 * mountainMask - 1.5;
 
+  // Deepen submerged basins so aquatic ecosystems have room to swim
+  if (height < 0) {
+    height *= 1.75;
+  }
+
   // Gentle plateau terracing in dry mid-elevations
   if (moisture < 0.48 && height > 2 && height < 24) {
     const terrace = Math.floor(height / 3.5) * 3.5 + ((height % 3.5) / 3.5) ** 2 * 3.5;

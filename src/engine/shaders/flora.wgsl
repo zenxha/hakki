@@ -71,7 +71,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   var col = litBase + glow;
   let dist = length(in.worldPos - frame.cameraPos.xyz);
-  let fog = 1.0 - exp(-dist * frame.fogColor.w);
-  col = mix(col, frame.fogColor.rgb, clamp(fog, 0.0, 1.0));
+  let underwaterCam = frame.cameraPos.y < 0.0;
+  let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
+  let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+  let fog = 1.0 - exp(-dist * fogDensity);
+  col = mix(col, fogCol, clamp(fog, 0.0, 1.0));
   return vec4<f32>(col, 1.0);
 }

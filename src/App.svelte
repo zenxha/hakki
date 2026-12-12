@@ -3,6 +3,7 @@
   import { bioSynth } from './audio/bioSynth';
   import { initWebGpu } from './engine/gpu';
   import { WorldRenderer } from './engine/renderer';
+  import { CombatManager, WEAPONS, type WeaponId } from './game/combat';
   import { EcosystemSim, type TargetHit } from './game/ecosystem';
   import {
     type CatalogEntry,
@@ -20,34 +21,49 @@
   let sim = $state<EcosystemSim | null>(null);
   let gpuError = $state<string | null>(null);
 
+  const combat = new CombatManager();
+
   // World & UI state
   let worldSeed = $state(4217);
   let started = $state(false);
   let guideOpen = $state(false);
   let pointerLocked = $state(false);
   let muted = $state(false);
-  let timeOfDay = $state(0.24); // Starts in crisp morning/daylight
+  let timeOfDay = $state(0.24);
 
   let currentBiome = $state<BiomeId>('meadow');
   let playerCoords = $state({ x: 0, z: 0 });
   let isCrouching = $state(false);
   let isSprinting = $state(false);
+  let inWater = $state(false);
+  let submerged = $state(false);
+  let damageFlash = $state(0);
+
+  let activeWeapon = $state<WeaponId>('magnifier');
+  let weaponCooldownFrac = $state(0);
+  let isZooming = $state(false);
 
   let catalog = $state<Record<string, CatalogEntry>>(loadCatalog());
   let currentTarget = $state<TargetHit | null>(null);
   let scanProgress = $state(0);
   let toasts = $state<ToastMessage[]>([]);
 
-  // Player physics / camera state (non-reactive hot loop state)
+  // Player physics / camera state
   const playerPos = { x: 0, y: 8, z: 0 };
+  let velX = 0;
   let velY = 0;
+  let velZ = 0;
   let grounded = true;
   let yaw = 0.35;
   let pitch = -0.08;
   let eyeHeight = 2.1;
+  let fovDeg = 68;
+  let screenShake = 0;
+  let wasInWater = false;
 
   const keys = new Set<string>();
-  let mouseDownScan = false;
+  let mouseDownPrimary = false;
+  let mouseDownSecondary = false;
   let draggingLook = false;
   let dragLastX = 0;
   let dragLastY = 0;
@@ -55,11 +71,12 @@
   let lastPingStep = 0;
   let toastSeq = 1;
   let rafId = 0;
+  let latestTime = 0;
 
   const discoveredCount = $derived(
     sim ? sim.speciesCatalog.filter((s) => Boolean(catalog[s.id])).length : 0,
   );
-  const totalSpecies = $derived(sim ? sim.speciesCatalog.length : 12);
+  const totalSpecies = $derived(sim ? sim.speciesCatalog.length : 16);
   const targetEntry = $derived(
     currentTarget ? catalog[currentTarget.creature.genome.id] ?? null : null,
   );
@@ -95,7 +112,9 @@
       playerPos.y = spawn.y + eyeHeight;
       playerPos.z = spawn.z;
     }
+    velX = 0;
     velY = 0;
+    velZ = 0;
     grounded = true;
   }
 
@@ -105,6 +124,8 @@
     placePlayer(newSeed, spawn.x, spawn.z);
     const nextSim = new EcosystemSim(newSeed, { x: playerPos.x, z: playerPos.z });
     sim = nextSim;
+    combat.projectiles = [];
+    combat.fx = [];
     renderer?.setWorldSeed(newSeed, nextSim);
 
     const url = new URL(window.location.href);
@@ -140,16 +161,35 @@
         const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
         lastTime = now;
         const elapsed = now / 1000;
+        latestTime = elapsed;
 
-        // Gentle automatic sky drift (very slow, 1 full day every ~8 minutes)
         timeOfDay = (timeOfDay + dt * 0.002) % 1;
+        damageFlash = Math.max(0, damageFlash - dt * 2.2);
+        screenShake = Math.max(0, screenShake - dt * 2.8);
 
-        // Movement
         const canControl = started && !guideOpen;
+        const zoomActive = canControl && activeWeapon === 'magnifier' && (mouseDownSecondary || keys.has('KeyV'));
+        isZooming = zoomActive;
+        const targetFov = zoomActive ? 32 : 68;
+        fovDeg += (targetFov - fovDeg) * Math.min(1, dt * 12);
+
         const sprint = canControl && (keys.has('ShiftLeft') || keys.has('ShiftRight')) && !isCrouching;
         isSprinting = sprint;
 
-        const targetEye = isCrouching ? 1.25 : 2.1;
+        // Check water state at current position
+        const terrainBefore = sampleTerrain(playerPos.x, playerPos.z, worldSeed);
+        const feetY = playerPos.y - eyeHeight;
+        const currentlyInWater = feetY < WATER_LEVEL - 0.1 && terrainBefore.height < WATER_LEVEL - 0.35;
+        const currentlySubmerged = playerPos.y < WATER_LEVEL;
+        inWater = currentlyInWater;
+        submerged = currentlySubmerged;
+
+        if (currentlyInWater !== wasInWater) {
+          bioSynth.playWaterSplash(currentlyInWater);
+          wasInWater = currentlyInWater;
+        }
+
+        const targetEye = isCrouching && !currentlyInWater ? 1.25 : 2.1;
         eyeHeight += (targetEye - eyeHeight) * Math.min(1, dt * 10);
 
         let moveForward = 0;
@@ -162,58 +202,151 @@
         }
 
         const moveLen = Math.hypot(moveForward, moveRight);
-        const speed = isCrouching ? 4.4 : sprint ? 14.5 : 8.4;
         let playerSpeed = 0;
 
-        if (moveLen > 0) {
-          const nf = moveForward / moveLen;
-          const nr = moveRight / moveLen;
-          const fx = Math.sin(yaw);
-          const fz = Math.cos(yaw);
-          const rx = -Math.cos(yaw);
-          const rz = Math.sin(yaw);
+        if (currentlyInWater) {
+          // Semi-realistic buoyancy + 3D swim propulsion + fluid drag
+          const swimSpeed = sprint ? 8.4 : 5.6;
+          if (moveLen > 0) {
+            const nf = moveForward / moveLen;
+            const nr = moveRight / moveLen;
+            const cp = Math.cos(pitch);
+            const sp = Math.sin(pitch);
+            const fx = Math.sin(yaw) * (currentlySubmerged ? cp : 1);
+            const fy = currentlySubmerged ? sp : 0;
+            const fz = Math.cos(yaw) * (currentlySubmerged ? cp : 1);
+            const rx = -Math.cos(yaw);
+            const rz = Math.sin(yaw);
 
-          playerPos.x += (fx * nf + rx * nr) * speed * dt;
-          playerPos.z += (fz * nf + rz * nr) * speed * dt;
-          playerSpeed = speed;
+            velX += (fx * nf + rx * nr) * swimSpeed * 4.5 * dt;
+            velY += fy * nf * swimSpeed * 4.2 * dt;
+            velZ += (fz * nf + rz * nr) * swimSpeed * 4.5 * dt;
+            playerSpeed = swimSpeed;
+          }
+
+          if (canControl && keys.has('Space')) {
+            velY += 15.0 * dt;
+          } else if (canControl && (keys.has('KeyC') || keys.has('ControlLeft'))) {
+            velY -= 14.0 * dt;
+          } else {
+            // Natural gentle positive buoyancy toward surface tread level
+            const targetSurfaceEye = WATER_LEVEL + 0.55;
+            const floatPull = (targetSurfaceEye - playerPos.y) * 3.8;
+            velY += Math.max(-2.5, Math.min(5.2, floatPull)) * dt;
+          }
+
+          const waterDrag = Math.exp(-3.6 * dt);
+          velX *= waterDrag;
+          velY *= waterDrag;
+          velZ *= waterDrag;
+        } else {
+          // Land movement
+          const landSpeed = isCrouching ? 4.4 : sprint ? 14.5 : 8.4;
+          if (moveLen > 0) {
+            const nf = moveForward / moveLen;
+            const nr = moveRight / moveLen;
+            const fx = Math.sin(yaw);
+            const fz = Math.cos(yaw);
+            const rx = -Math.cos(yaw);
+            const rz = Math.sin(yaw);
+
+            playerPos.x += (fx * nf + rx * nr) * landSpeed * dt;
+            playerPos.z += (fz * nf + rz * nr) * landSpeed * dt;
+            playerSpeed = landSpeed;
+          }
+
+          if (canControl && keys.has('Space') && grounded) {
+            velY = 8.4;
+            grounded = false;
+          }
+
+          const landDrag = Math.exp(-6.5 * dt);
+          velX *= landDrag;
+          velZ *= landDrag;
+          velY -= 22.0 * dt;
         }
 
-        const terrain = sampleTerrain(playerPos.x, playerPos.z, worldSeed);
-        const floorY = Math.max(WATER_LEVEL - 0.5, terrain.height) + eyeHeight;
+        playerPos.x += velX * dt;
+        playerPos.y += velY * dt;
+        playerPos.z += velZ * dt;
 
-        if (canControl && keys.has('Space') && grounded) {
-          velY = 8.4;
+        const terrain = sampleTerrain(playerPos.x, playerPos.z, worldSeed);
+        const minBedY = terrain.height + (currentlyInWater ? 1.1 : eyeHeight);
+        if (playerPos.y <= minBedY) {
+          playerPos.y = minBedY;
+          if (velY < 0) velY = 0;
+          grounded = true;
+        } else if (!currentlyInWater) {
           grounded = false;
         }
 
-        velY -= 22.0 * dt;
-        playerPos.y += velY * dt;
-        if (playerPos.y <= floorY) {
-          playerPos.y = floorY;
-          velY = 0;
-          grounded = true;
+        // Update ecosystem & enraged attacks
+        ecosystem.update(
+          dt,
+          elapsed,
+          { x: playerPos.x, y: playerPos.y - eyeHeight, z: playerPos.z },
+          playerSpeed,
+          isCrouching,
+          (hitEv) => {
+            velX += hitEv.pushX;
+            velY += hitEv.pushY;
+            velZ += hitEv.pushZ;
+            grounded = false;
+            damageFlash = 1.0;
+            screenShake = 0.65;
+            bioSynth.playHitImpact(true);
+            pushToast(`Struck by ${hitEv.creatureName}!`, 'Use Arc Blade, Scatter Cannon, or Nova Launcher');
+          },
+        );
+
+        // Soft body-collision clearance so camera cannot clip inside creatures
+        for (const c of ecosystem.creatures) {
+          if (c.dead) continue;
+          const dx = playerPos.x - c.x;
+          const dy = playerPos.y - c.y;
+          const dz = playerPos.z - c.z;
+          const minSep = Math.max(c.genome.widthRatio, c.genome.heightRatio) * c.genome.size * 0.72 + 0.55;
+          const dist3 = Math.hypot(dx, dy, dz);
+          if (dist3 < minSep && dist3 > 0.001) {
+            const push = (minSep - dist3) * 0.65;
+            playerPos.x += (dx / dist3) * push;
+            playerPos.z += (dz / dist3) * push;
+          }
         }
 
-        // Update ecosystem
-        ecosystem.update(dt, elapsed, { x: playerPos.x, y: playerPos.y - eyeHeight, z: playerPos.z }, playerSpeed, isCrouching);
+        // Update combat projectiles & FX
+        combat.update(
+          dt,
+          ecosystem,
+          elapsed,
+          (title, detail) => pushToast(title, detail),
+          (amt) => {
+            screenShake = Math.min(1, screenShake + amt);
+          },
+        );
+        const curWeaponDef = WEAPONS.find((w) => w.id === activeWeapon);
+        weaponCooldownFrac =
+          curWeaponDef && curWeaponDef.cooldown > 0
+            ? Math.min(1, combat.cooldownTimer / curWeaponDef.cooldown)
+            : 0;
 
-        // Scanner raycast
+        // Camera forward ray & scanner
         const cp = Math.cos(pitch);
         const sp = Math.sin(pitch);
         const sy = Math.sin(yaw);
         const cy = Math.cos(yaw);
         const camForward: [number, number, number] = [sy * cp, sp, cy * cp];
+        const scanRange = activeWeapon === 'magnifier' ? (zoomActive ? 46 : 34) : 24;
         const hit = canControl
-          ? ecosystem.findTargetInSight([playerPos.x, playerPos.y, playerPos.z], camForward, 42)
+          ? ecosystem.findTargetInSight([playerPos.x, playerPos.y, playerPos.z], camForward, scanRange)
           : null;
 
         currentTarget = hit;
 
         if (hit) {
           const c = hit.creature;
-          c.scanHighlight = 1.0;
+          c.scanHighlight = activeWeapon === 'magnifier' ? 1.0 : 0.45;
 
-          // Auto-log newly witnessed behavior if species already catalogued
           if (catalog[c.genome.id]) {
             const obs = recordObservedBehavior(catalog, c.genome.id, c.behavior);
             if (obs.added) {
@@ -225,14 +358,16 @@
             }
           }
 
-          const scanningInput = keys.has('KeyE') || (pointerLocked && mouseDownScan);
+          const scanningInput =
+            keys.has('KeyE') || (activeWeapon === 'magnifier' && pointerLocked && mouseDownPrimary);
           if (scanningInput) {
             if (c.uid !== lastScanTargetUid) {
               lastScanTargetUid = c.uid;
               scanProgress = 0;
               lastPingStep = 0;
             }
-            scanProgress = Math.min(1, scanProgress + dt * 0.92);
+            const scanRate = activeWeapon === 'magnifier' ? (zoomActive ? 1.65 : 1.25) : 0.72;
+            scanProgress = Math.min(1, scanProgress + dt * scanRate);
             const step = Math.floor(scanProgress * 6);
             if (step > lastPingStep && scanProgress < 1) {
               lastPingStep = step;
@@ -258,7 +393,7 @@
               c.callPulse = 1.0;
               scanProgress = 0;
               lastScanTargetUid = -1;
-              mouseDownScan = false;
+              mouseDownPrimary = false;
             }
           } else {
             scanProgress = Math.max(0, scanProgress - dt * 2.2);
@@ -268,15 +403,14 @@
           lastScanTargetUid = -1;
         }
 
-        // Throttle reactive HUD coordinates/biome updates (~8Hz)
+        // Periodic HUD sync
         hudUpdateAccum += dt;
-        if (hudUpdateAccum > 0.12) {
+        if (hudUpdateAccum > 0.1) {
           hudUpdateAccum = 0;
           currentBiome = terrain.biome;
           playerCoords = { x: playerPos.x, z: playerPos.z };
         }
 
-        // Render frame
         const fogTint =
           terrain.biome === 'tidal'
             ? ([0.44, 0.7, 0.76] as [number, number, number])
@@ -286,15 +420,20 @@
                 ? ([0.76, 0.62, 0.5] as [number, number, number])
                 : ([0.42, 0.46, 0.62] as [number, number, number]);
 
+        const shakeX = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
+        const shakeY = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
+
         worldRenderer.render(
           [playerPos.x, playerPos.y, playerPos.z],
-          yaw,
-          pitch,
+          yaw + shakeX,
+          Math.max(-1.4, Math.min(1.4, pitch + shakeY)),
           elapsed,
           dt,
           timeOfDay,
           fogTint,
           ecosystem,
+          fovDeg,
+          combat,
         );
 
         rafId = requestAnimationFrame(tick);
@@ -310,6 +449,33 @@
     cancelAnimationFrame(rafId);
     renderer?.destroy();
   });
+
+  function triggerActiveWeapon(): void {
+    if (!sim || !started || guideOpen || activeWeapon === 'magnifier') return;
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
+    const sy = Math.sin(yaw);
+    const cy = Math.cos(yaw);
+    const dir: [number, number, number] = [sy * cp, sp, cy * cp];
+    const fb = combat.fireWeapon(
+      activeWeapon,
+      [playerPos.x, playerPos.y, playerPos.z],
+      dir,
+      yaw,
+      pitch,
+      sim,
+      latestTime,
+    );
+    if (fb) {
+      pitch = Math.min(1.38, pitch + fb.recoilPitch);
+      screenShake = Math.min(1, screenShake + fb.shake);
+      velX += fb.lungeX;
+      velZ += fb.lungeZ;
+      if (fb.alertTitle) {
+        pushToast(fb.alertTitle, fb.alertDetail ?? '');
+      }
+    }
+  }
 
   function enterWorld(): void {
     bioSynth.unlock();
@@ -374,8 +540,14 @@
       return;
     }
 
-    if (e.code === 'KeyC' && started && !guideOpen && !e.repeat) {
-      isCrouching = !isCrouching;
+    if (started && !guideOpen) {
+      if (e.code === 'Digit1') activeWeapon = 'magnifier';
+      else if (e.code === 'Digit2') activeWeapon = 'sword';
+      else if (e.code === 'Digit3') activeWeapon = 'shotgun';
+      else if (e.code === 'Digit4') activeWeapon = 'bazooka';
+      else if (e.code === 'KeyC' && !e.repeat && !inWater) {
+        isCrouching = !isCrouching;
+      }
     }
 
     keys.add(e.code);
@@ -385,25 +557,35 @@
     keys.delete(e.code);
   }
 
+  function handleWheel(e: WheelEvent): void {
+    if (!started || guideOpen) return;
+    const idx = WEAPONS.findIndex((w) => w.id === activeWeapon);
+    const dir = e.deltaY > 0 ? 1 : -1;
+    const next = (idx + dir + WEAPONS.length) % WEAPONS.length;
+    activeWeapon = WEAPONS[next].id;
+  }
+
   function handlePointerLockChange(): void {
     pointerLocked = document.pointerLockElement === canvasEl;
     if (!pointerLocked) {
-      mouseDownScan = false;
+      mouseDownPrimary = false;
+      mouseDownSecondary = false;
     }
   }
 
   function handleMouseMove(e: MouseEvent): void {
     if (!started || guideOpen) return;
+    const sensScale = isZooming ? 0.5 : 1.0;
     if (pointerLocked) {
-      yaw -= e.movementX * 0.0022;
-      pitch = Math.max(-1.35, Math.min(1.35, pitch - e.movementY * 0.0022));
+      yaw -= e.movementX * 0.0022 * sensScale;
+      pitch = Math.max(-1.38, Math.min(1.38, pitch - e.movementY * 0.0022 * sensScale));
     } else if (draggingLook) {
       const dx = e.clientX - dragLastX;
       const dy = e.clientY - dragLastY;
       dragLastX = e.clientX;
       dragLastY = e.clientY;
-      yaw -= dx * 0.004;
-      pitch = Math.max(-1.35, Math.min(1.35, pitch - dy * 0.004));
+      yaw -= dx * 0.004 * sensScale;
+      pitch = Math.max(-1.38, Math.min(1.38, pitch - dy * 0.004 * sensScale));
     }
   }
 
@@ -412,19 +594,26 @@
     bioSynth.unlock();
     if (e.button === 0) {
       if (pointerLocked) {
-        mouseDownScan = true;
+        mouseDownPrimary = true;
+        triggerActiveWeapon();
       } else {
         draggingLook = true;
         dragLastX = e.clientX;
         dragLastY = e.clientY;
         canvasEl?.requestPointerLock?.();
       }
+    } else if (e.button === 2) {
+      mouseDownSecondary = true;
     }
   }
 
-  function handleMouseUp(): void {
-    mouseDownScan = false;
-    draggingLook = false;
+  function handleMouseUp(e: MouseEvent): void {
+    if (e.button === 0) {
+      mouseDownPrimary = false;
+      draggingLook = false;
+    } else if (e.button === 2) {
+      mouseDownSecondary = false;
+    }
   }
 
   function handleUpdateEntry(speciesId: string, customName: string, notes: string): void {
@@ -437,11 +626,17 @@
   onkeyup={handleKeyUp}
   onmousemove={handleMouseMove}
   onmouseup={handleMouseUp}
+  onwheel={handleWheel}
 />
 
 <svelte:document onpointerlockchange={handlePointerLockChange} />
 
-<canvas bind:this={canvasEl} class="world-canvas" onmousedown={handleCanvasMouseDown}></canvas>
+<canvas
+  bind:this={canvasEl}
+  class="world-canvas"
+  onmousedown={handleCanvasMouseDown}
+  oncontextmenu={(e) => e.preventDefault()}
+></canvas>
 
 {#if gpuError}
   <div class="center-modal">
@@ -457,14 +652,16 @@
       <div class="eyebrow mono">ZERO-ASSET WEBGPU XENOBIOLOGY SANDBOX // SEED #{worldSeed}</div>
       <h1>Hakki Field Atlas</h1>
       <p>
-        Explore an infinite, shader-generated 3D world teeming with procedural creatures. Observe their
-        biome adaptations, scan them to build your 3D Field Atlas, and hear their synthesized retro bio-cries.
+        Explore an infinite, shader-generated 3D world on land and underwater. Observe and scan procedural
+        fauna with your Bio-Magnifier, or defend yourself when creatures turn territorial.
       </p>
       <div class="controls-grid mono">
-        <div><strong>WASD</strong> Move</div>
-        <div><strong>Shift</strong> Sprint</div>
-        <div><strong>C</strong> Crouch / Stealth</div>
-        <div><strong>Hold E / Click</strong> Scan Creature</div>
+        <div><strong>WASD</strong> Move / Swim</div>
+        <div><strong>Shift</strong> Sprint / Swim Fast</div>
+        <div><strong>Space / C</strong> Jump / Ascend & Dive</div>
+        <div><strong>1–4 / Scroll</strong> Hotbar Tools</div>
+        <div><strong>Hold E / Click</strong> Scan or Fire</div>
+        <div><strong>Right-Click</strong> Magnifier Zoom</div>
         <div><strong>Tab / F</strong> Open Field Atlas</div>
         <div><strong>M</strong> Mute Audio</div>
       </div>
@@ -482,11 +679,18 @@
     target={currentTarget}
     {targetEntry}
     {scanProgress}
+    {activeWeapon}
+    {weaponCooldownFrac}
+    {isZooming}
     {isCrouching}
     {isSprinting}
+    {inWater}
+    {submerged}
+    {damageFlash}
     {muted}
     {pointerLocked}
     {toasts}
+    onSelectWeapon={(id) => (activeWeapon = id)}
     onOpenGuide={toggleGuide}
     onToggleMute={toggleMute}
     onShareCoords={shareCurrentCoords}

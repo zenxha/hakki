@@ -173,11 +173,11 @@
 
           <div class="traits-grid mono">
             <div><span>Biome</span><strong>{BIOMES[activeSpecies.biome].name}</strong></div>
+            <div><span>Habitat</span><strong>{activeSpecies.habitat}</strong></div>
             <div><span>Body Plan</span><strong>{activeSpecies.bodyPlan}</strong></div>
             <div><span>Locomotion</span><strong>{activeSpecies.locomotion}</strong></div>
             <div><span>Temperament</span><strong>{activeSpecies.temperament}</strong></div>
             <div><span>Diet</span><strong>{activeSpecies.diet}</strong></div>
-            <div><span>Sightings</span><strong>{activeEntry.sightings} (X:{activeEntry.discoveredCoords.x}, Z:{activeEntry.discoveredCoords.z})</strong></div>
           </div>
 
           <div class="behaviors">

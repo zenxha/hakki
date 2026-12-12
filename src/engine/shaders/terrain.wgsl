@@ -96,10 +96,20 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let emissive = (tidalGlow + meadowGlow + basaltGlow) * (1.25 - dayFactor * 0.75);
   var lit = albedo * (ambient + sunLight * 0.92) + emissive;
 
-  // Atmospheric distance fog
+  // Underwater caustics on submerged seabed
+  if (h < 0.0) {
+    let caustic = pow(0.5 + 0.5 * sin(in.worldPos.x * 1.3 + t * 2.1) * cos(in.worldPos.z * 1.3 - t * 1.7), 3.0);
+    let depthFade = exp(h * 0.08);
+    lit += vec3<f32>(0.12, 0.52, 0.58) * caustic * depthFade * 0.5;
+  }
+
+  // Atmospheric or underwater distance fog
   let dist = length(in.worldPos - frame.cameraPos.xyz);
-  let fog = 1.0 - exp(-dist * frame.fogColor.w);
-  lit = mix(lit, frame.fogColor.rgb, clamp(fog, 0.0, 1.0));
+  let underwaterCam = frame.cameraPos.y < 0.0;
+  let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
+  let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+  let fog = 1.0 - exp(-dist * fogDensity);
+  lit = mix(lit, fogCol, clamp(fog, 0.0, 1.0));
 
   return vec4<f32>(lit, 1.0);
 }

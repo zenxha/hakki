@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { WEAPONS, type WeaponId } from '../game/combat';
   import type { CreatureEntity } from '../game/ecosystem';
   import type { CatalogEntry } from '../game/storage';
   import { BIOMES, type BiomeId } from '../procgen/biomes';
@@ -19,11 +20,18 @@
     target: { creature: CreatureEntity; distance: number } | null;
     targetEntry: CatalogEntry | null;
     scanProgress: number;
+    activeWeapon: WeaponId;
+    weaponCooldownFrac: number;
+    isZooming: boolean;
     isCrouching: boolean;
     isSprinting: boolean;
+    inWater: boolean;
+    submerged: boolean;
+    damageFlash: number;
     muted: boolean;
     pointerLocked: boolean;
     toasts: ToastMessage[];
+    onSelectWeapon: (id: WeaponId) => void;
     onOpenGuide: () => void;
     onToggleMute: () => void;
     onShareCoords: () => void;
@@ -41,11 +49,18 @@
     target,
     targetEntry,
     scanProgress,
+    activeWeapon,
+    weaponCooldownFrac,
+    isZooming,
     isCrouching,
     isSprinting,
+    inWater,
+    submerged,
+    damageFlash,
     muted,
     pointerLocked,
     toasts,
+    onSelectWeapon,
     onOpenGuide,
     onToggleMute,
     onShareCoords,
@@ -54,6 +69,7 @@
   }: Props = $props();
 
   const biome = $derived(BIOMES[biomeId]);
+  const currentWeaponDef = $derived(WEAPONS.find((w) => w.id === activeWeapon) ?? WEAPONS[0]);
   const timeLabel = $derived.by(() => {
     const t = ((timeOfDay % 1) + 1) % 1;
     if (t < 0.14 || t > 0.88) return 'Dawn';
@@ -63,12 +79,24 @@
   });
 </script>
 
+{#if submerged}
+  <div class="submerged-vignette"></div>
+{/if}
+
+{#if isZooming}
+  <div class="magnifier-lens"></div>
+{/if}
+
+{#if damageFlash > 0.01}
+  <div class="damage-vignette" style="opacity: {damageFlash * 0.7}"></div>
+{/if}
+
 <div class="hud">
   <div class="top-row">
     <div class="glass status-card">
       <div class="biome-row">
         <span class="dot" style="background: {biome.accentColor}"></span>
-        <strong>{biome.name}</strong>
+        <strong>{submerged ? 'Submerged Reef' : biome.name}</strong>
         <span class="mono seed">#{worldSeed}</span>
       </div>
       <div class="mono coords">
@@ -100,9 +128,15 @@
     </div>
   </div>
 
-  <!-- Center Scanner Reticle -->
+  <!-- Center Scanner / Weapon Reticle -->
   <div class="reticle-wrap">
-    <div class="reticle" class:targeted={Boolean(target)} class:scanning={scanProgress > 0.01}>
+    <div
+      class="reticle"
+      class:targeted={Boolean(target)}
+      class:scanning={scanProgress > 0.01}
+      class:weapon-mode={activeWeapon !== 'magnifier'}
+      style="--w-accent: {currentWeaponDef.accent}"
+    >
       <svg viewBox="0 0 64 64" class="ring">
         <circle cx="32" cy="32" r="24" class="ring-bg" />
         {#if scanProgress > 0}
@@ -122,18 +156,23 @@
     {#if target}
       {@const g = target.creature.genome}
       {@const known = Boolean(targetEntry)}
-      <div class="glass target-tag">
+      {@const hpPct = Math.max(0, Math.min(100, (target.creature.hp / target.creature.maxHp) * 100))}
+      <div class="glass target-tag" class:enraged={target.creature.behavior === 'enraged'}>
         <div class="target-title">
           <span>{known ? targetEntry?.customName || g.commonName : '??? Uncatalogued Specimen'}</span>
           <span class="mono dist">{target.distance.toFixed(1)}m</span>
         </div>
+        <div class="hp-bar">
+          <div class="hp-fill" style="width: {hpPct}%"></div>
+        </div>
         <div class="target-meta mono">
-          <span class="beh-pill">{target.creature.behavior}</span>
+          <span class="beh-pill" class:angry={target.creature.behavior === 'enraged'}>{target.creature.behavior}</span>
           <span>{g.temperament}</span>
+          <span>· {g.habitat}</span>
           {#if known && targetEntry}
-            <span>· {targetEntry.observedBehaviors.length}/{g.observableBehaviors.length} behaviors</span>
+            <span>· {targetEntry.observedBehaviors.length}/{g.observableBehaviors.length}</span>
           {:else}
-            <span class="prompt">Hold [E] or Click to Scan</span>
+            <span class="prompt">[E] Scan</span>
           {/if}
         </div>
       </div>
@@ -151,19 +190,68 @@
     </div>
 
     <div class="controls-bar mono">
-      {#if isCrouching}
+      {#if submerged}
+        <span class="stance swim">SUBMERGED · SPACE Ascend · C Dive</span>
+      {:else if inWater}
+        <span class="stance swim">SWIMMING</span>
+      {:else if isCrouching}
         <span class="stance stealth">CROUCHING (STEALTH)</span>
       {:else if isSprinting}
         <span class="stance sprint">SPRINTING</span>
       {/if}
       {#if !pointerLocked}
-        <span class="click-hint">Click world to look around · WASD move · Space jump · C crouch · E/Click scan · Tab Atlas</span>
+        <span class="click-hint">Click world to engage · 1-4 tools · E scan · Tab Atlas</span>
       {/if}
+    </div>
+
+    <!-- 4-Slot Hotbar -->
+    <div class="hotbar">
+      {#each WEAPONS as weapon}
+        {@const active = activeWeapon === weapon.id}
+        <button
+          class="glass slot"
+          class:active
+          style="--w-accent: {weapon.accent}"
+          onclick={() => onSelectWeapon(weapon.id)}
+          title={weapon.shortDesc}
+        >
+          <span class="slot-num mono">{weapon.slot}</span>
+          <div class="slot-name">{weapon.name}</div>
+          <div class="slot-sub mono">{weapon.id === 'magnifier' ? 'Scan & Zoom' : weapon.id === 'sword' ? 'Melee' : weapon.id === 'shotgun' ? 'Spread' : 'Explosive'}</div>
+          {#if active && weaponCooldownFrac > 0}
+            <div class="cd-bar" style="width: {weaponCooldownFrac * 100}%"></div>
+          {/if}
+        </button>
+      {/each}
     </div>
   </div>
 </div>
 
 <style>
+  .submerged-vignette {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(circle at center, transparent 48%, rgba(8, 72, 92, 0.55) 100%);
+    z-index: 6;
+  }
+
+  .magnifier-lens {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(circle at center, transparent 34%, rgba(6, 16, 28, 0.72) 55%, rgba(4, 10, 18, 0.9) 100%);
+    z-index: 7;
+  }
+
+  .damage-vignette {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(circle at center, transparent 45%, rgba(240, 42, 42, 0.75) 100%);
+    z-index: 8;
+  }
+
   .hud {
     position: fixed;
     inset: 0;
@@ -294,13 +382,17 @@
 
   .reticle {
     position: relative;
-    width: 44px;
-    height: 44px;
-    transition: transform 0.14s ease;
+    width: 40px;
+    height: 40px;
+    transition: transform 0.12s ease;
   }
 
   .reticle.targeted {
-    transform: scale(1.22);
+    transform: scale(1.2);
+  }
+
+  .reticle.weapon-mode .ring-bg {
+    stroke-dasharray: 6 4;
   }
 
   .ring {
@@ -311,12 +403,12 @@
 
   .ring-bg {
     fill: none;
-    stroke: rgba(235, 245, 255, 0.28);
+    stroke: rgba(235, 245, 255, 0.3);
     stroke-width: 1.5;
   }
 
   .reticle.targeted .ring-bg {
-    stroke: rgba(56, 232, 214, 0.72);
+    stroke: var(--w-accent, #38e8d6);
   }
 
   .ring-fill {
@@ -333,7 +425,7 @@
     width: 4px;
     height: 4px;
     border-radius: 50%;
-    background: rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.9);
     transform: translate(-50%, -50%);
   }
 
@@ -341,6 +433,11 @@
     padding: 8px 13px;
     min-width: 240px;
     text-align: center;
+  }
+
+  .target-tag.enraged {
+    border-color: rgba(251, 113, 133, 0.75);
+    background: rgba(45, 10, 18, 0.8);
   }
 
   .target-title {
@@ -356,10 +453,27 @@
     font-size: 12px;
   }
 
+  .hp-bar {
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    margin: 6px 0 4px;
+    overflow: hidden;
+  }
+
+  .hp-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #38e8d6, #6ef28b);
+    transition: width 0.12s ease;
+  }
+
+  .target-tag.enraged .hp-fill {
+    background: linear-gradient(90deg, #fb7185, #f59e56);
+  }
+
   .target-meta {
     font-size: 11px;
     color: var(--text-muted);
-    margin-top: 4px;
     display: flex;
     justify-content: center;
     gap: 6px;
@@ -371,6 +485,11 @@
     text-transform: capitalize;
   }
 
+  .beh-pill.angry {
+    color: #fda4af;
+    font-weight: 700;
+  }
+
   .prompt {
     color: var(--accent);
   }
@@ -379,7 +498,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
   }
 
   .toasts {
@@ -429,5 +548,65 @@
   .stance.sprint {
     background: rgba(245, 158, 86, 0.25);
     color: #ffd3ad;
+  }
+
+  .stance.swim {
+    background: rgba(56, 189, 248, 0.28);
+    color: #bae6fd;
+  }
+
+  .hotbar {
+    display: flex;
+    gap: 8px;
+    pointer-events: auto;
+  }
+
+  .slot {
+    position: relative;
+    min-width: 124px;
+    padding: 8px 12px;
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    transition: transform 0.1s ease, border-color 0.1s ease;
+  }
+
+  .slot:hover {
+    border-color: var(--w-accent);
+  }
+
+  .slot.active {
+    border-color: var(--w-accent);
+    background: rgba(16, 28, 44, 0.88);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+
+  .slot-num {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+
+  .slot-name {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-main);
+  }
+
+  .slot-sub {
+    font-size: 10px;
+    color: var(--w-accent);
+    margin-top: 2px;
+  }
+
+  .cd-bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    background: var(--w-accent);
   }
 </style>

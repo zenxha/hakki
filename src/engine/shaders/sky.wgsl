@@ -38,6 +38,15 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
   let farWorld = frame.invViewProj * vec4<f32>(in.ndc, 1.0, 1.0);
   let rayDir = normalize(farWorld.xyz / farWorld.w - frame.cameraPos.xyz);
 
+  // Underwater sky replacement when submerged
+  if (frame.cameraPos.y < 0.0) {
+    let up = clamp(rayDir.y, -1.0, 1.0);
+    let abyss = vec3<f32>(0.01, 0.09, 0.15);
+    let surfaceTint = vec3<f32>(0.05, 0.34, 0.42);
+    let rays = pow(max(0.0, up), 2.5) * (0.35 + 0.25 * sin(rayDir.x * 9.0 + frame.cameraPos.w * 1.4));
+    return vec4<f32>(mix(abyss, surfaceTint, up * 0.5 + 0.5) + vec3<f32>(0.18, 0.65, 0.72) * rays, 1.0);
+  }
+
   let sun = normalize(frame.sunDir.xyz);
   let elevation = clamp(rayDir.y, -0.2, 1.0);
   let sunHeight = sun.y;
