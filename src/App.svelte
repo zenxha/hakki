@@ -8,13 +8,12 @@
   import {
     type CatalogEntry,
     loadCatalog,
-    recordObservedBehavior,
     recordSpeciesDiscovery,
     updateEntryMeta,
   } from './game/storage';
   import FieldGuide from './lib/FieldGuide.svelte';
   import HUD, { type ToastMessage } from './lib/HUD.svelte';
-  import { type BiomeId, findSpawnPoint, sampleTerrain, WATER_LEVEL } from './procgen/biomes';
+  import { BIOMES, type BiomeId, findSpawnPoint, sampleTerrain, WATER_LEVEL } from './procgen/biomes';
 
   let canvasEl: HTMLCanvasElement;
   let renderer = $state<WorldRenderer | null>(null);
@@ -73,10 +72,7 @@
   let rafId = 0;
   let latestTime = 0;
 
-  const discoveredCount = $derived(
-    sim ? sim.speciesCatalog.filter((s) => Boolean(catalog[s.id])).length : 0,
-  );
-  const totalSpecies = $derived(sim ? sim.speciesCatalog.length : 16);
+  const discoveredCount = $derived(Object.keys(catalog).length);
   const targetEntry = $derived(
     currentTarget ? catalog[currentTarget.creature.genome.id] ?? null : null,
   );
@@ -258,7 +254,8 @@
             grounded = false;
           }
 
-          const landDrag = Math.exp(-6.5 * dt);
+          // Light air drag preserves rocket-jump momentum while flying
+          const landDrag = grounded ? Math.exp(-6.5 * dt) : Math.exp(-0.75 * dt);
           velX *= landDrag;
           velZ *= landDrag;
           velY -= 22.0 * dt;
@@ -311,10 +308,22 @@
           }
         }
 
-        // Update combat projectiles & FX
-        combat.update(dt, ecosystem, elapsed, (amt) => {
-          screenShake = Math.min(1, screenShake + amt);
-        });
+        // Update combat projectiles, rocket-jump impulse & FX
+        combat.update(
+          dt,
+          ecosystem,
+          elapsed,
+          { x: playerPos.x, y: playerPos.y - eyeHeight * 0.5, z: playerPos.z },
+          (ix, iy, iz) => {
+            velX += ix;
+            velY = Math.max(velY + iy * 0.35, iy);
+            velZ += iz;
+            grounded = false;
+          },
+          (amt) => {
+            screenShake = Math.min(1, screenShake + amt);
+          },
+        );
         const curWeaponDef = WEAPONS.find((w) => w.id === activeWeapon);
         weaponCooldownFrac =
           curWeaponDef && curWeaponDef.cooldown > 0
@@ -339,17 +348,6 @@
           const alreadyIdentified = Boolean(catalog[c.genome.id]);
           c.scanHighlight = !alreadyIdentified && activeWeapon === 'magnifier' ? 1.0 : 0.3;
 
-          if (alreadyIdentified) {
-            const obs = recordObservedBehavior(catalog, c.genome.id, c.behavior);
-            if (obs.added) {
-              catalog = obs.catalog;
-              pushToast(
-                `Behavior Observed: ${c.behavior}`,
-                `${catalog[c.genome.id].customName || c.genome.commonName}`,
-              );
-            }
-          }
-
           const scanningInput =
             !alreadyIdentified &&
             (keys.has('KeyE') || (activeWeapon === 'magnifier' && pointerLocked && mouseDownPrimary));
@@ -367,14 +365,14 @@
               bioSynth.playScanPing(scanProgress);
             }
             if (scanProgress >= 1) {
-              const res = recordSpeciesDiscovery(catalog, c.genome, c.x, c.z, c.behavior);
+              const res = recordSpeciesDiscovery(catalog, c.genome, c.x, c.z);
               catalog = res.catalog;
               if (res.isNewSpecies) {
                 bioSynth.playDiscoveryChime();
                 setTimeout(() => bioSynth.playCreatureCry(c.genome.vocal, 0.2), 260);
                 pushToast(
                   `New Species Catalogued: ${c.genome.commonName}`,
-                  `${c.genome.binomial} · ${c.behavior}`,
+                  `${c.genome.binomial}`,
                 );
               }
               c.callPulse = 1.0;
@@ -398,14 +396,7 @@
           playerCoords = { x: playerPos.x, z: playerPos.z };
         }
 
-        const fogTint =
-          terrain.biome === 'tidal'
-            ? ([0.44, 0.7, 0.76] as [number, number, number])
-            : terrain.biome === 'meadow'
-              ? ([0.46, 0.66, 0.62] as [number, number, number])
-              : terrain.biome === 'canyon'
-                ? ([0.76, 0.62, 0.5] as [number, number, number])
-                : ([0.42, 0.46, 0.62] as [number, number, number]);
+        const fogTint = BIOMES[terrain.biome].fogTint;
 
         const shakeX = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
         const shakeY = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
@@ -661,7 +652,6 @@
     {worldSeed}
     {timeOfDay}
     {discoveredCount}
-    {totalSpecies}
     target={currentTarget}
     {targetEntry}
     {scanProgress}
@@ -687,8 +677,7 @@
 
 {#if guideOpen && sim && renderer}
   <FieldGuide
-    speciesCatalog={sim.speciesCatalog}
-    speciesMeshes={sim.speciesMeshes}
+    {sim}
     {catalog}
     {worldSeed}
     {renderer}

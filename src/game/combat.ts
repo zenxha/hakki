@@ -38,7 +38,7 @@ export const WEAPONS: WeaponDef[] = [
     id: 'bazooka',
     slot: 4,
     name: 'RPG',
-    cooldown: 1.25,
+    cooldown: 1.15,
     accent: '#fb7185',
   },
 ];
@@ -133,14 +133,14 @@ export class CombatManager {
         const dy = c.y - origin[1];
         const dz = c.z - origin[2];
         const dist = Math.hypot(dx, dy, dz);
-        const reach = 5.0 + c.genome.size * 0.7;
+        const reach = 5.0 + c.genome.size * 0.85;
         if (dist > reach) continue;
         const dot = (dx * dir[0] + dy * dir[1] + dz * dir[2]) / Math.max(0.01, dist);
-        if (dot < 0.35) continue;
+        if (dot < 0.32) continue;
 
         hitCount++;
-        sim.damageCreature(c.uid, 40, [dir[0] * 11, 5.5, dir[2] * 11], time);
-        this.spawnHitSparks(c.x, c.y, c.z, 0.45, 0.88, 1.0, 6);
+        sim.damageCreature(c.uid, 42, [dir[0] * 12, 5.8, dir[2] * 12], time);
+        this.spawnBioSplatter(c.x, c.y, c.z, c.genome.glowColor, 10);
       }
 
       if (hitCount > 0) bioSynth.playHitImpact(false);
@@ -199,67 +199,74 @@ export class CombatManager {
           vy,
           vz,
           life: 0.55,
-          damage: 18,
-          radius: 0.32,
+          damage: 20,
+          radius: 0.35,
         });
       }
 
       return {
         recoilPitch: 0.085,
         shake: 0.42,
-        lungeX: -dir[0] * 2.2,
-        lungeZ: -dir[2] * 2.2,
+        lungeX: -dir[0] * 2.4,
+        lungeZ: -dir[2] * 2.4,
       };
     }
 
     if (weapon === 'bazooka') {
-      this.cooldownTimer = 1.25;
+      this.cooldownTimer = 1.15;
       this.recoilAnim = 1.0;
       bioSynth.playBazookaLaunch();
 
       this.projectiles.push({
         kind: 'rocket',
-        x: origin[0] + dir[0] * 1.1,
-        y: origin[1] + dir[1] * 1.1 - 0.1,
-        z: origin[2] + dir[2] * 1.1,
-        vx: dir[0] * 48,
-        vy: dir[1] * 48 + 1.5,
-        vz: dir[2] * 48,
+        x: origin[0] + dir[0] * 0.9,
+        y: origin[1] + dir[1] * 0.9 - 0.12,
+        z: origin[2] + dir[2] * 0.9,
+        vx: dir[0] * 50,
+        vy: dir[1] * 50,
+        vz: dir[2] * 50,
         life: 3.5,
-        damage: 135,
-        radius: 0.5,
+        damage: 145,
+        radius: 0.55,
       });
 
       return {
-        recoilPitch: 0.12,
+        recoilPitch: 0.11,
         shake: 0.55,
-        lungeX: -dir[0] * 3.5,
-        lungeZ: -dir[2] * 3.5,
+        lungeX: -dir[0] * 3.0,
+        lungeZ: -dir[2] * 3.0,
       };
     }
 
     return null;
   }
 
-  private spawnHitSparks(x: number, y: number, z: number, r: number, g: number, b: number, count: number): void {
+  private spawnBioSplatter(
+    x: number,
+    y: number,
+    z: number,
+    glow: [number, number, number],
+    count: number,
+  ): void {
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = 3 + Math.random() * 6;
+      const spd = 2.5 + Math.random() * 6.5;
+      const crimson = i % 2 === 0;
       this.fx.push({
         x,
         y,
         z,
         vx: Math.cos(a) * spd,
-        vy: 1.5 + Math.random() * 5,
+        vy: 1.5 + Math.random() * 5.5,
         vz: Math.sin(a) * spd,
-        scale: 0.18 + Math.random() * 0.14,
-        growRate: -0.25,
-        r,
-        g,
-        b,
+        scale: 0.16 + Math.random() * 0.18,
+        growRate: -0.22,
+        r: crimson ? 0.92 : glow[0],
+        g: crimson ? 0.12 : glow[1],
+        b: crimson ? 0.18 : glow[2],
         alpha: 0.95,
-        life: 0.35,
-        maxLife: 0.35,
+        life: 0.42,
+        maxLife: 0.42,
         yaw: 0,
         pitch: 0,
         shapeKind: 0,
@@ -273,10 +280,12 @@ export class CombatManager {
     z: number,
     sim: EcosystemSim,
     time: number,
+    playerPos: { x: number; y: number; z: number },
+    onPlayerImpulse?: (ix: number, iy: number, iz: number) => void,
     onShake?: (amount: number) => void,
   ): void {
     bioSynth.playExplosion();
-    onShake?.(0.9);
+    onShake?.(0.95);
 
     this.fx.push({
       x,
@@ -285,8 +294,8 @@ export class CombatManager {
       vx: 0,
       vy: 0,
       vz: 0,
-      scale: 0.8,
-      growRate: 24.0,
+      scale: 0.9,
+      growRate: 25.0,
       r: 1.0,
       g: 0.45,
       b: 0.15,
@@ -318,30 +327,53 @@ export class CombatManager {
       shapeKind: 0,
     });
 
-    this.spawnHitSparks(x, y + 0.3, z, 1.0, 0.58, 0.2, 14);
+    this.spawnBioSplatter(x, y + 0.3, z, [1.0, 0.58, 0.2], 14);
 
-    const blastRadius = 11.0;
+    // Rocket jump impulse on player
+    const pdx = playerPos.x - x;
+    const pdy = playerPos.y - y;
+    const pdz = playerPos.z - z;
+    const pDist = Math.hypot(pdx, pdy, pdz);
+    const jumpRadius = 11.5;
+    if (pDist < jumpRadius && onPlayerImpulse) {
+      const falloff = 1 - pDist / jumpRadius;
+      const hDist = Math.hypot(pdx, pdz);
+      const horizScale = hDist > 0.15 ? (11 + falloff * 14) / hDist : 0;
+      const upBoost = 13.5 + falloff * 13.5;
+      onPlayerImpulse(pdx * horizScale, upBoost, pdz * horizScale);
+    }
+
+    const blastRadius = 11.5;
     for (const c of sim.creatures) {
       if (c.dead) continue;
       const dx = c.x - x;
       const dy = c.y - y;
       const dz = c.z - z;
       const dist = Math.hypot(dx, dy, dz);
-      if (dist > blastRadius) continue;
+      const effectiveDist = Math.max(0, dist - c.genome.size * 0.6);
+      if (effectiveDist > blastRadius) continue;
 
-      const falloff = 1 - dist / blastRadius;
+      const falloff = 1 - effectiveDist / blastRadius;
       const invD = 1 / Math.max(0.5, dist);
-      const impulseMag = 16 + falloff * 18;
+      const impulseMag = 18 + falloff * 20;
       sim.damageCreature(
         c.uid,
-        35 + falloff * 110,
-        [dx * invD * impulseMag, 6.5 + falloff * 8.5, dz * invD * impulseMag],
+        40 + falloff * 120,
+        [dx * invD * impulseMag, 7.5 + falloff * 10.0, dz * invD * impulseMag],
         time,
       );
+      this.spawnBioSplatter(c.x, c.y, c.z, c.genome.glowColor, 10);
     }
   }
 
-  update(dt: number, sim: EcosystemSim, time: number, onShake?: (amount: number) => void): void {
+  update(
+    dt: number,
+    sim: EcosystemSim,
+    time: number,
+    playerPos: { x: number; y: number; z: number },
+    onPlayerImpulse?: (ix: number, iy: number, iz: number) => void,
+    onShake?: (amount: number) => void,
+  ): void {
     this.cooldownTimer = Math.max(0, this.cooldownTimer - dt);
     this.swingAnim = Math.max(0, this.swingAnim - dt * 3.8);
     this.recoilAnim = Math.max(0, this.recoilAnim - dt * 4.5);
@@ -351,15 +383,15 @@ export class CombatManager {
       p.life -= dt;
       if (p.life <= 0) {
         if (p.kind === 'rocket') {
-          this.triggerExplosion(p.x, p.y, p.z, sim, time, onShake);
+          this.triggerExplosion(p.x, p.y, p.z, sim, time, playerPos, onPlayerImpulse, onShake);
         }
         this.projectiles.splice(i, 1);
         continue;
       }
 
       if (p.kind === 'rocket') {
-        p.vy -= 4.5 * dt;
-        if (Math.random() < 0.7) {
+        p.vy -= 4.2 * dt;
+        if (Math.random() < 0.75) {
           this.fx.push({
             x: p.x,
             y: p.y,
@@ -393,17 +425,17 @@ export class CombatManager {
         const d = Math.hypot(nx - c.x, ny - c.y, nz - c.z);
         if (d <= hitR) {
           if (p.kind === 'rocket') {
-            this.triggerExplosion(nx, ny, nz, sim, time, onShake);
+            this.triggerExplosion(nx, ny, nz, sim, time, playerPos, onPlayerImpulse, onShake);
           } else {
             const spd = Math.hypot(p.vx, p.vy, p.vz) || 1;
             sim.damageCreature(
               c.uid,
               p.damage,
-              [(p.vx / spd) * 7.5, 3.0, (p.vz / spd) * 7.5],
+              [(p.vx / spd) * 8.5, 3.4, (p.vz / spd) * 8.5],
               time,
             );
             bioSynth.playHitImpact(true);
-            this.spawnHitSparks(nx, ny, nz, 1.0, 0.85, 0.3, 4);
+            this.spawnBioSplatter(nx, ny, nz, c.genome.glowColor, 6);
           }
           hitCreature = true;
           break;
@@ -418,9 +450,9 @@ export class CombatManager {
       const groundH = sampleTerrain(nx, nz, sim.worldSeed).height;
       if (ny <= groundH) {
         if (p.kind === 'rocket') {
-          this.triggerExplosion(nx, groundH + 0.2, nz, sim, time, onShake);
+          this.triggerExplosion(nx, groundH + 0.18, nz, sim, time, playerPos, onPlayerImpulse, onShake);
         } else {
-          this.spawnHitSparks(nx, groundH + 0.1, nz, 1.0, 0.78, 0.35, 3);
+          this.spawnBioSplatter(nx, groundH + 0.1, nz, [1.0, 0.78, 0.35], 3);
         }
         this.projectiles.splice(i, 1);
         continue;
@@ -441,6 +473,9 @@ export class CombatManager {
       f.x += f.vx * dt;
       f.y += f.vy * dt;
       f.z += f.vz * dt;
+      if (f.shapeKind === 0 && f.growRate < 0) {
+        f.vy -= 14.0 * dt; // gravity on splatter droplets
+      }
       f.scale = Math.max(0.02, f.scale + f.growRate * dt);
     }
   }

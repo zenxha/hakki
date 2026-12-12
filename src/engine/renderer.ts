@@ -8,18 +8,82 @@ import { createIndexBuffer, createVertexBuffer, type GpuContext } from './gpu';
 import creatureWgsl from './shaders/creature.wgsl?raw';
 import floraWgsl from './shaders/flora.wgsl?raw';
 import fxWgsl from './shaders/fx.wgsl?raw';
+import gibWgsl from './shaders/gib.wgsl?raw';
 import skyWgsl from './shaders/sky.wgsl?raw';
 import sporesComputeWgsl from './shaders/sporesCompute.wgsl?raw';
 import sporesRenderWgsl from './shaders/sporesRender.wgsl?raw';
 import terrainWgsl from './shaders/terrain.wgsl?raw';
 import viewmodelWgsl from './shaders/viewmodel.wgsl?raw';
 import waterWgsl from './shaders/water.wgsl?raw';
-import { buildTerrainChunk, buildWaterPlane, CHUNK_SIZE, type TerrainChunkGpu } from './terrainMesh';
+import {
+  buildTerrainChunk,
+  buildWaterPlane,
+  buildWaterVertices,
+  CHUNK_SIZE,
+  type TerrainChunkGpu,
+  WATER_HALF_SPAN,
+  WATER_SUBDIVS,
+} from './terrainMesh';
 import { createWeaponMeshes, type WeaponGpuMesh } from './weaponMeshes';
 
 const SPORE_COUNT = 2048;
 const MAX_INSTANCES_PER_SPECIES = 48;
 const MAX_FX_INSTANCES = 256;
+const MAX_GIBS = 256;
+const ALL_FLORA_KINDS: readonly FloraKind[] = [0, 1, 2, 3, 4, 5];
+
+function buildGibMesh(): { vertices: Float32Array; indices: Uint16Array; indexCount: number } {
+  // Faceted irregular chunk polyhedron
+  const rawPts: Array<[number, number, number]> = [
+    [0, 0.72, 0.08],
+    [0.68, 0.14, 0.42],
+    [0.52, -0.18, -0.62],
+    [-0.64, 0.08, -0.52],
+    [-0.58, 0.22, 0.56],
+    [0.08, -0.68, -0.06],
+  ];
+  const faces = [
+    [0, 4, 1],
+    [0, 1, 2],
+    [0, 2, 3],
+    [0, 3, 4],
+    [5, 1, 4],
+    [5, 2, 1],
+    [5, 3, 2],
+    [5, 4, 3],
+  ];
+  const verts: number[] = [];
+  const idxs: number[] = [];
+  let vi = 0;
+  for (const [a, b, c] of faces) {
+    const p0 = rawPts[a];
+    const p1 = rawPts[b];
+    const p2 = rawPts[c];
+    const ux = p1[0] - p0[0];
+    const uy = p1[1] - p0[1];
+    const uz = p1[2] - p0[2];
+    const vx = p2[0] - p0[0];
+    const vy = p2[1] - p0[1];
+    const vz = p2[2] - p0[2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+    verts.push(p0[0], p0[1], p0[2], nx, ny, nz);
+    verts.push(p1[0], p1[1], p1[2], nx, ny, nz);
+    verts.push(p2[0], p2[1], p2[2], nx, ny, nz);
+    idxs.push(vi, vi + 1, vi + 2);
+    vi += 3;
+  }
+  return {
+    vertices: new Float32Array(verts),
+    indices: new Uint16Array(idxs),
+    indexCount: idxs.length,
+  };
+}
 
 function buildUnitSphere(rings = 8, segs = 12): { vertices: Float32Array; indices: Uint16Array; indexCount: number } {
   const verts: number[] = [];
@@ -79,6 +143,7 @@ export class WorldRenderer {
   private floraPipeline: GPURenderPipeline;
   readonly creaturePipeline: GPURenderPipeline;
   private fxPipeline: GPURenderPipeline;
+  private gibPipeline: GPURenderPipeline;
   private viewmodelPipeline: GPURenderPipeline;
   private sporesComputePipeline: GPUComputePipeline;
   private sporesRenderPipeline: GPURenderPipeline;
@@ -94,15 +159,22 @@ export class WorldRenderer {
   private fxBindGroup: GPUBindGroup;
   private fxScratch = new Float32Array(MAX_FX_INSTANCES * 12);
 
+  private gibVertexBuffer: GPUBuffer;
+  private gibIndexBuffer: GPUBuffer;
+  private gibIndexCount: number;
+  private gibInstanceBuffer: GPUBuffer;
+  private gibBindGroup: GPUBindGroup;
+  private gibScratch = new Float32Array(MAX_GIBS * 16);
+
   private sporesBuffer: GPUBuffer;
   private sporesSimUniformBuffer: GPUBuffer;
   private sporesComputeBindGroup: GPUBindGroup;
   private sporesRenderBindGroup: GPUBindGroup;
 
   private floraMeshes: Record<FloraKind, FloraMeshAsset>;
-  private floraInstanceBuffers: Record<FloraKind, GPUBuffer | null> = { 0: null, 1: null, 2: null };
-  private floraBindGroups: Record<FloraKind, GPUBindGroup | null> = { 0: null, 1: null, 2: null };
-  private floraCounts: Record<FloraKind, number> = { 0: 0, 1: 0, 2: 0 };
+  private floraInstanceBuffers: Record<FloraKind, GPUBuffer | null> = { 0: null, 1: null, 2: null, 3: null, 4: null, 5: null };
+  private floraBindGroups: Record<FloraKind, GPUBindGroup | null> = { 0: null, 1: null, 2: null, 3: null, 4: null, 5: null };
+  private floraCounts: Record<FloraKind, number> = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
 
   private waterMesh: { vertexBuffer: GPUBuffer; indexBuffer: GPUBuffer; indexCount: number };
   private waterCenterKey = '';
@@ -218,8 +290,11 @@ export class WorldRenderer {
         entryPoint: 'vs_main',
         buffers: [
           {
-            arrayStride: 12,
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+            arrayStride: 16,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32' },
+            ],
           },
         ],
       },
@@ -333,6 +408,41 @@ export class WorldRenderer {
       entries: [{ binding: 0, resource: { buffer: this.fxInstanceBuffer } }],
     });
 
+    // Solid creature gibs pipeline
+    const gibModule = device.createShaderModule({ code: gibWgsl });
+    this.gibPipeline = device.createRenderPipeline({
+      layout: framePlusStorageLayout,
+      vertex: {
+        module: gibModule,
+        entryPoint: 'vs_main',
+        buffers: [
+          {
+            arrayStride: 24,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            ],
+          },
+        ],
+      },
+      fragment: { module: gibModule, entryPoint: 'fs_main', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+
+    const gibMesh = buildGibMesh();
+    this.gibVertexBuffer = createVertexBuffer(device, gibMesh.vertices);
+    this.gibIndexBuffer = createIndexBuffer(device, gibMesh.indices);
+    this.gibIndexCount = gibMesh.indexCount;
+    this.gibInstanceBuffer = device.createBuffer({
+      size: MAX_GIBS * 64,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.gibBindGroup = device.createBindGroup({
+      layout: this.storageReadLayout,
+      entries: [{ binding: 0, resource: { buffer: this.gibInstanceBuffer } }],
+    });
+
     // Compute & Render Spores pipelines
     const sporesComputeModule = device.createShaderModule({ code: sporesComputeWgsl });
     this.sporesComputePipeline = device.createComputePipeline({
@@ -401,7 +511,7 @@ export class WorldRenderer {
     });
 
     this.floraMeshes = createFloraMeshes(device);
-    this.waterMesh = buildWaterPlane(device, 190, 36);
+    this.waterMesh = buildWaterPlane(device, worldSeed, WATER_HALF_SPAN, WATER_SUBDIVS);
 
     // Held weapon viewmodel pipeline
     const vmLayout = device.createBindGroupLayout({
@@ -449,6 +559,31 @@ export class WorldRenderer {
     this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
   }
 
+  private ensureSpeciesGpu(genome: CreatureGenome, sim: EcosystemSim): SpeciesGpuBuffers {
+    const existing = this.speciesGpu.get(genome.id);
+    if (existing) return existing;
+
+    const { device } = this.gpu;
+    const mesh = sim.getMesh(genome);
+    const instanceBuffer = device.createBuffer({
+      size: MAX_INSTANCES_PER_SPECIES * 144,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    const bindGroup = device.createBindGroup({
+      layout: this.storageReadLayout,
+      entries: [{ binding: 0, resource: { buffer: instanceBuffer } }],
+    });
+    const entry: SpeciesGpuBuffers = {
+      vertexBuffer: createVertexBuffer(device, mesh.vertices),
+      indexBuffer: createIndexBuffer(device, mesh.indices),
+      indexCount: mesh.indexCount,
+      instanceBuffer,
+      bindGroup,
+    };
+    this.speciesGpu.set(genome.id, entry);
+    return entry;
+  }
+
   uploadSpeciesMeshes(sim: EcosystemSim): void {
     for (const entry of this.speciesGpu.values()) {
       entry.vertexBuffer.destroy();
@@ -457,23 +592,8 @@ export class WorldRenderer {
     }
     this.speciesGpu.clear();
 
-    const { device } = this.gpu;
-    for (const [id, mesh] of sim.speciesMeshes) {
-      const instanceBuffer = device.createBuffer({
-        size: MAX_INSTANCES_PER_SPECIES * 144,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-      const bindGroup = device.createBindGroup({
-        layout: this.storageReadLayout,
-        entries: [{ binding: 0, resource: { buffer: instanceBuffer } }],
-      });
-      this.speciesGpu.set(id, {
-        vertexBuffer: createVertexBuffer(device, mesh.vertices),
-        indexBuffer: createIndexBuffer(device, mesh.indices),
-        indexCount: mesh.indexCount,
-        instanceBuffer,
-        bindGroup,
-      });
+    for (const c of sim.creatures) {
+      this.ensureSpeciesGpu(c.genome, sim);
     }
   }
 
@@ -537,11 +657,11 @@ export class WorldRenderer {
     }
 
     // Rebuild combined flora instance buffers for active 3x3 chunks
-    const merged: Record<FloraKind, number[]> = { 0: [], 1: [], 2: [] };
+    const merged: Record<FloraKind, number[]> = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [] };
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const buckets = generateChunkFlora(cx + dx, cz + dz, this.worldSeed);
-        for (const kind of [0, 1, 2] as const) {
+        for (const kind of ALL_FLORA_KINDS) {
           for (let i = 0; i < buckets[kind].length; i++) {
             merged[kind].push(buckets[kind][i]);
           }
@@ -549,7 +669,7 @@ export class WorldRenderer {
       }
     }
 
-    for (const kind of [0, 1, 2] as const) {
+    for (const kind of ALL_FLORA_KINDS) {
       this.floraInstanceBuffers[kind]?.destroy();
       const arr = new Float32Array(merged[kind]);
       this.floraCounts[kind] = arr.length / 12;
@@ -572,24 +692,12 @@ export class WorldRenderer {
       }
     }
 
-    // Re-center water plane on chunk grid
+    // Re-center water plane on chunk grid with shoreline depths
     if (this.waterCenterKey !== key) {
       this.waterCenterKey = key;
       const offsetX = (cx + 0.5) * CHUNK_SIZE;
       const offsetZ = (cz + 0.5) * CHUNK_SIZE;
-      const subdivs = 36;
-      const halfSpan = 190;
-      const vertsPerSide = subdivs + 1;
-      const v = new Float32Array(vertsPerSide * vertsPerSide * 3);
-      const step = (halfSpan * 2) / subdivs;
-      for (let z = 0; z <= subdivs; z++) {
-        for (let x = 0; x <= subdivs; x++) {
-          const i = (z * vertsPerSide + x) * 3;
-          v[i] = offsetX - halfSpan + x * step;
-          v[i + 1] = 0;
-          v[i + 2] = offsetZ - halfSpan + z * step;
-        }
-      }
+      const v = buildWaterVertices(this.worldSeed, offsetX, offsetZ, WATER_HALF_SPAN, WATER_SUBDIVS);
       this.gpu.device.queue.writeBuffer(this.waterMesh.vertexBuffer, 0, v);
     }
   }
@@ -660,9 +768,21 @@ export class WorldRenderer {
       if (arr.length < MAX_INSTANCES_PER_SPECIES) arr.push(c);
     }
 
-    for (const [speciesId, list] of grouped) {
-      const gpuEntry = this.speciesGpu.get(speciesId);
-      if (!gpuEntry) continue;
+    // Prune unused species GPU caches if exploring across many regions
+    if (this.speciesGpu.size > 44) {
+      for (const [id, gpuEntry] of this.speciesGpu) {
+        if (!grouped.has(id)) {
+          gpuEntry.vertexBuffer.destroy();
+          gpuEntry.indexBuffer.destroy();
+          gpuEntry.instanceBuffer.destroy();
+          this.speciesGpu.delete(id);
+        }
+      }
+    }
+
+    for (const [, list] of grouped) {
+      if (list.length === 0) continue;
+      const gpuEntry = this.ensureSpeciesGpu(list[0].genome, sim);
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
         const g = c.genome;
@@ -737,11 +857,10 @@ export class WorldRenderer {
 
         const injury = 1 - c.hp / Math.max(1, c.maxHp);
         const enraged = c.behavior === 'enraged' ? 1 : 0;
-        const deadFade = c.dead ? Math.min(1, 1 - c.deathTimer / 3.2) : 0;
         this.speciesScratch[base + 32] = c.hitFlash;
         this.speciesScratch[base + 33] = injury;
         this.speciesScratch[base + 34] = enraged;
-        this.speciesScratch[base + 35] = deadFade;
+        this.speciesScratch[base + 35] = 0;
       }
       this.gpu.device.queue.writeBuffer(
         gpuEntry.instanceBuffer,
@@ -801,6 +920,33 @@ export class WorldRenderer {
       }
     }
 
+    // Pack creature gib chunks
+    const gibCount = Math.min(MAX_GIBS, sim.gibs.length);
+    for (let i = 0; i < gibCount; i++) {
+      const gb = sim.gibs[i];
+      const b = i * 16;
+      const fade = Math.min(1, gb.life / 1.2);
+      this.gibScratch[b + 0] = gb.x;
+      this.gibScratch[b + 1] = gb.y;
+      this.gibScratch[b + 2] = gb.z;
+      this.gibScratch[b + 3] = gb.scale;
+      this.gibScratch[b + 4] = gb.yaw;
+      this.gibScratch[b + 5] = gb.pitch;
+      this.gibScratch[b + 6] = gb.roll;
+      this.gibScratch[b + 7] = fade;
+      this.gibScratch[b + 8] = gb.colorA[0];
+      this.gibScratch[b + 9] = gb.colorA[1];
+      this.gibScratch[b + 10] = gb.colorA[2];
+      this.gibScratch[b + 11] = gb.stretchX;
+      this.gibScratch[b + 12] = gb.colorB[0];
+      this.gibScratch[b + 13] = gb.colorB[1];
+      this.gibScratch[b + 14] = gb.colorB[2];
+      this.gibScratch[b + 15] = gb.stretchZ;
+    }
+    if (gibCount > 0) {
+      this.gpu.device.queue.writeBuffer(this.gibInstanceBuffer, 0, this.gibScratch.buffer, 0, gibCount * 64);
+    }
+
     const encoder = this.gpu.device.createCommandEncoder();
 
     // 1. Compute pass for ambient spores
@@ -847,7 +993,7 @@ export class WorldRenderer {
     // Flora
     rPass.setPipeline(this.floraPipeline);
     rPass.setBindGroup(0, this.frameBindGroup);
-    for (const kind of [0, 1, 2] as const) {
+    for (const kind of ALL_FLORA_KINDS) {
       const count = this.floraCounts[kind];
       const bg = this.floraBindGroups[kind];
       if (!bg || count === 0) continue;
@@ -868,6 +1014,16 @@ export class WorldRenderer {
       rPass.setVertexBuffer(0, gpuEntry.vertexBuffer);
       rPass.setIndexBuffer(gpuEntry.indexBuffer, 'uint16');
       rPass.drawIndexed(gpuEntry.indexCount, list.length);
+    }
+
+    // Solid creature gib chunks
+    if (gibCount > 0) {
+      rPass.setPipeline(this.gibPipeline);
+      rPass.setBindGroup(0, this.frameBindGroup);
+      rPass.setBindGroup(1, this.gibBindGroup);
+      rPass.setVertexBuffer(0, this.gibVertexBuffer);
+      rPass.setIndexBuffer(this.gibIndexBuffer, 'uint16');
+      rPass.drawIndexed(this.gibIndexCount, gibCount);
     }
 
     // Water plane
@@ -992,11 +1148,14 @@ export class WorldRenderer {
     this.fxVertexBuffer.destroy();
     this.fxIndexBuffer.destroy();
     this.fxInstanceBuffer.destroy();
+    this.gibVertexBuffer.destroy();
+    this.gibIndexBuffer.destroy();
+    this.gibInstanceBuffer.destroy();
     this.sporesBuffer.destroy();
     this.sporesSimUniformBuffer.destroy();
     this.waterMesh.vertexBuffer.destroy();
     this.waterMesh.indexBuffer.destroy();
-    for (const kind of [0, 1, 2] as const) {
+    for (const kind of ALL_FLORA_KINDS) {
       this.floraMeshes[kind].vertexBuffer.destroy();
       this.floraMeshes[kind].indexBuffer.destroy();
       this.floraInstanceBuffers[kind]?.destroy();

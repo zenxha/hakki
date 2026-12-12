@@ -3,6 +3,8 @@ import { createIndexBuffer, createVertexBuffer } from './gpu';
 
 export const CHUNK_SIZE = 96;
 export const CHUNK_SUBDIVS = 44;
+export const WATER_SUBDIVS = 72;
+export const WATER_HALF_SPAN = 190;
 
 export interface TerrainChunkGpu {
   key: string;
@@ -36,7 +38,15 @@ export function buildTerrainChunk(
       const normal = sampleTerrainNormal(wx, wz, worldSeed);
 
       const biomeNum =
-        sample.biome === 'tidal' ? 0 : sample.biome === 'meadow' ? 1 : sample.biome === 'canyon' ? 2 : 3;
+        sample.biome === 'tidal'
+          ? 0
+          : sample.biome === 'meadow'
+            ? 1
+            : sample.biome === 'forest'
+              ? 2
+              : sample.biome === 'canyon'
+                ? 3
+                : 4;
 
       const idx = (gz * vertsPerSide + gx) * floatsPerVertex;
       vertices[idx] = wx;
@@ -79,23 +89,44 @@ export function buildTerrainChunk(
   };
 }
 
-export function buildWaterPlane(device: GPUDevice, halfSpan = 180, subdivs = 36): {
+export function buildWaterVertices(
+  worldSeed: number,
+  centerX: number,
+  centerZ: number,
+  halfSpan = WATER_HALF_SPAN,
+  subdivs = WATER_SUBDIVS,
+): Float32Array<ArrayBuffer> {
+  const vertsPerSide = subdivs + 1;
+  const vertices = new Float32Array(new ArrayBuffer(vertsPerSide * vertsPerSide * 4 * 4)); // x, y, z, depth
+  const step = (halfSpan * 2) / subdivs;
+
+  for (let z = 0; z <= subdivs; z++) {
+    for (let x = 0; x <= subdivs; x++) {
+      const wx = centerX - halfSpan + x * step;
+      const wz = centerZ - halfSpan + z * step;
+      const h = sampleTerrain(wx, wz, worldSeed).height;
+      const i = (z * vertsPerSide + x) * 4;
+      vertices[i] = wx;
+      vertices[i + 1] = WATER_LEVEL;
+      vertices[i + 2] = wz;
+      vertices[i + 3] = WATER_LEVEL - h;
+    }
+  }
+  return vertices;
+}
+
+export function buildWaterPlane(
+  device: GPUDevice,
+  worldSeed: number,
+  halfSpan = WATER_HALF_SPAN,
+  subdivs = WATER_SUBDIVS,
+): {
   vertexBuffer: GPUBuffer;
   indexBuffer: GPUBuffer;
   indexCount: number;
 } {
   const vertsPerSide = subdivs + 1;
-  const vertices = new Float32Array(vertsPerSide * vertsPerSide * 3);
-  const step = (halfSpan * 2) / subdivs;
-
-  for (let z = 0; z <= subdivs; z++) {
-    for (let x = 0; x <= subdivs; x++) {
-      const i = (z * vertsPerSide + x) * 3;
-      vertices[i] = -halfSpan + x * step;
-      vertices[i + 1] = WATER_LEVEL;
-      vertices[i + 2] = -halfSpan + z * step;
-    }
-  }
+  const vertices = buildWaterVertices(worldSeed, 0, 0, halfSpan, subdivs);
 
   const indices = new Uint16Array(subdivs * subdivs * 6);
   let ptr = 0;

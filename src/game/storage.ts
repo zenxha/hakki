@@ -1,4 +1,4 @@
-import type { BehaviorState, CreatureGenome } from '../procgen/genome';
+import type { CreatureGenome } from '../procgen/genome';
 
 export interface CatalogEntry {
   genome: CreatureGenome;
@@ -6,7 +6,6 @@ export interface CatalogEntry {
   notes: string;
   discoveredAt: number;
   discoveredCoords: { x: number; z: number };
-  observedBehaviors: BehaviorState[];
   sightings: number;
 }
 
@@ -35,53 +34,22 @@ export function recordSpeciesDiscovery(
   genome: CreatureGenome,
   x: number,
   z: number,
-  initialBehavior: BehaviorState,
-): { catalog: Record<string, CatalogEntry>; isNewSpecies: boolean; newBehavior: BehaviorState | null } {
+): { catalog: Record<string, CatalogEntry>; isNewSpecies: boolean } {
   const existing = catalog[genome.id];
-  if (!existing) {
-    const entry: CatalogEntry = {
-      genome,
-      customName: '',
-      notes: '',
-      discoveredAt: Date.now(),
-      discoveredCoords: { x: Math.round(x), z: Math.round(z) },
-      observedBehaviors: [initialBehavior],
-      sightings: 1,
-    };
-    const next = { ...catalog, [genome.id]: entry };
-    saveCatalog(next);
-    return { catalog: next, isNewSpecies: true, newBehavior: initialBehavior };
+  if (existing) {
+    return { catalog, isNewSpecies: false };
   }
-
-  const hasBehavior = existing.observedBehaviors.includes(initialBehavior);
-  const nextEntry: CatalogEntry = {
-    ...existing,
-    sightings: existing.sightings + 1,
-    observedBehaviors: hasBehavior
-      ? existing.observedBehaviors
-      : [...existing.observedBehaviors, initialBehavior],
+  const entry: CatalogEntry = {
+    genome,
+    customName: '',
+    notes: '',
+    discoveredAt: Date.now(),
+    discoveredCoords: { x: Math.round(x), z: Math.round(z) },
+    sightings: 1,
   };
-  const next = { ...catalog, [genome.id]: nextEntry };
+  const next = { ...catalog, [genome.id]: entry };
   saveCatalog(next);
-  return { catalog: next, isNewSpecies: false, newBehavior: hasBehavior ? null : initialBehavior };
-}
-
-export function recordObservedBehavior(
-  catalog: Record<string, CatalogEntry>,
-  speciesId: string,
-  behavior: BehaviorState,
-): { catalog: Record<string, CatalogEntry>; added: boolean } {
-  const existing = catalog[speciesId];
-  if (!existing || existing.observedBehaviors.includes(behavior)) {
-    return { catalog, added: false };
-  }
-  const nextEntry: CatalogEntry = {
-    ...existing,
-    observedBehaviors: [...existing.observedBehaviors, behavior],
-  };
-  const next = { ...catalog, [speciesId]: nextEntry };
-  saveCatalog(next);
-  return { catalog: next, added: true };
+  return { catalog: next, isNewSpecies: true };
 }
 
 export function updateEntryMeta(

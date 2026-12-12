@@ -63,17 +63,20 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   // Biome base palettes
   let tidalCol = mix(vec3<f32>(0.13, 0.35, 0.38), vec3<f32>(0.48, 0.62, 0.54), grain);
   let meadowCol = mix(vec3<f32>(0.11, 0.34, 0.24), vec3<f32>(0.24, 0.52, 0.34), grain);
+  let forestCol = mix(vec3<f32>(0.06, 0.22, 0.16), vec3<f32>(0.15, 0.38, 0.25), grain);
   let canyonCol = mix(vec3<f32>(0.58, 0.27, 0.14), vec3<f32>(0.82, 0.52, 0.30), strata);
   let basaltCol = mix(vec3<f32>(0.10, 0.11, 0.16), vec3<f32>(0.22, 0.24, 0.33), grain);
 
   // Smooth biome blending based on elevation/moisture/heat
   let wTidal = 1.0 - smoothstep(1.2, 3.8, h);
-  let wBasalt = smoothstep(15.5, 22.0, h);
-  let dryWeight = smoothstep(0.56, 0.34, moisture) + smoothstep(0.55, 0.72, heat) * 0.6;
+  let wBasalt = smoothstep(17.5, 24.5, h);
+  let dryWeight = smoothstep(0.54, 0.32, moisture) + smoothstep(0.56, 0.72, heat) * 0.6;
   let wCanyon = clamp(dryWeight, 0.0, 1.0) * (1.0 - wTidal) * (1.0 - wBasalt);
-  let wMeadow = max(0.0, 1.0 - wTidal - wBasalt - wCanyon);
+  let lushRem = max(0.0, 1.0 - wTidal - wBasalt - wCanyon);
+  let wForest = lushRem * smoothstep(0.52, 0.66, moisture) * smoothstep(3.0, 6.0, h);
+  let wMeadow = max(0.0, lushRem - wForest);
 
-  var albedo = tidalCol * wTidal + meadowCol * wMeadow + canyonCol * wCanyon + basaltCol * wBasalt;
+  var albedo = tidalCol * wTidal + meadowCol * wMeadow + forestCol * wForest + canyonCol * wCanyon + basaltCol * wBasalt;
 
   // Steep cliff rock exposure
   let cliffCol = mix(vec3<f32>(0.22, 0.20, 0.22), vec3<f32>(0.42, 0.31, 0.25), strata);

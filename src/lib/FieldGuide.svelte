@@ -1,15 +1,14 @@
 <script lang="ts">
   import { bioSynth } from '../audio/bioSynth';
   import type { WorldRenderer } from '../engine/renderer';
+  import type { EcosystemSim } from '../game/ecosystem';
   import type { CatalogEntry } from '../game/storage';
   import { BIOMES, type BiomeId } from '../procgen/biomes';
   import type { CreatureGenome } from '../procgen/genome';
-  import type { ProceduralMesh } from '../procgen/meshBuilder';
   import SpecimenViewer from './SpecimenViewer.svelte';
 
   interface Props {
-    speciesCatalog: CreatureGenome[];
-    speciesMeshes: Map<string, ProceduralMesh>;
+    sim: EcosystemSim;
     catalog: Record<string, CatalogEntry>;
     worldSeed: number;
     renderer: WorldRenderer;
@@ -18,8 +17,7 @@
   }
 
   let {
-    speciesCatalog,
-    speciesMeshes,
+    sim,
     catalog,
     worldSeed,
     renderer,
@@ -32,23 +30,23 @@
   let cryPulseAt = $state(0);
   let copiedLink = $state(false);
 
-  const filteredSpecies = $derived(
-    biomeFilter === 'all' ? speciesCatalog : speciesCatalog.filter((s) => s.biome === biomeFilter),
+  const allEntries = $derived(
+    Object.values(catalog).sort((a, b) => b.discoveredAt - a.discoveredAt),
   );
 
-  const discoveredCount = $derived(
-    speciesCatalog.filter((s) => Boolean(catalog[s.id])).length,
+  const filteredEntries = $derived(
+    biomeFilter === 'all' ? allEntries : allEntries.filter((e) => e.genome.biome === biomeFilter),
   );
 
-  const activeSpecies = $derived.by(() => {
+  const activeEntry = $derived.by(() => {
     if (selectedId && catalog[selectedId]) {
-      return speciesCatalog.find((s) => s.id === selectedId) ?? null;
+      return catalog[selectedId];
     }
-    return filteredSpecies.find((s) => Boolean(catalog[s.id])) ?? null;
+    return filteredEntries[0] ?? null;
   });
 
-  const activeEntry = $derived(activeSpecies ? catalog[activeSpecies.id] ?? null : null);
-  const activeMesh = $derived(activeSpecies ? speciesMeshes.get(activeSpecies.id) ?? null : null);
+  const activeSpecies = $derived(activeEntry?.genome ?? null);
+  const activeMesh = $derived(activeSpecies ? sim.getMesh(activeSpecies) : null);
 
   let editName = $state('');
   let editNotes = $state('');
@@ -98,7 +96,7 @@
     <header class="header">
       <div>
         <div class="eyebrow mono">WORLD SEED #{worldSeed} // XENOBIOLOGY ARCHIVE</div>
-        <h2>Field Atlas <span class="count mono">{discoveredCount} / {speciesCatalog.length} Catalogued</span></h2>
+        <h2>Field Atlas <span class="count mono">{allEntries.length} Catalogued</span></h2>
       </div>
       <button class="close-btn" onclick={onClose}>Resume [Tab]</button>
     </header>
@@ -118,10 +116,12 @@
 
     <div class="body">
       <div class="list">
-        {#each filteredSpecies as species (species.id)}
-          {@const entry = catalog[species.id]}
-          {@const biome = BIOMES[species.biome]}
-          {#if entry}
+        {#if filteredEntries.length === 0}
+          <div class="empty-list mono">No identified specimens in this filter yet.</div>
+        {:else}
+          {#each filteredEntries as entry (entry.genome.id)}
+            {@const species = entry.genome}
+            {@const biome = BIOMES[species.biome]}
             <button
               class="card discovered"
               class:selected={activeSpecies?.id === species.id}
@@ -129,23 +129,20 @@
             >
               <span class="swatch" style="background: linear-gradient(135deg, {rgbCss(species.colorA)}, {rgbCss(species.glowColor)})"></span>
               <div class="card-info">
-                <div class="card-title">{entry.customName || species.commonName}</div>
+                <div class="card-title">
+                  {entry.customName || species.commonName}
+                  {#if species.isGargantuan}
+                    <span class="giant-badge mono">GARGANTUAN</span>
+                  {/if}
+                </div>
                 <div class="card-sub mono">
                   <span style="color: {biome.accentColor}">{biome.name}</span>
-                  <span>· {entry.observedBehaviors.length}/{species.observableBehaviors.length} behaviors</span>
+                  <span>· {species.bodyPlan}</span>
                 </div>
               </div>
             </button>
-          {:else}
-            <div class="card locked">
-              <span class="swatch unknown">?</span>
-              <div class="card-info">
-                <div class="card-title">Uncatalogued Specimen</div>
-                <div class="card-sub mono" style="color: {biome.accentColor}">Habitat: {biome.name}</div>
-              </div>
-            </div>
-          {/if}
-        {/each}
+          {/each}
+        {/if}
       </div>
 
       <div class="detail">
@@ -172,7 +169,7 @@
           </div>
 
           <div class="traits-grid mono">
-            <div><span>Biome</span><strong>{BIOMES[activeSpecies.biome].name}</strong></div>
+            <div><span>Biome</span><strong>{BIOMES[activeSpecies.biome]?.name ?? activeSpecies.biome}</strong></div>
             <div><span>Habitat</span><strong>{activeSpecies.habitat}</strong></div>
             <div><span>Body Plan</span><strong>{activeSpecies.bodyPlan}</strong></div>
             <div><span>Locomotion</span><strong>{activeSpecies.locomotion}</strong></div>
@@ -180,22 +177,12 @@
             <div><span>Diet</span><strong>{activeSpecies.diet}</strong></div>
           </div>
 
-          <div class="behaviors">
-            <div class="section-label mono">OBSERVED BEHAVIORS ({activeEntry.observedBehaviors.length}/{activeSpecies.observableBehaviors.length})</div>
-            <div class="behavior-pills">
-              {#each activeSpecies.observableBehaviors as beh}
-                {@const seen = activeEntry.observedBehaviors.includes(beh)}
-                <span class="pill mono" class:seen>{seen ? '✓' : '○'} {beh}</span>
-              {/each}
-            </div>
-          </div>
-
           <div class="notes">
             <label class="section-label mono" for="field-notes">FIELD NOTES</label>
             <textarea
               id="field-notes"
-              rows="2"
-              placeholder="Record ecological notes, migration patterns, or quirks..."
+              rows="3"
+              placeholder="Record ecological notes, habitat landmarks, or quirks..."
               bind:value={editNotes}
               onblur={saveEdits}
             ></textarea>
@@ -204,8 +191,8 @@
           <div class="empty-detail">
             <h3>No Specimens Catalogued Yet</h3>
             <p>
-              Explore the world, aim your scanner reticle at any creature, and hold <strong>E</strong> or
-              <strong>Left Click</strong> to record your first entry.
+              Explore the world, aim your reticle at any uncatalogued creature, and hold <strong>E</strong> or
+              <strong>Left Click</strong> with Identify equipped to add it to your Field Atlas.
             </p>
             <p class="mono hint-tip">Tip: Press C to crouch and sneak closer to skittish fauna.</p>
           </div>
@@ -322,6 +309,13 @@
     gap: 8px;
   }
 
+  .empty-list {
+    padding: 18px 10px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
   .card {
     display: flex;
     align-items: center;
@@ -331,20 +325,13 @@
     border: 1px solid var(--border-subtle);
     background: rgba(255, 255, 255, 0.03);
     text-align: left;
-  }
-
-  .card.discovered {
     cursor: pointer;
   }
 
-  .card.discovered:hover,
+  .card:hover,
   .card.selected {
     background: rgba(56, 232, 214, 0.1);
     border-color: var(--accent);
-  }
-
-  .card.locked {
-    opacity: 0.55;
   }
 
   .swatch {
@@ -354,17 +341,20 @@
     flex-shrink: 0;
   }
 
-  .swatch.unknown {
-    display: grid;
-    place-items: center;
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--text-muted);
-    font-weight: 700;
-  }
-
   .card-title {
     font-size: 14px;
     font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .giant-badge {
+    font-size: 9px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(251, 191, 36, 0.2);
+    color: #fde68a;
   }
 
   .card-sub {
@@ -472,27 +462,6 @@
     letter-spacing: 0.05em;
     margin-bottom: 6px;
     display: block;
-  }
-
-  .behavior-pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .pill {
-    font-size: 11px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border-subtle);
-    color: var(--text-muted);
-    text-transform: capitalize;
-  }
-
-  .pill.seen {
-    border-color: rgba(110, 242, 139, 0.55);
-    background: rgba(110, 242, 139, 0.14);
-    color: #c9ffd5;
   }
 
   textarea {

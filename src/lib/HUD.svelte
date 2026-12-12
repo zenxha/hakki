@@ -16,7 +16,6 @@
     worldSeed: number;
     timeOfDay: number;
     discoveredCount: number;
-    totalSpecies: number;
     target: { creature: CreatureEntity; distance: number } | null;
     targetEntry: CatalogEntry | null;
     scanProgress: number;
@@ -45,7 +44,6 @@
     worldSeed,
     timeOfDay,
     discoveredCount,
-    totalSpecies,
     target,
     targetEntry,
     scanProgress,
@@ -118,7 +116,7 @@
 
     <div class="top-actions">
       <button class="glass action-btn primary" onclick={onOpenGuide}>
-        Field Atlas <span class="mono badge">{discoveredCount}/{totalSpecies}</span> <span class="key mono">Tab</span>
+        Field Atlas <span class="mono badge">{discoveredCount}</span> <span class="key mono">Tab</span>
       </button>
       <button class="glass action-btn" onclick={onShareCoords}>Copy Coords</button>
       <button class="glass action-btn" onclick={onRandomSeed}>New Seed</button>
@@ -169,10 +167,11 @@
           <span class="beh-pill" class:angry={target.creature.behavior === 'enraged'}>{target.creature.behavior}</span>
           <span>{g.temperament}</span>
           <span>· {g.habitat}</span>
-          {#if known && targetEntry}
-            <span>· {targetEntry.observedBehaviors.length}/{g.observableBehaviors.length}</span>
-          {:else}
-            <span class="prompt">[E] Identify</span>
+          {#if g.isGargantuan}
+            <span class="beh-pill">· gargantuan</span>
+          {/if}
+          {#if !known}
+            <span class="prompt">· [E] Identify</span>
           {/if}
         </div>
       </div>
