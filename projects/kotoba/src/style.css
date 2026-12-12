@@ -769,10 +769,10 @@ summary:focus-visible {
   vertical-align: top;
 }
 
-.contrast-term {
+.contrast-table td.contrast-term {
   font-family: var(--sans);
   color: var(--fg);
-  padding-right: 18px;
+  padding-right: 22px;
   white-space: nowrap;
   width: 1%;
 }
