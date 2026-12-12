@@ -38,8 +38,12 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   let sy = sin(yaw);
 
   var lp = in.pos * inst.posScale.w;
-  let sway = sin(t * 1.4 + inst.extra.y + lp.y * 0.4) * 0.08 * in.tipMask;
+  let kind = inst.extra.z;
+  let swayAmp = select(select(0.08, 0.28, kind > 6.5), 0.0, kind > 5.5 && kind < 6.5);
+  let swayFreq = select(1.4, 1.8, kind > 6.5);
+  let sway = sin(t * swayFreq + inst.extra.y + lp.y * 0.85) * swayAmp * in.tipMask;
   lp.x += sway;
+  lp.z += cos(t * swayFreq * 0.8 + inst.extra.y + lp.y * 0.7) * swayAmp * 0.45 * in.tipMask;
 
   let rx = lp.x * cy - lp.z * sy;
   let rz = lp.x * sy + lp.z * cy;
@@ -70,6 +74,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let glow = baseCol * in.tipMask * inst.colorGlow.w * (1.3 - dayFactor * 0.65);
 
   var col = litBase + glow;
+  if (in.worldPos.y < 0.0) {
+    let t = frame.cameraPos.w;
+    let caustic = pow(max(0.0001, 0.5 + 0.5 * sin(in.worldPos.x * 1.4 + t * 2.1) * cos(in.worldPos.z * 1.4 - t * 1.7)), 3.0);
+    col += vec3<f32>(0.12, 0.52, 0.58) * caustic * exp(in.worldPos.y * 0.08) * 0.45;
+  }
   let dist = length(in.worldPos - frame.cameraPos.xyz);
   let underwaterCam = frame.cameraPos.y < 0.0;
   let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);

@@ -259,7 +259,6 @@ export class EcosystemSim {
       c.dead = true;
       this.tryPlayAmbientCry(c, 8, time, true);
       this.spawnCreatureGibs(c, impulse);
-      this.creatures.splice(idx, 1);
       return { creature: c, reaction: 'killed' };
     }
 
@@ -372,6 +371,7 @@ export class EcosystemSim {
 
     for (let i = 0; i < this.creatures.length; i++) {
       const c = this.creatures[i];
+      if (c.dead) continue;
       const g = c.genome;
       const mesh = this.getMesh(g);
 
@@ -410,6 +410,96 @@ export class EcosystemSim {
       const angleAwayFromPlayer = Math.atan2(dxP, dzP);
       const angleTowardPlayer = Math.atan2(-dxP, -dzP);
 
+      // Creature-to-creature ecological sensing
+      let nearestThreat: CreatureEntity | null = null;
+      let nearestThreatDist = 17;
+      let nearestPrey: CreatureEntity | null = null;
+      let nearestPreyDist = 18;
+      let nearestRival: CreatureEntity | null = null;
+      let nearestRivalDist = 11;
+      let sepX = 0;
+      let sepZ = 0;
+
+      const sameMedium = (other: CreatureEntity): boolean =>
+        (g.habitat === 'aquatic') === (other.genome.habitat === 'aquatic');
+
+      for (let j = 0; j < this.creatures.length; j++) {
+        if (i === j) continue;
+        const other = this.creatures[j];
+        if (other.dead) continue;
+        const dxO = c.x - other.x;
+        const dzO = c.z - other.z;
+        const d = Math.hypot(dxO, dzO);
+        if (d < 0.001 || d > 28) continue;
+
+        // Personal-space separation & avoiding Gargantuans
+        const minSep = other.genome.isGargantuan
+          ? other.genome.size * 2.1 + g.size
+          : (g.size + other.genome.size) * 0.95 + 1.1;
+        if (d < minSep) {
+          const push = (minSep - d) / minSep;
+          sepX += (dxO / d) * push;
+          sepZ += (dzO / d) * push;
+        }
+
+        if (!sameMedium(other)) continue;
+
+        // Same-species call-and-response greeting
+        if (
+          other.genome.id === g.id &&
+          d < 11 &&
+          other.callPulse > 0.65 &&
+          c.callPulse < 0.05 &&
+          c.attackCooldown <= 0 &&
+          c.behavior !== 'fleeing' &&
+          c.behavior !== 'enraged'
+        ) {
+          c.behavior = 'calling';
+          c.callPulse = 0.85;
+          c.stateTimer = 1.2;
+          c.attackCooldown = 5.0;
+          c.targetYaw = Math.atan2(-dxO, -dzO);
+        }
+
+        // Threat avoidance from larger predators
+        if (
+          !g.isGargantuan &&
+          (g.temperament === 'skittish' || g.temperament === 'serene') &&
+          (other.genome.temperament === 'territorial' || other.genome.diet === 'pelagic-hunter') &&
+          other.genome.size > g.size * 1.12 &&
+          d < nearestThreatDist
+        ) {
+          nearestThreat = other;
+          nearestThreatDist = d;
+        }
+
+        // Predator stalking smaller prey
+        if (
+          !g.isGargantuan &&
+          (g.diet === 'pelagic-hunter' || (g.temperament === 'territorial' && g.size > 1.1)) &&
+          other.genome.temperament !== 'territorial' &&
+          !other.genome.isGargantuan &&
+          other.genome.size < g.size * 0.85 &&
+          d < nearestPreyDist
+        ) {
+          nearestPrey = other;
+          nearestPreyDist = d;
+        }
+
+        // Territorial standoffs between different territorial species
+        if (
+          !g.isGargantuan &&
+          !other.genome.isGargantuan &&
+          g.temperament === 'territorial' &&
+          other.genome.temperament === 'territorial' &&
+          other.genome.id !== g.id &&
+          d < nearestRivalDist
+        ) {
+          nearestRival = other;
+          nearestRivalDist = d;
+        }
+      }
+
       if (c.enragedTimer > 0 && distPlayer < 54) {
         c.behavior = 'enraged';
         c.targetYaw = angleTowardPlayer;
@@ -435,6 +525,10 @@ export class EcosystemSim {
         c.behavior = 'fleeing';
         c.targetYaw = angleAwayFromPlayer;
         c.stateTimer = 2.0;
+      } else if (nearestThreat) {
+        c.behavior = 'fleeing';
+        c.targetYaw = Math.atan2(c.x - nearestThreat.x, c.z - nearestThreat.z);
+        c.stateTimer = 2.2;
       } else if (!g.isGargantuan && g.temperament === 'curious' && distPlayer < 18 && distPlayer > 5.5 && c.behavior !== 'calling') {
         c.behavior = 'investigating';
         c.targetYaw = angleTowardPlayer;
@@ -447,6 +541,36 @@ export class EcosystemSim {
         c.behavior = 'displaying';
         c.targetYaw = angleTowardPlayer;
         c.stateTimer = 1.8;
+      } else if (nearestRival) {
+        if (c.behavior !== 'displaying') {
+          c.callPulse = 1.0;
+          this.tryPlayAmbientCry(c, distPlayer, time, false);
+        }
+        c.behavior = 'displaying';
+        c.targetYaw = Math.atan2(nearestRival.x - c.x, nearestRival.z - c.z);
+        c.stateTimer = 1.6;
+        if (nearestRivalDist < (g.size + nearestRival.genome.size) * 1.15 && c.attackCooldown <= 0) {
+          c.attackCooldown = 4.2;
+          const kx = (nearestRival.x - c.x) / Math.max(0.1, nearestRivalDist);
+          const kz = (nearestRival.z - c.z) / Math.max(0.1, nearestRivalDist);
+          this.damageCreature(nearestRival.uid, 14, [kx * 7, 2.8, kz * 7], time);
+        }
+      } else if (nearestPrey && c.attackCooldown <= 0) {
+        c.behavior = 'enraged';
+        c.targetYaw = Math.atan2(nearestPrey.x - c.x, nearestPrey.z - c.z);
+        if (g.habitat === 'aquatic') {
+          c.targetDepthY = nearestPrey.y;
+        }
+        c.stateTimer = 2.0;
+        const biteReach = (g.size + nearestPrey.genome.size) * 1.1 + 0.5;
+        if (nearestPreyDist < biteReach) {
+          c.attackCooldown = 6.0;
+          c.callPulse = 1.0;
+          const px = (nearestPrey.x - c.x) / Math.max(0.1, nearestPreyDist);
+          const pz = (nearestPrey.z - c.z) / Math.max(0.1, nearestPreyDist);
+          this.damageCreature(nearestPrey.uid, 28 + g.size * 14, [px * 9, 4.2, pz * 9], time);
+          c.behavior = 'wandering';
+        }
       } else if (c.stateTimer <= 0) {
         const roll = hash2D(c.uid + Math.floor(time * 2), Math.floor(c.x), this.worldSeed);
         if (roll < 0.22) {
@@ -499,7 +623,7 @@ export class EcosystemSim {
 
       let desiredSpeed = g.baseSpeed * injuryMoveMult;
       if (c.behavior === 'grazing' || c.behavior === 'calling') desiredSpeed = 0.12;
-      else if (c.behavior === 'displaying') desiredSpeed = distPlayer > 7.5 ? g.baseSpeed * 0.45 : 0.1;
+      else if (c.behavior === 'displaying') desiredSpeed = (nearestRival ? nearestRivalDist : distPlayer) > 6.5 ? g.baseSpeed * 0.55 : 0.1;
       else if (c.behavior === 'investigating') desiredSpeed = distPlayer > 7.0 ? g.baseSpeed * 0.65 : 0.1;
       else if (c.behavior === 'fleeing') desiredSpeed = g.baseSpeed * 2.05;
       else if (c.behavior === 'enraged') desiredSpeed = g.baseSpeed * (g.isGargantuan ? 1.85 : 2.15);
@@ -511,8 +635,8 @@ export class EcosystemSim {
       c.yaw += diff * Math.min(1, dt * turnRate);
       c.speed += (desiredSpeed - c.speed) * Math.min(1, dt * 4.5);
 
-      const nx = c.x + Math.sin(c.yaw) * c.speed * dt;
-      const nz = c.z + Math.cos(c.yaw) * c.speed * dt;
+      const nx = c.x + (Math.sin(c.yaw) * c.speed + sepX * 2.8) * dt;
+      const nz = c.z + (Math.cos(c.yaw) * c.speed + sepZ * 2.8) * dt;
       const nextSample = sampleTerrain(nx, nz, this.worldSeed);
 
       if (g.habitat === 'aquatic') {
