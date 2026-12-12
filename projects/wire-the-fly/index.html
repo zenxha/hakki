@@ -22,8 +22,6 @@
       </button>
     </header>
 
-    <p class="wip-note" role="status" style="margin: 0 0 12px">In progress — not playable yet.</p>
-
     <main class="stage">
       <section class="bench" aria-label="Petri dish">
         <div class="hud" id="hud" aria-live="off">
@@ -37,12 +35,12 @@
           <div class="dish-banner" id="dish-banner" aria-live="polite"></div>
         </div>
         <div class="run-bar">
-          <button id="btn-run" class="btn btn-run" type="button" disabled>Run</button>
-          <button id="btn-reset" class="btn btn-quiet" type="button" disabled>Reset</button>
+          <button id="btn-run" class="btn btn-run" type="button">Run</button>
+          <button id="btn-reset" class="btn btn-quiet" type="button">Reset</button>
           <div class="speed" role="group" aria-label="Speed">
-            <button class="speed-btn" type="button" data-speed="1" aria-pressed="true" disabled>1×</button>
-            <button class="speed-btn" type="button" data-speed="2" aria-pressed="false" disabled>2×</button>
-            <button class="speed-btn" type="button" data-speed="4" aria-pressed="false" disabled>4×</button>
+            <button class="speed-btn" type="button" data-speed="1" aria-pressed="true">1×</button>
+            <button class="speed-btn" type="button" data-speed="2" aria-pressed="false">2×</button>
+            <button class="speed-btn" type="button" data-speed="4" aria-pressed="false">4×</button>
           </div>
         </div>
         <article class="brief" id="brief" aria-label="Level brief">
@@ -59,9 +57,9 @@
         <div class="scope-head">
           <p class="scope-status" id="board-status" aria-live="polite">Tap a sensor to start a wire.</p>
           <div class="scope-tools">
-            <button id="btn-inter" class="tool" type="button" disabled>+ Interneuron</button>
-            <button id="btn-undo" class="tool" type="button" disabled>Undo</button>
-            <button id="btn-clear" class="tool" type="button" disabled>Clear</button>
+            <button id="btn-inter" class="tool" type="button">+ Interneuron</button>
+            <button id="btn-undo" class="tool" type="button">Undo</button>
+            <button id="btn-clear" class="tool" type="button">Clear</button>
           </div>
         </div>
         <div class="board" id="board">
