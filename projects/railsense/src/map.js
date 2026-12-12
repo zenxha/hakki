@@ -199,26 +199,27 @@ export class RailMap {
       if (y > maxY) maxY = y;
     }
 
-    const spanX = Math.max(140, maxX - minX);
-    const spanY = Math.max(120, maxY - minY);
-    const padX = spanX * 0.55;
+    const rect = this.svg.getBoundingClientRect();
+    const aspect = rect.width > 0 && rect.height > 0 ? rect.width / rect.height : BASE_W / BASE_H;
+    const spanX = Math.max(150, maxX - minX);
+    const spanY = Math.max(130, maxY - minY);
+    const padX = spanX * 0.65;
     const padY = spanY * 0.55;
 
     let w = spanX + padX * 2;
     let h = spanY + padY * 2;
-    const aspect = BASE_W / BASE_H;
     if (w / h > aspect) {
       h = w / aspect;
     } else {
       w = h * aspect;
     }
-    w = Math.min(1800, Math.max(240, w));
+    w = Math.min(1800, Math.max(260, w));
     h = w / aspect;
 
-    // Shift slightly left on wide viewports so the left floating sheet doesn't cover the stations
-    const isWide = window.innerWidth >= 720;
-    const cx = (minX + maxX) / 2 - (isWide ? w * 0.12 : 0);
-    const cy = (minY + maxY) / 2 + (isWide ? 0 : h * 0.1);
+    // Shift center gently to leave breathing room for the bottom-left floating sheet
+    const isWide = window.innerWidth >= 900;
+    const cx = (minX + maxX) / 2 - (isWide ? w * 0.1 : 0);
+    const cy = (minY + maxY) / 2 + (isWide ? 0 : h * 0.08);
 
     this.view = { x: cx - w / 2, y: cy - h / 2, w, h };
     this.#applyViewBox();
@@ -245,12 +246,30 @@ export class RailMap {
 
     this.svg.classList.toggle('is-blind', mode === 'blind' && !revealed);
 
+    // Compute labeled pin set first so Map mode doesn't draw duplicate labels underneath pins
+    const labeled = new Set([origin, dest]);
+    if (revealed) {
+      for (const hop of optimalHops) {
+        labeled.add(hop.from);
+        labeled.add(hop.to);
+      }
+      for (const leg of playerLegs) {
+        labeled.add(leg.from);
+        labeled.add(leg.to);
+      }
+    } else if (mode === 'map') {
+      for (const leg of playerLegs) {
+        labeled.add(leg.from);
+        labeled.add(leg.to);
+      }
+    }
+
     // 1. In Map mode (before reveal), show subtle hub dots and highlight active railway
     if (mode === 'map' && !revealed) {
       if (activeRailway !== null) {
         this.#drawRailwayFull(activeRailway);
       }
-      this.#drawInteractiveHubs(origin, dest, selectableStops);
+      this.#drawInteractiveHubs(origin, dest, selectableStops, labeled);
     }
 
     // 2. Player's route (shown in Map mode as they build, and always on Reveal)
@@ -271,23 +290,6 @@ export class RailMap {
     }
 
     // 4. Pins & Labels: always Origin & Destination, plus transfer hubs on Reveal (or in Map mode)
-    const labeled = new Set([origin, dest]);
-    if (revealed) {
-      for (const hop of optimalHops) {
-        labeled.add(hop.from);
-        labeled.add(hop.to);
-      }
-      for (const leg of playerLegs) {
-        labeled.add(leg.from);
-        labeled.add(leg.to);
-      }
-    } else if (mode === 'map') {
-      for (const leg of playerLegs) {
-        labeled.add(leg.from);
-        labeled.add(leg.to);
-      }
-    }
-
     for (const sIdx of labeled) {
       const role =
         sIdx === origin ? 'origin' : sIdx === dest ? 'dest' : 'transfer';
@@ -319,7 +321,7 @@ export class RailMap {
     );
   }
 
-  #drawInteractiveHubs(origin, dest, selectableStops) {
+  #drawInteractiveHubs(origin, dest, selectableStops, labeled) {
     const selectableSet = selectableStops ? new Set(selectableStops) : null;
     const frag = document.createDocumentFragment();
 
@@ -345,7 +347,7 @@ export class RailMap {
           class: 'map-stop-dot',
         })
       );
-      if (isSelectable || s.lines >= 4) {
+      if (!labeled.has(idx) && (isSelectable || s.lines >= 4)) {
         const label = el('text', {
           x: (x + 6).toFixed(1),
           y: (y + 3.5).toFixed(1),

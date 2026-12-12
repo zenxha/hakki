@@ -355,7 +355,7 @@ function renderSheet() {
         ${optimalHtml}
       </div>
       <div class="sheet-foot">
-        <span class="muted">${state.prefs.mode === 'blind' ? 'Dashed = yours' : ''}</span>
+        <span class="muted">${!r.skipped && !r.exactMatch ? 'Dashed = yours' : ''}</span>
         <button type="button" class="primary-btn" data-action="next">${state.roundIndex >= SET_LENGTH ? 'Summary →' : 'Next →'}</button>
       </div>
     `;
