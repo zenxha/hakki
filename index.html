@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HAKKI (発揮) — Audio to Piano MIDI &amp; Tonic-Relative Chords</title>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Studio Deck -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-kanji">発揮</span>
+        <span class="brand-word">HAKKI</span>
+        <span class="brand-sub">AUDIO → MIDI / TONIC HARMONY</span>
+      </div>
+
+      <div class="capture-cluster">
+        <button id="btn-record" class="btn btn-record" type="button">
+          <span class="rec-dot" id="rec-dot"></span>
+          <span id="rec-label">RECORD MIC</span>
+        </button>
+
+        <label class="btn btn-upload" for="file-input">
+          <span>↑ UPLOAD AUDIO</span>
+          <input id="file-input" type="file" accept="audio/*" hidden />
+        </label>
+
+        <canvas id="scope-canvas" class="scope" aria-label="Live input oscilloscope"></canvas>
+      </div>
+    </header>
+
+    <!-- Demo Strip + Mode Selector -->
+    <section class="control-strip">
+      <div class="demo-group">
+        <span class="strip-label">1-CLICK DEMOS</span>
+        <button class="chip" data-demo="piano-etude" type="button">🎹 Solo Piano Etude</button>
+        <button class="chip" data-demo="royal-road" type="button">🎸 Royal Road (IV V iii vi)</button>
+        <button class="chip" data-demo="jazz-eb" type="button">🎷 Velvet ii–V–I (E♭)</button>
+      </div>
+
+      <div class="mode-group" role="group" aria-label="Analysis mode">
+        <span class="strip-label">MODE</span>
+        <button class="seg active" data-mode="auto" type="button">AUTO</button>
+        <button class="seg" data-mode="piano" type="button">PIANO → MIDI</button>
+        <button class="seg" data-mode="chords" type="button">CHORDS / TONIC</button>
+      </div>
+    </section>
+
+    <!-- Classifier Telemetry Banner -->
+    <section class="telemetry-bar" id="telemetry-bar">
+      <div class="telemetry-main">
+        <span class="badge" id="detected-badge">READY</span>
+        <span class="telemetry-reason" id="telemetry-reason">
+          Record from your mic, drop an audio file, or click a demo above.
+        </span>
+      </div>
+      <div class="telemetry-metrics" id="telemetry-metrics"></div>
+    </section>
+
+    <!-- Main Two-Column Acoustic Stage -->
+    <main class="stage">
+      <!-- Primary Analysis Panel -->
+      <section class="panel primary-panel">
+        <!-- Piano Mode View -->
+        <div id="view-piano" class="mode-view hidden">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">POLYPHONIC PIANO TRANSCRIPTION</div>
+              <h2 class="panel-title" id="piano-summary">0 notes extracted</h2>
+            </div>
+            <div class="action-row">
+              <button id="btn-play-orig-p" class="btn btn-sm" type="button">▶ ORIGINAL</button>
+              <button id="btn-play-midi" class="btn btn-sm btn-teal" type="button">▶ PLAY MIDI</button>
+              <button id="btn-stop-p" class="btn btn-sm" type="button">■ STOP</button>
+              <button id="btn-download-mid" class="btn btn-sm btn-brass" type="button">↓ DOWNLOAD .MID</button>
+            </div>
+          </div>
+
+          <div class="canvas-frame piano-frame">
+            <canvas id="piano-roll" aria-label="Extracted MIDI piano roll"></canvas>
+          </div>
+          <div class="panel-footnote">
+            Click any glowing note bar to audition it · Pure binary SMF Format 0 export (playable in any DAW).
+          </div>
+        </div>
+
+        <!-- Chords / Tonic Mode View -->
+        <div id="view-chords" class="mode-view">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow" id="chords-eyebrow">TONIC-RELATIVE HARMONY</div>
+              <h2 class="panel-title" id="key-heading">—</h2>
+            </div>
+            <div class="action-row">
+              <div class="notation-toggle" role="group" aria-label="Chord notation">
+                <button class="seg seg-sm active" data-notation="roman" type="button">ROMAN</button>
+                <button class="seg seg-sm" data-notation="symbol" type="button">CHORDS</button>
+                <button class="seg seg-sm" data-notation="nashville" type="button">NASHVILLE</button>
+              </div>
+              <button id="btn-play-orig-c" class="btn btn-sm" type="button">▶ ORIGINAL</button>
+              <button id="btn-play-chords" class="btn btn-sm btn-teal" type="button">▶ PLAY CHORDS</button>
+              <button id="btn-stop-c" class="btn btn-sm" type="button">■ STOP</button>
+              <button id="btn-copy-prog" class="btn btn-sm btn-brass" type="button">COPY</button>
+            </div>
+          </div>
+
+          <!-- Hero Progression Display -->
+          <div class="progression-hero" id="progression-hero">
+            <span class="placeholder-text">IV → V → iii → vi</span>
+          </div>
+
+          <!-- Time-Proportional Chord Timeline -->
+          <div class="chord-timeline" id="chord-timeline" aria-label="Chord progression timeline"></div>
+        </div>
+
+        <!-- Shared Chromagram Strip -->
+        <div class="chroma-section">
+          <div class="chroma-head">
+            <span class="eyebrow">12-BIN CHROMAGRAM (HARMONIC ENERGY)</span>
+            <span class="mono-dim" id="duration-label">0.00s · A4 = 440.0 Hz</span>
+          </div>
+          <div class="canvas-frame chroma-frame">
+            <canvas id="chroma-canvas" aria-label="12-bin chromagram heatmap"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Harmonic Radar Panel -->
+      <aside class="panel radar-panel">
+        <div class="panel-head">
+          <div>
+            <div class="eyebrow">HARMONIC COMPASS · CIRCLE OF FIFTHS</div>
+            <h2 class="panel-title">Tonic &amp; Voicing Radar</h2>
+          </div>
+          <div class="mode-toggle-mini">
+            <button id="btn-key-maj" class="seg seg-sm active" type="button">MAJ</button>
+            <button id="btn-key-min" class="seg seg-sm" type="button">MIN</button>
+          </div>
+        </div>
+
+        <div class="radar-frame">
+          <canvas id="radar-canvas" aria-label="Interactive Circle of Fifths harmonic radar"></canvas>
+        </div>
+
+        <p class="radar-hint">
+          Click any pitch on the ring to manually override the tonic and re-index every Roman numeral live.
+        </p>
+
+        <div class="candidates-box">
+          <div class="eyebrow">TOP KEY CANDIDATES</div>
+          <div class="candidates-list" id="candidates-list"></div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Dropzone Overlay -->
+    <div id="drop-overlay" class="drop-overlay hidden">
+      <div class="drop-card">DROP AUDIO FILE TO ANALYZE (.WAV · .MP3 · .M4A · .OGG)</div>
+    </div>
+
+    <!-- Status Toast -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

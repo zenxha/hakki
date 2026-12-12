@@ -1,0 +1,32 @@
+name: CI — Typecheck, Synthetic Audio Proofs & Build
+
+on:
+  pull_request:
+    branches: ["develop"]
+  push:
+    branches: ["develop"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run synthetic audio DSP, MIDI & harmony proofs
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
