@@ -12,7 +12,7 @@
       <div class="brand">
         <span class="brand-kanji">発揮</span>
         <span class="brand-word">HAKKI</span>
-        <span class="brand-sub">AUDIO → MIDI / TONIC HARMONY</span>
+        <span class="brand-sub">AUDIO → MIDI / HARMONY</span>
       </div>
 
       <div class="capture-cluster">
@@ -43,7 +43,7 @@
         <span class="strip-label">MODE</span>
         <button class="seg active" data-mode="auto" type="button">AUTO</button>
         <button class="seg" data-mode="piano" type="button">PIANO → MIDI</button>
-        <button class="seg" data-mode="chords" type="button">CHORDS / TONIC</button>
+        <button class="seg" data-mode="chords" type="button">CHORDS</button>
       </div>
     </section>
 
@@ -58,9 +58,8 @@
       <div class="telemetry-metrics" id="telemetry-metrics"></div>
     </section>
 
-    <!-- Main Two-Column Acoustic Stage -->
+    <!-- Full-Width Focused Acoustic Stage -->
     <main class="stage">
-      <!-- Primary Analysis Panel -->
       <section class="panel primary-panel">
         <!-- Piano Mode View -->
         <div id="view-piano" class="mode-view hidden">
@@ -105,6 +104,32 @@
             </div>
           </div>
 
+          <!-- Single Tonal Center Control (I = ...) -->
+          <div class="tonic-bar">
+            <div class="tonic-group" title="Move I to transpose chords &amp; playback while keeping the Roman numerals">
+              <span class="tonic-prefix">I =</span>
+              <button id="btn-transpose-down" class="step-btn" type="button" aria-label="Transpose down 1 semitone">−</button>
+              <select id="tonic-select" class="tonic-select" aria-label="Tonal center I">
+                <option value="0">C</option>
+                <option value="1">D♭</option>
+                <option value="2">D</option>
+                <option value="3">E♭</option>
+                <option value="4">E</option>
+                <option value="5">F</option>
+                <option value="6">G♭</option>
+                <option value="7">G</option>
+                <option value="8">A♭</option>
+                <option value="9">A</option>
+                <option value="10">B♭</option>
+                <option value="11">B</option>
+              </select>
+              <button id="btn-transpose-up" class="step-btn" type="button" aria-label="Transpose up 1 semitone">+</button>
+              <span id="transpose-offset" class="offset-pill hidden">0 st</span>
+            </div>
+
+            <button id="btn-reset-tonic" class="seg seg-sm hidden" type="button">RESET</button>
+          </div>
+
           <!-- Hero Progression Display -->
           <div class="progression-hero" id="progression-hero">
             <span class="placeholder-text">IV → V → iii → vi</span>
@@ -125,33 +150,6 @@
           </div>
         </div>
       </section>
-
-      <!-- Right Harmonic Radar Panel -->
-      <aside class="panel radar-panel">
-        <div class="panel-head">
-          <div>
-            <div class="eyebrow">HARMONIC COMPASS · CIRCLE OF FIFTHS</div>
-            <h2 class="panel-title">Tonic &amp; Voicing Radar</h2>
-          </div>
-          <div class="mode-toggle-mini">
-            <button id="btn-key-maj" class="seg seg-sm active" type="button">MAJ</button>
-            <button id="btn-key-min" class="seg seg-sm" type="button">MIN</button>
-          </div>
-        </div>
-
-        <div class="radar-frame">
-          <canvas id="radar-canvas" aria-label="Interactive Circle of Fifths harmonic radar"></canvas>
-        </div>
-
-        <p class="radar-hint">
-          Click any pitch on the ring to manually override the tonic and re-index every Roman numeral live.
-        </p>
-
-        <div class="candidates-box">
-          <div class="eyebrow">TOP KEY CANDIDATES</div>
-          <div class="candidates-list" id="candidates-list"></div>
-        </div>
-      </aside>
     </main>
 
     <!-- Dropzone Overlay -->

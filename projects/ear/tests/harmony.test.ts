@@ -2,12 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { computePitchgram } from '../src/dsp/pitchgram';
 import { computeChromagram } from '../src/dsp/chromagram';
 import { extractHarmony } from '../src/harmony/chords';
-import { rekeyHarmony } from '../src/harmony/roman';
+import { recenterHarmony, transposeHarmony } from '../src/harmony/roman';
 import { synthFullMix } from '../src/audio/synth';
 
-describe('Step 5 Proof — Tonic Key Estimation & Roman Numeral Chord Extraction', () => {
-  it('extracts exact Royal Road progression (IV → V → iii → vi) in C major from full-band mix', () => {
-    // F -> G -> Em -> Am with bass + kick/snare/hi-hat
+describe('Step 5 Proof — Unified Tonic Center, Transposition & Roman Numeral Extraction', () => {
+  it('extracts Royal Road (IV → V → iii → vi) around tonal center C', () => {
     const audio = synthFullMix(
       [
         { notes: [53, 57, 60, 65], bassMidi: 41, startSec: 0.0, durationSec: 1.2 }, // F  (IV)
@@ -24,13 +23,13 @@ describe('Step 5 Proof — Tonic Key Estimation & Roman Numeral Chord Extraction
     const cg = computeChromagram(pg);
     const harmony = extractHarmony(pg, cg);
 
-    expect(harmony.key.label).toBe('C major');
+    expect(harmony.key.label).toBe('C');
     expect(harmony.chords.map((c) => c.roman)).toEqual(['IV', 'V', 'iii', 'vi']);
     expect(harmony.chords.map((c) => c.symbol)).toEqual(['F', 'G', 'Em', 'Am']);
     expect(harmony.chords.map((c) => c.nashville)).toEqual(['4', '5', '3m', '6m']);
   });
 
-  it('extracts exact pop progression (I → V → vi → IV) in G major', () => {
+  it('extracts pop progression (I → V → vi → IV) around tonal center G', () => {
     const audio = synthFullMix(
       [
         { notes: [55, 59, 62, 67], bassMidi: 43, startSec: 0.0, durationSec: 1.1 }, // G  (I)
@@ -47,19 +46,16 @@ describe('Step 5 Proof — Tonic Key Estimation & Roman Numeral Chord Extraction
     const cg = computeChromagram(pg);
     const harmony = extractHarmony(pg, cg);
 
-    expect(harmony.key.label).toBe('G major');
+    expect(harmony.key.label).toBe('G');
     expect(harmony.chords.map((c) => c.roman)).toEqual(['I', 'V', 'vi', 'IV']);
   });
 
-  it('extracts jazz 7th chords (ii7 → V7 → Imaj7) in E♭ major with flat spellings', () => {
+  it('extracts ii7 → V7 → Imaj7 around E♭ and transposes cleanly to C (Dm7 G7 Cmaj7) and G (Am7 D7 Gmaj7)', () => {
     const audio = synthFullMix(
       [
-        // Fm7: F Ab C Eb
-        { notes: [53, 56, 60, 63], bassMidi: 41, startSec: 0.0, durationSec: 1.4 },
-        // Bb7: Bb D F Ab
-        { notes: [58, 62, 65, 68], bassMidi: 46, startSec: 1.4, durationSec: 1.4 },
-        // Ebmaj7: Eb G Bb D
-        { notes: [51, 55, 58, 62], bassMidi: 39, startSec: 2.8, durationSec: 1.6 },
+        { notes: [53, 56, 60, 63], bassMidi: 41, startSec: 0.0, durationSec: 1.4 }, // Fm7
+        { notes: [58, 62, 65, 68], bassMidi: 46, startSec: 1.4, durationSec: 1.4 }, // Bb7
+        { notes: [51, 55, 58, 62], bassMidi: 39, startSec: 2.8, durationSec: 1.6 }, // Ebmaj7
       ],
       4.5,
       22050,
@@ -70,12 +66,24 @@ describe('Step 5 Proof — Tonic Key Estimation & Roman Numeral Chord Extraction
     const cg = computeChromagram(pg);
     const harmony = extractHarmony(pg, cg);
 
-    expect(harmony.key.label).toBe('E♭ major');
+    expect(harmony.key.label).toBe('E♭');
     expect(harmony.chords.map((c) => c.roman)).toEqual(['ii7', 'V7', 'Imaj7']);
     expect(harmony.chords.map((c) => c.symbol)).toEqual(['Fm7', 'B♭7', 'E♭maj7']);
+
+    // Moving tonal center to C keeps ii7 → V7 → Imaj7 fixed and transposes chords to Dm7 → G7 → Cmaj7!
+    const inC = transposeHarmony(harmony, 0);
+    expect(inC.key.label).toBe('C');
+    expect(inC.chords.map((c) => c.roman)).toEqual(['ii7', 'V7', 'Imaj7']);
+    expect(inC.chords.map((c) => c.symbol)).toEqual(['Dm7', 'G7', 'Cmaj7']);
+
+    // Moving tonal center to G transposes to Am7 → D7 → Gmaj7!
+    const inG = transposeHarmony(harmony, 7);
+    expect(inG.key.label).toBe('G');
+    expect(inG.chords.map((c) => c.roman)).toEqual(['ii7', 'V7', 'Imaj7']);
+    expect(inG.chords.map((c) => c.symbol)).toEqual(['Am7', 'D7', 'Gmaj7']);
   });
 
-  it('extracts minor progression (i → ♭VI → ♭III → ♭VII) in A minor', () => {
+  it('extracts i → ♭VI → ♭III → ♭VII around tonal center A without needing a minor-mode flag', () => {
     const audio = synthFullMix(
       [
         { notes: [57, 60, 64, 69], bassMidi: 45, startSec: 0.0, durationSec: 1.1 }, // Am (i)
@@ -92,12 +100,12 @@ describe('Step 5 Proof — Tonic Key Estimation & Roman Numeral Chord Extraction
     const cg = computeChromagram(pg);
     const harmony = extractHarmony(pg, cg);
 
-    expect(harmony.key.label).toBe('A minor');
+    expect(harmony.key.label).toBe('A');
     expect(harmony.chords.map((c) => c.roman)).toEqual(['i', '♭VI', '♭III', '♭VII']);
   });
 
-  it('is 100% transposition-invariant: shifting IV-V-iii-vi up +5 semitones (to F major) yields identical Roman numerals', () => {
-    const shift = 5; // C major -> F major (Bb -> C -> Am -> Dm)
+  it('is transposition-invariant and supports re-centering 1 on any arbitrary pitch', () => {
+    const shift = 5; // C -> F (Bb -> C -> Am -> Dm)
     const audio = synthFullMix(
       [
         { notes: [53 + shift, 57 + shift, 60 + shift], bassMidi: 41 + shift, startSec: 0.0, durationSec: 1.2 },
@@ -114,13 +122,14 @@ describe('Step 5 Proof — Tonic Key Estimation & Roman Numeral Chord Extraction
     const cg = computeChromagram(pg);
     const harmony = extractHarmony(pg, cg);
 
-    expect(harmony.key.label).toBe('F major');
+    expect(harmony.key.label).toBe('F');
     expect(harmony.chords.map((c) => c.roman)).toEqual(['IV', 'V', 'iii', 'vi']);
     expect(harmony.chords.map((c) => c.symbol)).toEqual(['B♭', 'C', 'Am', 'Dm']);
 
-    // And instant manual re-keying to relative minor (D minor) re-expresses cleanly:
-    const asMinor = rekeyHarmony(harmony, 2, 'minor');
-    expect(asMinor.key.label).toBe('D minor');
-    expect(asMinor.chords.map((c) => c.roman)).toEqual(['♭VI', '♭VII', 'v', 'i']);
+    // Re-centering 1 onto D keeps the original chords fixed and re-indexes relative to D:
+    const recenteredD = recenterHarmony(harmony, 2);
+    expect(recenteredD.key.label).toBe('D');
+    expect(recenteredD.chords.map((c) => c.symbol)).toEqual(['B♭', 'C', 'Am', 'Dm']);
+    expect(recenteredD.chords.map((c) => c.roman)).toEqual(['♭VI', '♭VII', 'v', 'i']);
   });
 });

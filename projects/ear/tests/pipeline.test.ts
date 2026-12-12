@@ -18,7 +18,7 @@ describe('End-to-End Pipeline Proof — All 3 Built-In Demo Tracks', () => {
 
     expect(res.activeMode).toBe('chords');
     expect(res.classification.mode).toBe('chords');
-    expect(res.harmony.key.label).toBe('C major');
+    expect(res.harmony.key.label).toBe('C');
     expect(res.harmony.chords.map((c) => c.roman)).toEqual(['IV', 'V', 'iii', 'vi']);
   });
 
@@ -28,7 +28,7 @@ describe('End-to-End Pipeline Proof — All 3 Built-In Demo Tracks', () => {
 
     expect(res.activeMode).toBe('chords');
     expect(res.classification.mode).toBe('chords');
-    expect(res.harmony.key.label).toBe('E♭ major');
+    expect(res.harmony.key.label).toBe('E♭');
     expect(res.harmony.chords.map((c) => c.roman)).toEqual(['ii7', 'V7', 'Imaj7']);
   });
 });

@@ -1,22 +1,20 @@
 /**
- * HAKKI Studio Controller
- * Connects live microphone recording, drag-and-drop audio decoding, 1-click demos,
- * MIDI export, tonic-relative chord display, and interactive harmonic visualizers.
+ * HAKKI Ear Studio Controller
+ * Focused full-width studio: mic recording, file upload, 1-click demos,
+ * Piano MIDI export, and tonic-relative chords with clean inline `I = ...` transposition.
  */
 
 import './style.css';
-import type { AnalysisResult, KeyMode, ModeSelection, MonoAudio } from './types';
+import type { AnalysisResult, HarmonyResult, ModeSelection, MonoAudio } from './types';
 import { analyzeAudio, DEMO_TRACKS } from './analyze';
 import { decodeAudioFile, MicRecorder, StudioPlayer } from './audio/io';
 import { encodeMidi } from './piano/midi';
-import { prefersFlats, rekeyHarmony } from './harmony/roman';
+import { prefersFlats, transposeHarmony } from './harmony/roman';
 import {
   drawChromagram,
-  drawHarmonicRadar,
   drawOscilloscope,
   drawPianoRoll,
   type PianoRollHitNote,
-  type RadarHitNode,
 } from './ui/visualizers';
 
 type NotationStyle = 'roman' | 'symbol' | 'nashville';
@@ -26,15 +24,15 @@ const player = new StudioPlayer();
 const waveBuf = new Uint8Array(new ArrayBuffer(512));
 
 let currentAudio: MonoAudio | null = null;
+let rawHarmony: HarmonyResult | null = null;
 let currentAnalysis: AnalysisResult | null = null;
 let modeSelection: ModeSelection = 'auto';
 let notationStyle: NotationStyle = 'roman';
+let transposeSemitones = 0;
 let selectedChordIdx = -1;
-let radarHits: RadarHitNode[] = [];
 let pianoHits: PianoRollHitNote[] = [];
 let toastTimer: number | null = null;
 
-// DOM refs
 const el = {
   btnRecord: document.getElementById('btn-record') as HTMLButtonElement,
   recLabel: document.getElementById('rec-label') as HTMLSpanElement,
@@ -56,6 +54,11 @@ const el = {
   btnDownloadMid: document.getElementById('btn-download-mid') as HTMLButtonElement,
   keyHeading: document.getElementById('key-heading') as HTMLHeadingElement,
   chordsEyebrow: document.getElementById('chords-eyebrow') as HTMLDivElement,
+  tonicSelect: document.getElementById('tonic-select') as HTMLSelectElement,
+  btnTransposeDown: document.getElementById('btn-transpose-down') as HTMLButtonElement,
+  btnTransposeUp: document.getElementById('btn-transpose-up') as HTMLButtonElement,
+  transposeOffset: document.getElementById('transpose-offset') as HTMLSpanElement,
+  btnResetTonic: document.getElementById('btn-reset-tonic') as HTMLButtonElement,
   btnPlayOrigC: document.getElementById('btn-play-orig-c') as HTMLButtonElement,
   btnPlayChords: document.getElementById('btn-play-chords') as HTMLButtonElement,
   btnStopC: document.getElementById('btn-stop-c') as HTMLButtonElement,
@@ -64,10 +67,6 @@ const el = {
   chordTimeline: document.getElementById('chord-timeline') as HTMLDivElement,
   durationLabel: document.getElementById('duration-label') as HTMLSpanElement,
   chromaCanvas: document.getElementById('chroma-canvas') as HTMLCanvasElement,
-  radarCanvas: document.getElementById('radar-canvas') as HTMLCanvasElement,
-  btnKeyMaj: document.getElementById('btn-key-maj') as HTMLButtonElement,
-  btnKeyMin: document.getElementById('btn-key-min') as HTMLButtonElement,
-  candidatesList: document.getElementById('candidates-list') as HTMLDivElement,
   dropOverlay: document.getElementById('drop-overlay') as HTMLDivElement,
   toast: document.getElementById('toast') as HTMLDivElement,
 };
@@ -93,19 +92,32 @@ function formatChordLabel(chord: AnalysisResult['harmony']['chords'][number]): {
   return { main: chord.nashville, sub: chord.symbol };
 }
 
+function recomputeDerivedHarmony(): void {
+  if (!currentAnalysis || !rawHarmony) return;
+  const targetTonic = (((rawHarmony.key.tonic + transposeSemitones) % 12) + 12) % 12;
+  const finalHarmony =
+    transposeSemitones === 0 ? rawHarmony : transposeHarmony(rawHarmony, targetTonic);
+  currentAnalysis = {
+    ...currentAnalysis,
+    harmony: finalHarmony,
+  };
+}
+
 function runAnalysis(audio: MonoAudio, sourceLabel: string): void {
   player.stop();
   currentAudio = audio;
   selectedChordIdx = -1;
   const t0 = performance.now();
   currentAnalysis = analyzeAudio(audio, modeSelection);
+  rawHarmony = currentAnalysis.harmony;
+  transposeSemitones = 0;
   const elapsedMs = Math.round(performance.now() - t0);
 
   renderAll();
   const modeText =
     getEffectiveMode() === 'piano'
       ? `Piano MIDI (${currentAnalysis.notes.length} notes)`
-      : `${currentAnalysis.harmony.key.label} · ${currentAnalysis.harmony.progression || 'no chords'}`;
+      : `I = ${currentAnalysis.harmony.key.label} · ${currentAnalysis.harmony.progression || 'no chords'}`;
   showToast(`${sourceLabel} analyzed in ${elapsedMs}ms → ${modeText}`);
 }
 
@@ -115,10 +127,8 @@ function renderAll(): void {
   const activeMode = getEffectiveMode();
   const cls = a.classification;
 
-  // Mode buttons highlight
   el.modeButtons.forEach((b) => b.classList.toggle('active', b.dataset.mode === modeSelection));
 
-  // Telemetry banner
   el.detectedBadge.textContent =
     cls.mode === 'piano'
       ? `AUTO: PIANO (${Math.round(cls.pianoScore * 100)}%)`
@@ -134,30 +144,31 @@ function renderAll(): void {
     <span>sub ${(f.subBassRatio * 100).toFixed(0)}%</span>
   `;
 
-  // Show active stage panel
   el.viewPiano.classList.toggle('hidden', activeMode !== 'piano');
   el.viewChords.classList.toggle('hidden', activeMode !== 'chords');
 
-  // Piano summary
   const lowNote = a.notes.length > 0 ? a.notes.reduce((m, n) => (n.midi < m.midi ? n : m)).name : '—';
   const highNote = a.notes.length > 0 ? a.notes.reduce((m, n) => (n.midi > m.midi ? n : m)).name : '—';
   el.pianoSummary.textContent = `${a.notes.length} notes extracted · range ${lowNote}–${highNote}`;
 
-  // Chords summary
   const { key, chords } = a.harmony;
-  el.keyHeading.textContent = `${key.label} · ${chords.length} chord${chords.length === 1 ? '' : 's'}`;
+  const transposeTag =
+    transposeSemitones !== 0
+      ? ` (${transposeSemitones > 0 ? '+' : ''}${transposeSemitones} st)`
+      : '';
+
+  el.keyHeading.textContent = `I = ${key.label}${transposeTag} · ${chords.length} chord${chords.length === 1 ? '' : 's'}`;
   el.chordsEyebrow.textContent = `TONIC-RELATIVE HARMONY · CONFIDENCE ${Math.round(key.confidence * 100)}%`;
 
-  // Key mode mini toggle
-  el.btnKeyMaj.classList.toggle('active', key.mode === 'major');
-  el.btnKeyMin.classList.toggle('active', key.mode === 'minor');
+  el.tonicSelect.value = String(key.tonic);
+  el.transposeOffset.textContent = `${transposeSemitones > 0 ? '+' : ''}${transposeSemitones} st`;
+  el.transposeOffset.classList.toggle('hidden', transposeSemitones === 0);
+  el.btnResetTonic.classList.toggle('hidden', transposeSemitones === 0);
 
-  // Duration + estimated tuning
   const a4Hz = 440 * Math.pow(2, a.pitchgram.tuningCents / 1200);
   el.durationLabel.textContent = `${a.durationSec.toFixed(2)}s · A4 ≈ ${a4Hz.toFixed(1)} Hz (${a.pitchgram.tuningCents >= 0 ? '+' : ''}${a.pitchgram.tuningCents.toFixed(0)}¢)`;
 
   renderChordsDom();
-  renderCandidatesDom();
   redrawCanvases(player.isPlaying ? player.getCurrentTime() : 0);
 }
 
@@ -215,29 +226,13 @@ function renderChordsDom(): void {
   });
 }
 
-function renderCandidatesDom(): void {
-  if (!currentAnalysis) return;
-  const { key } = currentAnalysis.harmony;
-  el.candidatesList.innerHTML = '';
-  for (const cand of key.candidates) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    const isCurrent = cand.tonic === key.tonic && cand.mode === key.mode;
-    btn.className = `cand-pill${isCurrent ? ' active' : ''}`;
-    btn.textContent = cand.label;
-    btn.addEventListener('click', () => overrideTonic(cand.tonic, cand.mode));
-    el.candidatesList.appendChild(btn);
-  }
-}
-
-function overrideTonic(tonic: number, mode: KeyMode): void {
-  if (!currentAnalysis) return;
-  currentAnalysis = {
-    ...currentAnalysis,
-    harmony: rekeyHarmony(currentAnalysis.harmony, tonic, mode),
-  };
+function stepTranspose(delta: number): void {
+  if (!currentAnalysis || !rawHarmony) return;
+  transposeSemitones = ((transposeSemitones + delta + 18) % 12) - 6; // wrap neatly into [-6, +5]
+  recomputeDerivedHarmony();
   renderAll();
-  showToast(`Tonic set to ${currentAnalysis.harmony.key.label} → ${currentAnalysis.harmony.progression}`);
+  const h = currentAnalysis.harmony;
+  showToast(`Transposed to I = ${h.key.label}: ${h.chords.map((c) => c.symbol).join(' → ')}`);
 }
 
 function highlightActiveChord(idx: number): void {
@@ -255,23 +250,9 @@ function redrawCanvases(playheadSec: number): void {
   const activeMode = getEffectiveMode();
   const { key, chords } = a.harmony;
 
-  // Determine currently playing chord index or active piano pitch classes
-  let activeChordIdx = selectedChordIdx;
-  const activePcs = new Set<number>();
-
   if (playheadSec > 0) {
     const found = chords.findIndex((c) => playheadSec >= c.startSec && playheadSec <= c.endSec);
-    if (found >= 0) {
-      activeChordIdx = found;
-      highlightActiveChord(found);
-    }
-    if (activeMode === 'piano') {
-      for (const n of a.notes) {
-        if (playheadSec >= n.startSec && playheadSec <= n.startSec + n.durationSec) {
-          activePcs.add(((n.midi % 12) + 12) % 12);
-        }
-      }
-    }
+    if (found >= 0) highlightActiveChord(found);
   }
 
   if (activeMode === 'piano') {
@@ -282,12 +263,10 @@ function redrawCanvases(playheadSec: number): void {
     el.chromaCanvas,
     a.chromagram,
     key.tonic,
-    prefersFlats(key.tonic, key.mode),
+    prefersFlats(key.tonic),
     a.durationSec,
     playheadSec
   );
-
-  radarHits = drawHarmonicRadar(el.radarCanvas, key, chords, activeChordIdx, activePcs);
 }
 
 // === Event Bindings ===
@@ -333,7 +312,6 @@ el.fileInput.addEventListener('change', () => {
   el.fileInput.value = '';
 });
 
-// Drag & Drop audio anywhere on the window
 let dragCounter = 0;
 window.addEventListener('dragenter', (ev) => {
   ev.preventDefault();
@@ -353,7 +331,6 @@ window.addEventListener('drop', (ev) => {
   if (file) handleFile(file);
 });
 
-// Demo Buttons
 el.demoButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
     const id = btn.dataset.demo;
@@ -365,7 +342,6 @@ el.demoButtons.forEach((btn) => {
   });
 });
 
-// Mode Switcher
 el.modeButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
     modeSelection = (btn.dataset.mode as ModeSelection) || 'auto';
@@ -373,7 +349,6 @@ el.modeButtons.forEach((btn) => {
   });
 });
 
-// Notation Switcher
 el.notationButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
     notationStyle = (btn.dataset.notation as NotationStyle) || 'roman';
@@ -382,7 +357,29 @@ el.notationButtons.forEach((btn) => {
   });
 });
 
-// Playback & Export Buttons
+el.tonicSelect.addEventListener('change', () => {
+  if (!currentAnalysis || !rawHarmony) return;
+  const target = Number(el.tonicSelect.value);
+  let diff = ((target - rawHarmony.key.tonic) % 12 + 12) % 12;
+  if (diff > 6) diff -= 12;
+  transposeSemitones = diff;
+  recomputeDerivedHarmony();
+  renderAll();
+  const h = currentAnalysis.harmony;
+  showToast(`I = ${h.key.label}: ${h.chords.map((c) => c.symbol).join(' → ')}`);
+});
+
+el.btnTransposeDown.addEventListener('click', () => stepTranspose(-1));
+el.btnTransposeUp.addEventListener('click', () => stepTranspose(1));
+
+el.btnResetTonic.addEventListener('click', () => {
+  if (!currentAnalysis || !rawHarmony) return;
+  transposeSemitones = 0;
+  recomputeDerivedHarmony();
+  renderAll();
+  showToast(`Reset to I = ${rawHarmony.key.label}`);
+});
+
 el.btnPlayOrigP.addEventListener('click', () => {
   if (currentAudio) player.playOriginal(currentAudio);
 });
@@ -421,7 +418,7 @@ el.btnDownloadMid.addEventListener('click', () => {
 el.btnCopyProg.addEventListener('click', async () => {
   if (!currentAnalysis) return;
   const { key, chords } = currentAnalysis.harmony;
-  const line = `${key.label}: ${chords.map((c) => formatChordLabel(c).main).join(' → ')}`;
+  const line = `I = ${key.label}: ${chords.map((c) => formatChordLabel(c).main).join(' → ')}`;
   try {
     await navigator.clipboard.writeText(line);
     showToast(`Copied: ${line}`);
@@ -430,28 +427,6 @@ el.btnCopyProg.addEventListener('click', async () => {
   }
 });
 
-// Interactive Harmonic Radar click-to-rekey
-el.radarCanvas.addEventListener('click', (ev) => {
-  if (!currentAnalysis) return;
-  const rect = el.radarCanvas.getBoundingClientRect();
-  const x = ev.clientX - rect.left;
-  const y = ev.clientY - rect.top;
-  for (const node of radarHits) {
-    if (Math.hypot(x - node.x, y - node.y) <= node.radius) {
-      overrideTonic(node.pc, currentAnalysis.harmony.key.mode);
-      return;
-    }
-  }
-});
-
-el.btnKeyMaj.addEventListener('click', () => {
-  if (currentAnalysis) overrideTonic(currentAnalysis.harmony.key.tonic, 'major');
-});
-el.btnKeyMin.addEventListener('click', () => {
-  if (currentAnalysis) overrideTonic(currentAnalysis.harmony.key.tonic, 'minor');
-});
-
-// Click any piano roll note to audition
 el.pianoRoll.addEventListener('click', (ev) => {
   const rect = el.pianoRoll.getBoundingClientRect();
   const x = ev.clientX - rect.left;
@@ -465,7 +440,6 @@ el.pianoRoll.addEventListener('click', (ev) => {
   }
 });
 
-// Animation Loop (live oscilloscope + live playback playhead)
 function tickLoop(): void {
   if (recorder.isRecording) {
     recorder.getWaveform(waveBuf);
@@ -487,7 +461,6 @@ window.addEventListener('resize', () => {
   if (currentAnalysis) redrawCanvases(player.isPlaying ? player.getCurrentTime() : 0);
 });
 
-// Auto-load the Royal Road (IV → V → iii → vi) demo on initial boot so the studio wakes up alive!
 const initialDemo = DEMO_TRACKS.find((d) => d.id === 'royal-road')!;
 el.demoButtons.forEach((b) => b.classList.toggle('active', b.dataset.demo === 'royal-road'));
 runAnalysis(initialDemo.generate(), initialDemo.title);

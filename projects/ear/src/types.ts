@@ -11,7 +11,6 @@ export interface MonoAudio {
 
 export type AnalysisMode = 'piano' | 'chords';
 export type ModeSelection = 'auto' | AnalysisMode;
-export type KeyMode = 'major' | 'minor';
 
 export interface Pitchgram {
   /** Time in seconds for each frame center */
@@ -77,15 +76,14 @@ export interface MidiNote {
 export type ChordQuality = 'maj' | 'min' | '7' | 'maj7' | 'min7' | 'dim';
 
 export interface KeyEstimate {
-  /** Pitch class 0..11 (C=0 .. B=11) */
+  /** Tonal center pitch class 0..11 (C=0 .. B=11) — no major/minor mode split */
   tonic: number;
-  mode: KeyMode;
-  /** e.g. "C major" or "A minor" */
+  /** Tonal center label e.g. "C", "E♭", "A" */
   label: string;
-  /** Correlation / fit confidence 0..1 */
+  /** Fit confidence 0..1 */
   confidence: number;
-  /** Runner-up relative/parallel key candidates */
-  candidates: Array<{ tonic: number; mode: KeyMode; label: string; score: number }>;
+  /** Top tonal-center candidates ordered by score */
+  candidates: Array<{ tonic: number; label: string; score: number }>;
 }
 
 export interface ChordSegment {
