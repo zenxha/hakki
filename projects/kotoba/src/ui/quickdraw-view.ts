@@ -33,217 +33,113 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function tierLabel(tier: QuickDrawSubmissionResult['tier'], ja: boolean): string {
+function tierText(tier: QuickDrawSubmissionResult['tier'], ja: boolean): string {
   switch (tier) {
     case 'bullseye':
-      return ja ? '◎ ど真ん中' : '◎ bullseye';
+      return ja ? 'ど真ん中' : 'bullseye';
     case 'close':
-      return ja ? '● 惜しい' : '● close';
+      return ja ? '惜しい' : 'close';
     case 'partial':
-      return ja ? '◐ 近い' : '◐ partial';
+      return ja ? '近い' : 'partial';
     case 'timeout':
-      return ja ? '× 時間切れ' : '× timeout';
-    case 'miss':
+      return ja ? '時間切れ' : 'timeout';
     default:
-      return ja ? '× はずれ' : '× miss';
+      return ja ? 'はずれ' : 'miss';
   }
 }
 
-function getScoreToneClass(score: number): string {
-  if (score >= 75) return 'score-big--ok';
-  if (score >= 45) return 'score-big--warn';
-  return 'score-big--led';
+function scoreTone(score: number): string {
+  if (score >= 75) return 'tone-ok';
+  if (score >= 45) return 'tone-warn';
+  return 'tone-led';
 }
 
-function renderRejectionBanner(result: QuickDrawSubmissionResult, ja: boolean): string {
+function rejectionText(result: QuickDrawSubmissionResult, ja: boolean): string {
   if (result.rejectedReason === 'compromise_word') {
     const detail = result.rejectedDetail ?? '';
-    return `
-      <div class="alert-banner alert-banner--error" role="alert">
-        <span class="led led--led banner-dot"></span>
-        <span>
-          ${
-            ja
-              ? `禁止ワード「${escapeHtml(detail)}」が入っています。`
-              : `Uses banned word "${escapeHtml(detail)}".`
-          }
-        </span>
-      </div>
-    `;
+    return ja ? `禁止ワード「${detail}」が入っています。` : `Uses banned word "${detail}".`;
   }
   if (result.rejectedReason === 'over_budget') {
-    const detail = result.rejectedDetail ?? '';
-    return `
-      <div class="alert-banner alert-banner--error" role="alert">
-        <span class="led led--led banner-dot"></span>
-        <span>
-          ${
-            ja
-              ? `文字数オーバー（${escapeHtml(detail)}）。`
-              : `Over budget (${escapeHtml(detail)}).`
-          }
-        </span>
-      </div>
-    `;
+    return ja
+      ? `文字数オーバー（${result.rejectedDetail ?? ''}）。`
+      : `Over budget (${result.rejectedDetail ?? ''}).`;
   }
-  if (result.tier === 'timeout') {
-    return `
-      <div class="alert-banner alert-banner--error" role="alert">
-        <span class="led led--led banner-dot"></span>
-        <span>
-          ${ja ? '時間切れ。' : 'Time’s up.'}
-        </span>
-      </div>
-    `;
-  }
-  if (result.rejectedReason === 'empty') {
-    return `
-      <div class="alert-banner alert-banner--error" role="alert">
-        <span class="led led--led banner-dot"></span>
-        <span>
-          ${ja ? '空欄です。' : 'Empty answer.'}
-        </span>
-      </div>
-    `;
-  }
+  if (result.tier === 'timeout') return ja ? '時間切れ。' : 'Time’s up.';
+  if (result.rejectedReason === 'empty') return ja ? '空欄です。' : 'Empty answer.';
   return '';
 }
 
-function renderRevealCard(
+function renderReveal(
   result: QuickDrawSubmissionResult,
   srsState: SrsCardState | null,
   ja: boolean,
 ): string {
   const sec = (result.elapsedMs / 1000).toFixed(1);
-  const bullseyesHtml = result.reveal.bullseyes
-    .map((b) => `<span class="bullseye-pill">${escapeHtml(b)}</span>`)
-    .join('');
+  const reject = rejectionText(result, ja);
 
-  const contrastsHtml = result.reveal.contrasts
-    .map(
-      (c) => `
-        <tr>
-          <td class="contrast-term">${escapeHtml(c.term)}</td>
-          <td class="contrast-nuance">${escapeHtml(c.nuance)}</td>
-        </tr>
-      `,
-    )
-    .join('');
-
-  const srsNoteHtml = srsState
-    ? `
-      <div class="qd-srs-note">
-        <span>
-          ${
-            result.srsQuality < 3
-              ? ja
-                ? `復習キューに追加（ミス ${srsState.lapses}）`
-                : `queued for review · lapses ${srsState.lapses}`
-              : ja
-                ? `次回復習: ${srsState.intervalDays}日後`
-                : `next review in ${srsState.intervalDays}d`
-          }
-        </span>
-        <span class="mono">Q=${result.srsQuality}/5</span>
-      </div>
-    `
-    : '';
-
-  const answerEcho = result.answer
-    ? `
-      <div class="qd-answer-echo">
-        <span class="eyebrow">${ja ? 'あなたの回答' : 'YOUR ANSWER'}</span>
-        <strong>${escapeHtml(result.answer)}</strong>
-        ${
-          result.bestMatchSim > 0
-            ? `<span class="mono dim" style="font-size: 11px;">${
-                ja ? `最接近: ${escapeHtml(result.bestMatchTerm)}` : `closest: ${escapeHtml(result.bestMatchTerm)}`
-              } (cos ${result.bestMatchSim.toFixed(2)})</span>`
-            : ''
-        }
-      </div>
-    `
+  const srsLine = srsState
+    ? result.srsQuality < 3
+      ? ja
+        ? '復習キューに追加'
+        : 'queued for review'
+      : ja
+        ? `次回復習: ${srsState.intervalDays}日後`
+        : `next review in ${srsState.intervalDays}d`
     : '';
 
   return `
-    <section class="panel reveal-card">
-      <div class="section-head">
-        <span class="eyebrow">
-          <span class="led ${
-            result.tier === 'bullseye' || result.tier === 'close'
-              ? 'led--ok'
-              : result.tier === 'partial'
-                ? 'led--warn'
-                : 'led--led'
-          }"></span>
-          ${ja ? '答え合わせ' : 'REVEAL'}
-        </span>
-        <span class="tier-badge tier-badge--${result.tier}">${escapeHtml(tierLabel(result.tier, ja))}</span>
+    <section class="result-block">
+      ${reject ? `<div class="inline-alert" role="alert">${escapeHtml(reject)}</div>` : ''}
+
+      <div class="score-row">
+        <div class="score-main">
+          <span class="score-num ${scoreTone(result.totalScore)}">${result.totalScore}</span>
+          <span class="score-den">/ 100</span>
+          <span class="score-note">${escapeHtml(tierText(result.tier, ja))}  ${sec}s</span>
+        </div>
+        <button type="button" class="txt-btn txt-btn-bright" data-action="next-card">
+          ${ja ? '次へ' : 'next'}
+        </button>
       </div>
 
-      ${renderRejectionBanner(result, ja)}
-      ${answerEcho}
+      <div class="bullseye-row">
+        ${result.reveal.bullseyes
+          .map((b) => `<span class="bullseye-word">${escapeHtml(b)}</span>`)
+          .join('')}
+      </div>
 
-      <div class="oled-panel">
-        <div class="score-hero">
-          <div class="score-readout">
-            <span class="score-big ${getScoreToneClass(result.totalScore)}">${result.totalScore}</span>
-            <span class="score-unit">/ 100</span>
-          </div>
+      <p class="reveal-why">${escapeHtml(result.reveal.explanation)}</p>
 
-          <div class="breakdown-grid">
-            <div class="stat-cell">
-              <span class="stat-label">${ja ? '意味精度' : 'Semantic'}</span>
-              <span class="stat-value ${
-                result.semanticScore >= 75
-                  ? 'stat-value--ok'
-                  : result.semanticScore >= 42
-                    ? 'stat-value--warn'
-                    : 'stat-value--led'
-              }">${result.semanticScore}</span>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-label">${ja ? 'スピード' : 'Speed'}</span>
-              <span class="stat-value ${result.speedBonus > 0 ? 'stat-value--ok' : ''}">+${result.speedBonus}</span>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-label">${ja ? '時間' : 'Time'}</span>
-              <span class="stat-value">${sec}s / ${result.timerSeconds}s</span>
-            </div>
-          </div>
-        </div>
-
-        <div style="margin-top: 14px; display: flex; flex-direction: column; gap: 12px;">
-          <div>
-            <div class="eyebrow" style="margin-bottom: 6px;">
-              <span class="led led--ok"></span>
-              ${ja ? '正解' : 'BULLSEYE'}
-            </div>
-            <div class="bullseye-list">${bullseyesHtml}</div>
-          </div>
-
-          <p class="reveal-explanation">${escapeHtml(result.reveal.explanation)}</p>
-
-          <div>
-            <div class="eyebrow" style="margin-bottom: 6px;">
-              ${ja ? '近い表現' : 'NEARBY'}
-            </div>
-            <table class="contrast-table">
-              <thead>
+      <table class="contrast-table">
+        <tbody>
+          ${result.reveal.contrasts
+            .map(
+              (c) => `
                 <tr>
-                  <th>${ja ? '表現' : 'TERM'}</th>
-                  <th>${ja ? 'ニュアンスの違い' : 'NUANCE'}</th>
+                  <td class="contrast-term">${escapeHtml(c.term)}</td>
+                  <td class="contrast-nuance">${escapeHtml(c.nuance)}</td>
                 </tr>
-              </thead>
-              <tbody>
-                ${contrastsHtml}
-              </tbody>
-            </table>
-          </div>
+              `,
+            )
+            .join('')}
+        </tbody>
+      </table>
 
-          ${srsNoteHtml}
+      <details class="details-drawer">
+        <summary>${ja ? '詳細 +' : 'details +'}</summary>
+        <div class="details-body">
+          <div class="stats-line">
+            <span>${ja ? '意味' : 'semantic'} ${result.semanticScore}</span>
+            <span>${ja ? 'スピード' : 'speed'} +${result.speedBonus}</span>
+            ${
+              result.bestMatchSim > 0
+                ? `<span>${escapeHtml(result.bestMatchTerm)} (${result.bestMatchSim.toFixed(2)})</span>`
+                : ''
+            }
+            ${srsLine ? `<span>${escapeHtml(srsLine)}</span>` : ''}
+          </div>
         </div>
-      </div>
+      </details>
     </section>
   `;
 }
@@ -255,7 +151,6 @@ export function renderQuickDrawView(
   const {
     card,
     config,
-    roundIndex,
     lastResult,
     lastSrsState,
     srsDueCount,
@@ -276,13 +171,8 @@ export function renderQuickDrawView(
       : 0;
   const initialRemainingMs = Math.max(0, totalMs - initialElapsed);
   const initialPct = Math.max(0, Math.min(100, (initialRemainingMs / totalMs) * 100));
-
-  const timerTone =
-    initialPct > 50 ? '' : initialPct > 25 ? 'warn' : 'led';
-
-  const compromiseHtml = card.compromiseWords
-    .map((w) => `<span class="pill pill--ban pill--sans">${escapeHtml(w)}</span>`)
-    .join('');
+  const timerTone = initialPct > 50 ? '' : initialPct > 25 ? 'warn' : 'led';
+  const isTicking = !lastResult && !isScoring;
 
   const submitLabel = isScoring
     ? !modelReady
@@ -296,179 +186,97 @@ export function renderQuickDrawView(
       ? '回答'
       : 'submit';
 
-  const srsBtnLabel = srsReviewMode
+  const srsLabel = srsReviewMode
     ? ja
-      ? `← 通常へ (${srsDueCount})`
-      : `← exit review (${srsDueCount})`
+      ? `通常へ (${srsDueCount})`
+      : `exit review (${srsDueCount})`
     : ja
-      ? `復習 ${srsDueCount}`
-      : `review ${srsDueCount}`;
+      ? `復習 (${srsDueCount})`
+      : `review (${srsDueCount})`;
 
   container.innerHTML = `
     <div class="view-root" data-view="quickdraw">
-      <section class="panel qd-card">
-        <div class="qd-status-strip">
-          <div>
-            <div class="eyebrow">
-              <span class="led ${srsReviewMode ? 'led--warn' : 'led--ok'}"></span>
-              ${
-                srsReviewMode
-                  ? ja
-                    ? '03 · 瞬発ニュアンス · 復習'
-                    : '03 · QUICK-DRAW · REVIEW'
-                  : ja
-                    ? `03 · 瞬発ニュアンス · #${roundIndex + 1}`
-                    : `03 · QUICK-DRAW · #${roundIndex + 1}`
-              }
-            </div>
-            <h2 class="view-title">
-              ${ja ? '妥協せず、ぴったりの一語を出す' : 'Say the exact word, not the lazy one'}
-            </h2>
+      <div class="timer-strip">
+        <div class="timer-head">
+          <div class="timer-left">
+            ${isTicking ? '<span class="led led--blink"></span>' : ''}
+            <span class="${timerTone ? `tone-${timerTone}` : ''}" data-role="qd-timer-text">${(initialRemainingMs / 1000).toFixed(1)}s</span>
           </div>
 
-          <div class="qd-srs-cluster">
-            <span class="pill">${escapeHtml(card.category.toUpperCase())}</span>
-            <button
-              type="button"
-              class="srs-badge ${srsDueCount > 0 || srsReviewMode ? 'srs-badge--due' : ''}"
-              data-action="toggle-srs"
-              ${!srsReviewMode && srsDueCount === 0 ? 'disabled' : ''}
-            >
-              <span class="led ${srsDueCount > 0 ? 'led--warn' : ''}"></span>
-              ${escapeHtml(srsBtnLabel)}
+          <div class="inline-group">
+            ${
+              srsDueCount > 0 || srsReviewMode
+                ? `<button type="button" class="txt-btn ${srsReviewMode ? 'txt-btn-warn' : ''}" data-action="toggle-srs">${escapeHtml(srsLabel)}</button>`
+                : ''
+            }
+            <button type="button" class="txt-btn" data-action="reset-timer" ${isScoring ? 'disabled' : ''}>
+              ${ja ? 'やり直す' : 'reset'}
+            </button>
+            <button type="button" class="txt-btn" data-action="next-card" ${isScoring ? 'disabled' : ''}>
+              ${ja ? '次へ' : 'next'}
             </button>
           </div>
         </div>
 
-        <div class="oled-panel qd-timer-deck">
-          <div class="qd-timer-head">
-            <span class="eyebrow">
-              <span class="led ${
-                lastResult ? 'led--ok' : isScoring ? 'led--warn led--pulse' : 'led--led led--pulse'
-              }" data-role="qd-timer-led"></span>
-              ${
-                lastResult
-                  ? ja
-                    ? '停止'
-                    : 'stopped'
-                  : isScoring
-                    ? ja
-                      ? '判定中'
-                      : 'scoring'
-                    : ja
-                      ? 'タイマー'
-                      : 'timer'
-              }
-            </span>
-            <span
-              class="qd-timer-value${timerTone ? ` qd-timer-value--${timerTone}` : ''}"
-              data-role="qd-timer-text"
-            >${(initialRemainingMs / 1000).toFixed(1)}s</span>
-          </div>
-          <div class="qd-timer-bar">
-            <div
-              class="qd-timer-fill${timerTone ? ` qd-timer-fill--${timerTone}` : ''}"
-              data-role="qd-timer-fill"
-              style="width: ${initialPct.toFixed(1)}%;"
-            ></div>
-          </div>
+        <div class="timer-bar">
+          <div
+            class="timer-fill${timerTone ? ` timer-fill--${timerTone}` : ''}"
+            data-role="qd-timer-fill"
+            style="width: ${initialPct.toFixed(1)}%;"
+          ></div>
+        </div>
+      </div>
+
+      <div class="centroid-hero">
+        <p class="prose">${escapeHtml(card.prompt)}</p>
+        <div class="avoid-line">
+          <span class="label-quiet">${ja ? '禁止' : 'don’t use'}</span>
+          ${card.compromiseWords.map((w) => `<span class="avoid-term">${escapeHtml(w)}</span>`).join('')}
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="input-row">
+          <input
+            type="text"
+            class="field-input"
+            data-role="qd-input"
+            value="${escapeHtml(lastResult?.answer ?? '')}"
+            placeholder="${escapeHtml(
+              ja
+                ? `ぴったりの一語（${budget}文字まで）`
+                : `exact word or phrase (max ${budget} ${unitLabel})`,
+            )}"
+            autocomplete="off"
+            spellcheck="false"
+            ${lastResult || isScoring ? 'disabled' : ''}
+          />
+          <button
+            type="button"
+            class="submit-btn"
+            data-action="submit-qd"
+            ${lastResult || isScoring ? 'disabled' : ''}
+          >${escapeHtml(submitLabel)}</button>
         </div>
 
-        <div class="oled-panel">
-          <div class="eyebrow" style="margin-bottom: 6px;">
-            ${ja ? 'お題' : 'PROMPT'}
-          </div>
-          <p class="qd-prompt">${escapeHtml(card.prompt)}</p>
+        <div class="composer-foot">
+          <span class="budget-count" data-role="qd-budget-text">0 / ${budget} ${unitLabel}</span>
         </div>
 
-        <div class="qd-compromise-row">
-          <span class="eyebrow">
-            <span class="led led--led"></span>
-            ${ja ? '禁止ワード' : 'DON’T USE'}
-          </span>
-          ${compromiseHtml}
-        </div>
+        <div class="inline-alert hidden" data-role="qd-live-validation" role="status" aria-live="polite"></div>
+      </div>
 
-        <div class="composer-box">
-          <div class="composer-input-row">
-            <input
-              type="text"
-              class="phrase-input"
-              data-role="qd-input"
-              value="${escapeHtml(lastResult?.answer ?? '')}"
-              placeholder="${escapeHtml(
-                ja
-                  ? `一語・短い句（${budget}文字まで）…`
-                  : `Exact word or phrase (max ${budget} words)…`,
-              )}"
-              autocomplete="off"
-              spellcheck="false"
-              ${lastResult || isScoring ? 'disabled' : ''}
-            />
-            <button
-              type="button"
-              class="btn btn--primary"
-              data-action="submit-qd"
-              ${lastResult || isScoring ? 'disabled' : ''}
-            >
-              ${escapeHtml(submitLabel)}
-            </button>
-          </div>
-
-          <div class="qd-actions-row">
-            <div class="budget-meter" data-role="qd-budget-meter">
-              <span data-role="qd-budget-text">0 / ${budget} ${unitLabel}</span>
-              <span class="budget-meter-bar">
-                <span class="budget-meter-fill" data-role="qd-budget-fill"></span>
-              </span>
-            </div>
-
-            <div class="composer-actions">
-              <button
-                type="button"
-                class="btn btn--ghost btn--sm"
-                data-action="reset-timer"
-                ${isScoring ? 'disabled' : ''}
-              >
-                ${ja ? '↺ やり直す' : '↺ reset'}
-              </button>
-              <button
-                type="button"
-                class="btn ${lastResult ? 'btn--ok' : 'btn--ghost'} btn--sm"
-                data-action="next-card"
-                ${isScoring ? 'disabled' : ''}
-              >
-                ${
-                  srsReviewMode
-                    ? ja
-                      ? '次の復習 →'
-                      : 'next due →'
-                    : ja
-                      ? '次へ →'
-                      : 'next →'
-                }
-              </button>
-            </div>
-          </div>
-
-          <div class="validation-banner hidden" data-role="qd-live-validation" role="status" aria-live="polite"></div>
-        </div>
-      </section>
-
-      ${lastResult ? renderRevealCard(lastResult, lastSrsState, ja) : ''}
+      ${lastResult ? renderReveal(lastResult, lastSrsState, ja) : ''}
     </div>
   `;
 
   const input = container.querySelector<HTMLInputElement>('[data-role="qd-input"]');
   const submitBtn = container.querySelector<HTMLButtonElement>('[data-action="submit-qd"]');
   const resetBtn = container.querySelector<HTMLButtonElement>('[data-action="reset-timer"]');
-  const nextBtn = container.querySelector<HTMLButtonElement>('[data-action="next-card"]');
   const srsBtn = container.querySelector<HTMLButtonElement>('[data-action="toggle-srs"]');
   const timerText = container.querySelector<HTMLElement>('[data-role="qd-timer-text"]');
   const timerFill = container.querySelector<HTMLElement>('[data-role="qd-timer-fill"]');
-  const budgetMeter = container.querySelector<HTMLElement>('[data-role="qd-budget-meter"]');
   const budgetText = container.querySelector<HTMLElement>('[data-role="qd-budget-text"]');
-  const budgetFill = container.querySelector<HTMLElement>('[data-role="qd-budget-fill"]');
   const liveValidation = container.querySelector<HTMLElement>('[data-role="qd-live-validation"]');
 
   let timerId: number | null = null;
@@ -485,47 +293,31 @@ export function renderQuickDrawView(
   const syncLive = (rawText: string) => {
     const { count } = measureLength(rawText, card.lang);
     const hasText = rawText.trim().length > 0;
-    const ratio = Math.min(100, (count / Math.max(1, budget)) * 100);
 
-    if (budgetText) budgetText.textContent = `${count} / ${budget} ${unitLabel}`;
-    if (budgetFill) budgetFill.style.width = `${ratio}%`;
-    if (budgetMeter) {
-      budgetMeter.classList.toggle('budget-meter--over', count > budget);
-      budgetMeter.classList.toggle('budget-meter--warn', count <= budget && ratio >= 85);
+    if (budgetText) {
+      budgetText.textContent = `${count} / ${budget} ${unitLabel}`;
+      budgetText.classList.toggle('is-over', count > budget);
     }
 
     const warnings: string[] = [];
     if (count > budget) {
       warnings.push(
-        ja
-          ? `文字数オーバー（${count}/${budget}文字）。`
-          : `Over budget (${count}/${budget} words).`,
+        ja ? `文字数オーバー（${count}/${budget}）。` : `Over budget (${count}/${budget}).`,
       );
     }
     const hit = findBlockedTerm(rawText, card.compromiseWords, card.lang);
     if (hit) {
-      warnings.push(
-        ja
-          ? `妥協ワード「${hit}」は禁止されています。`
-          : `Compromise word "${hit}" is banned on this card.`,
-      );
+      warnings.push(ja ? `「${hit}」は使えません。` : `Can’t use "${hit}".`);
     }
 
-    if (input) {
-      input.classList.toggle('is-invalid', hasText && warnings.length > 0);
-    }
+    if (input) input.classList.toggle('is-invalid', hasText && warnings.length > 0);
     if (liveValidation) {
       if (!hasText || warnings.length === 0) {
-        liveValidation.className = 'validation-banner hidden';
-        liveValidation.innerHTML = '';
+        liveValidation.className = 'inline-alert hidden';
+        liveValidation.textContent = '';
       } else {
-        liveValidation.className = 'validation-banner validation-banner--error';
-        liveValidation.innerHTML = `
-          <span class="led led--led banner-dot"></span>
-          <ul class="banner-list">
-            ${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}
-          </ul>
-        `;
+        liveValidation.className = 'inline-alert';
+        liveValidation.textContent = warnings.join(' ');
       }
     }
   };
@@ -543,10 +335,8 @@ export function renderQuickDrawView(
     opts.onSubmit(input?.value ?? '', elapsedMs);
   };
 
-  if (!lastResult && !isScoring) {
-    requestAnimationFrame(() => {
-      input?.focus();
-    });
+  if (isTicking) {
+    requestAnimationFrame(() => input?.focus());
 
     timerId = window.setInterval(() => {
       if (submitted) {
@@ -559,13 +349,13 @@ export function renderQuickDrawView(
 
       if (timerText) {
         timerText.textContent = `${(remaining / 1000).toFixed(1)}s`;
-        timerText.classList.toggle('qd-timer-value--warn', pct <= 50 && pct > 25);
-        timerText.classList.toggle('qd-timer-value--led', pct <= 25);
+        timerText.classList.toggle('tone-warn', pct <= 50 && pct > 25);
+        timerText.classList.toggle('tone-led', pct <= 25);
       }
       if (timerFill) {
         timerFill.style.width = `${pct.toFixed(1)}%`;
-        timerFill.classList.toggle('qd-timer-fill--warn', pct <= 50 && pct > 25);
-        timerFill.classList.toggle('qd-timer-fill--led', pct <= 25);
+        timerFill.classList.toggle('timer-fill--warn', pct <= 50 && pct > 25);
+        timerFill.classList.toggle('timer-fill--led', pct <= 25);
       }
 
       if (elapsed >= totalMs) {
@@ -574,10 +364,7 @@ export function renderQuickDrawView(
     }, 50);
   }
 
-  input?.addEventListener('input', () => {
-    syncLive(input.value);
-  });
-
+  input?.addEventListener('input', () => syncLive(input.value));
   input?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
@@ -585,18 +372,18 @@ export function renderQuickDrawView(
     }
   });
 
-  submitBtn?.addEventListener('click', () => {
-    triggerSubmit();
-  });
+  submitBtn?.addEventListener('click', () => triggerSubmit());
 
   resetBtn?.addEventListener('click', () => {
     stopTimer();
     opts.onResetTimer();
   });
 
-  nextBtn?.addEventListener('click', () => {
-    stopTimer();
-    opts.onNextCard();
+  container.querySelectorAll<HTMLButtonElement>('[data-action="next-card"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      stopTimer();
+      opts.onNextCard();
+    });
   });
 
   srsBtn?.addEventListener('click', () => {

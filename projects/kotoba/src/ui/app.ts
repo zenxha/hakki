@@ -24,7 +24,6 @@ import { dequantizeInt8, TransformersE5Embedder } from '../core/embedder.ts';
 import {
   formatChallengeSearch,
   getDailySeed,
-  isDailySeed,
   makeRandomSeed,
   parseChallengeParams,
 } from '../core/prng.ts';
@@ -100,16 +99,11 @@ export function mountKotobaApp(root: HTMLElement): void {
   };
 
   let params: ChallengeParams = parseChallengeParams(window.location.search);
-  let embedderProgress: EmbedderProgress = {
-    status: 'idle',
-    progress: 0,
-    message: 'Initializing model...',
-  };
+  let embedderProgress: EmbedderProgress = { status: 'idle', progress: 0 };
   let modelReady = false;
   let isScoring = false;
   let runEpoch = 0;
 
-  // Mode 1: Centroid + Traps state
   let centroidPuzzle: CentroidPuzzle = generateCentroidPuzzle(
     params.lang,
     params.difficulty,
@@ -119,7 +113,6 @@ export function mountKotobaApp(root: HTMLElement): void {
   let centroidDraft = '';
   let centroidResult: CentroidScoreResult | null = null;
 
-  // Mode 2: Pragmatic Dials state
   let dialsPuzzle: DialsPuzzle = generateDialsPuzzle(
     params.lang,
     params.difficulty,
@@ -128,7 +121,6 @@ export function mountKotobaApp(root: HTMLElement): void {
   let dialsDraft = '';
   let dialsDrafts: DialsDraftResult[] = [];
 
-  // Mode 3: Quick-Draw Nuance state
   let qdRoundIndex = 0;
   let qdSrsMode = false;
   let qdCard: QuickDrawCard = selectQuickDrawCard(
@@ -141,19 +133,19 @@ export function mountKotobaApp(root: HTMLElement): void {
   let qdLastSrs: SrsCardState | null = null;
   let qdFrozenElapsedMs: number | null = null;
 
-  // Share Card state
   let sharePayload: ShareCardPayload | null = null;
-
-  // Active cleanup for Quick-Draw timer
   let activeViewCleanup: (() => void) | null = null;
   let toastTimer: number | null = null;
 
-  // Build stable shell once so model progress updates never clobber focused inputs or timers
+  // Stable shell matching projects/ear: quiet topbar, open stage, whisper-quiet footbar
   root.innerHTML = `
-    <div class="kotoba-shell">
+    <div class="shell">
       <header class="topbar" data-role="topbar"></header>
-      <main data-role="stage"></main>
-      <section class="share-card hidden" data-role="share-slot" aria-live="polite"></section>
+      <main class="stage">
+        <div data-role="stage"></div>
+        <div class="share-strip hidden" data-role="share-slot" aria-live="polite"></div>
+      </main>
+      <footer class="footbar" data-role="footbar"></footer>
       <div class="toast hidden" data-role="toast" role="status" aria-live="polite"></div>
     </div>
   `;
@@ -161,6 +153,7 @@ export function mountKotobaApp(root: HTMLElement): void {
   const topbarEl = root.querySelector<HTMLElement>('[data-role="topbar"]')!;
   const stageEl = root.querySelector<HTMLElement>('[data-role="stage"]')!;
   const shareSlotEl = root.querySelector<HTMLElement>('[data-role="share-slot"]')!;
+  const footbarEl = root.querySelector<HTMLElement>('[data-role="footbar"]')!;
   const toastEl = root.querySelector<HTMLElement>('[data-role="toast"]')!;
 
   const showToast = (message: string) => {
@@ -170,7 +163,7 @@ export function mountKotobaApp(root: HTMLElement): void {
     toastTimer = window.setTimeout(() => {
       toastEl.classList.add('hidden');
       toastTimer = null;
-    }, 2200);
+    }, 2000);
   };
 
   const syncUrl = () => {
@@ -184,50 +177,23 @@ export function mountKotobaApp(root: HTMLElement): void {
   const getBaseUrl = (): string => `${window.location.origin}${window.location.pathname}`;
 
   const updateModelStatusDom = () => {
-    const led = topbarEl.querySelector<HTMLElement>('[data-role="model-led"]');
-    const text = topbarEl.querySelector<HTMLElement>('[data-role="model-text"]');
-    const fill = topbarEl.querySelector<HTMLElement>('[data-role="model-fill"]');
-    const pct = topbarEl.querySelector<HTMLElement>('[data-role="model-pct"]');
-    const retryBtn = topbarEl.querySelector<HTMLButtonElement>('[data-action="retry-model"]');
+    const slot = footbarEl.querySelector<HTMLElement>('[data-role="model-foot"]');
+    if (!slot) return;
     const ja = params.lang === 'ja';
-
-    if (led) {
-      led.className = 'led';
-      if (embedderProgress.status === 'ready') {
-        led.classList.add('led--ready');
-      } else if (embedderProgress.status === 'error') {
-        led.classList.add('led--error');
-      } else {
-        led.classList.add('led--loading', 'led--pulse');
-      }
-    }
-
-    if (text) {
-      if (embedderProgress.status === 'ready') {
-        text.textContent = ja ? '準備完了' : 'ready';
-      } else if (embedderProgress.status === 'error') {
-        text.textContent = ja ? '読込エラー' : 'model error';
-      } else if (embedderProgress.status === 'loading') {
-        text.textContent = ja ? 'モデル読込中' : 'loading model';
-      } else {
-        text.textContent = ja ? '待機中' : 'standby';
-      }
-      text.title = embedderProgress.message ?? '';
-    }
-
-    if (fill) {
-      const p = Math.max(0, Math.min(100, embedderProgress.progress));
-      fill.style.width = `${p}%`;
-      fill.classList.toggle('is-ready', embedderProgress.status === 'ready');
-      fill.classList.toggle('is-error', embedderProgress.status === 'error');
-    }
-
-    if (pct) {
-      pct.textContent = `${Math.round(embedderProgress.progress)}%`;
-    }
-
-    if (retryBtn) {
-      retryBtn.classList.toggle('hidden', embedderProgress.status !== 'error');
+    if (embedderProgress.status === 'ready') {
+      slot.innerHTML = `<span class="dim">${ja ? 'e5 準備完了' : 'e5 ready'}</span>`;
+    } else if (embedderProgress.status === 'error') {
+      slot.innerHTML = `
+        <span class="tone-led">${ja ? 'モデル読込失敗' : 'model error'}</span>
+        <button type="button" class="txt-btn txt-btn-bright" data-action="retry-model">${ja ? '再試行' : 'retry'}</button>
+      `;
+      slot.querySelector('[data-action="retry-model"]')?.addEventListener('click', startWarmup);
+    } else {
+      const pct = Math.round(embedderProgress.progress);
+      slot.innerHTML = `
+        <span class="led led--warn led--blink"></span>
+        <span>${ja ? `読込中 ${pct}%` : `loading ${pct}%`}</span>
+      `;
     }
   };
 
@@ -242,7 +208,7 @@ export function mountKotobaApp(root: HTMLElement): void {
 
   const startWarmup = () => {
     void embedder.warmUp().catch(() => {
-      // Error surfaced cleanly via onProgress status LED & retry button
+      // Surfaced via model-foot status
     });
   };
 
@@ -292,180 +258,66 @@ export function mountKotobaApp(root: HTMLElement): void {
 
     shareSlotEl.classList.remove('hidden');
     shareSlotEl.innerHTML = `
-      <div class="section-head">
-        <span class="eyebrow">
-          <span class="led led--ok"></span>
-          ${ja ? 'シェア' : 'SHARE'}
-        </span>
-        <span class="mono muted" style="font-size: 10.5px;">
-          ${isDailySeed(sharePayload.seed) ? `${escapeHtml(sharePayload.seed)}` : `#${escapeHtml(sharePayload.seed)}`}
-        </span>
-      </div>
       <pre class="share-pre">${escapeHtml(cardText)}</pre>
       <div class="share-actions">
-        <button type="button" class="btn btn--sm btn--primary" data-action="copy-card">
-          ${ja ? '結果をコピー' : 'COPY RESULT'}
+        <button type="button" class="txt-btn txt-btn-accent" data-action="copy-card">
+          ${ja ? '結果をコピー' : 'copy result'}
         </button>
-        <button type="button" class="btn btn--sm btn--ghost" data-action="copy-link">
-          ${ja ? 'リンクをコピー' : 'COPY LINK'}
+        <button type="button" class="txt-btn" data-action="copy-link">
+          ${ja ? 'リンクをコピー' : 'copy link'}
         </button>
       </div>
     `;
 
     shareSlotEl.querySelector('[data-action="copy-card"]')?.addEventListener('click', async () => {
       const ok = await copyTextToClipboard(cardText);
-      showToast(
-        ok
-          ? ja
-            ? 'コピーしました'
-            : 'copied'
-          : ja
-            ? 'コピー失敗'
-            : 'copy failed',
-      );
+      showToast(ok ? (ja ? 'コピーしました' : 'copied') : ja ? 'コピー失敗' : 'copy failed');
     });
 
     shareSlotEl.querySelector('[data-action="copy-link"]')?.addEventListener('click', async () => {
       const ok = await copyTextToClipboard(shareUrl);
-      showToast(
-        ok
-          ? ja
-            ? 'リンクをコピーしました'
-            : 'link copied'
-          : ja
-            ? 'コピー失敗'
-            : 'copy failed',
-      );
+      showToast(ok ? (ja ? 'リンクをコピーしました' : 'link copied') : ja ? 'コピー失敗' : 'copy failed');
     });
   };
 
   const renderTopbar = () => {
     const ja = params.lang === 'ja';
-    const todaySeed = getDailySeed();
-    const isToday = params.seed === todaySeed;
-
     const modes: Array<{ id: GameMode; en: string; ja: string }> = [
-      { id: 'centroid', en: 'Centroid + Traps', ja: '重心＋罠' },
-      { id: 'dials', en: 'Pragmatic Dials', ja: '語調ダイヤル' },
-      { id: 'quickdraw', en: 'Quick-Draw Nuance', ja: '瞬発ニュアンス' },
-    ];
-
-    const diffs: Array<{ id: Difficulty; en: string; ja: string }> = [
-      { id: 'easy', en: 'Easy', ja: '初級' },
-      { id: 'medium', en: 'Medium', ja: '中級' },
-      { id: 'hard', en: 'Hard', ja: '上級' },
+      { id: 'centroid', en: 'centroid', ja: '重心' },
+      { id: 'dials', en: 'dials', ja: '語調' },
+      { id: 'quickdraw', en: 'quick-draw', ja: '瞬発' },
     ];
 
     topbarEl.innerHTML = `
-      <div class="topbar-row">
-        <div class="brand">
-          <div class="brand-mark">
-            <a href="../" class="brand-link">HAKKI</a>
-            <span class="brand-slash">/</span>
-            <span>KOTOBA</span>
-          </div>
-          <span class="brand-sub">
-            ${ja ? 'ことばパズル' : 'language puzzles'}
-          </span>
-        </div>
-
-        <div class="model-status">
-          <span class="led led--loading led--pulse" data-role="model-led"></span>
-          <span class="model-status-text" data-role="model-text"></span>
-          <span class="model-progress-track">
-            <span class="model-progress-fill" data-role="model-fill"></span>
-          </span>
-          <span class="model-pct" data-role="model-pct">0%</span>
-          <button type="button" class="btn btn--sm btn--led hidden" data-action="retry-model">
-            ${ja ? '再試行' : 'RETRY'}
-          </button>
-        </div>
+      <div class="brand">
+        <a href="../" class="brand-home">HAKKI</a>
+        <span class="slash">/</span>
+        <span class="brand-sub">kotoba</span>
       </div>
 
-      <div class="topbar-row">
-        <nav class="mode-tabs" role="tablist" aria-label="${ja ? 'ゲームモード' : 'Game modes'}">
+      <nav class="nav-bar" aria-label="${ja ? 'モードと設定' : 'Modes and language'}">
+        <div class="inline-group" role="tablist">
           ${modes
             .map(
               (m) => `
                 <button
                   type="button"
                   role="tab"
-                  class="mode-tab${params.mode === m.id ? ' active' : ''}"
+                  class="txt-btn${params.mode === m.id ? ' active' : ''}"
                   aria-selected="${params.mode === m.id ? 'true' : 'false'}"
                   data-mode="${m.id}"
-                >
-                  <span class="led ${params.mode === m.id ? 'led--led' : ''}"></span>
-                  ${escapeHtml(ja ? m.ja : m.en)}
-                </button>
+                >${escapeHtml(ja ? m.ja : m.en)}</button>
               `,
             )
             .join('')}
-        </nav>
-
-        <div class="control-group">
-          <span class="control-label">${ja ? '言語' : 'LANG'}</span>
-          <div class="seg-group" role="group" aria-label="Language">
-            <button type="button" class="seg-btn${params.lang === 'en' ? ' active' : ''}" aria-pressed="${params.lang === 'en'}" data-lang="en">EN</button>
-            <button type="button" class="seg-btn${params.lang === 'ja' ? ' active' : ''}" aria-pressed="${params.lang === 'ja'}" data-lang="ja">JA</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="controls-bar">
-        <div class="control-group">
-          <span class="control-label">${ja ? '難易度' : 'DIFF'}</span>
-          <div class="seg-group" role="group" aria-label="${ja ? '難易度' : 'Difficulty'}">
-            ${diffs
-              .map(
-                (d) => `
-                  <button
-                    type="button"
-                    class="seg-btn${params.difficulty === d.id ? ' active' : ''}"
-                    aria-pressed="${params.difficulty === d.id}"
-                    data-difficulty="${d.id}"
-                  >${escapeHtml(ja ? d.ja : d.en)}</button>
-                `,
-              )
-              .join('')}
-          </div>
         </div>
 
-        <div class="seed-controls">
-          <span class="control-label">${ja ? 'シード' : 'SEED'}</span>
-          <button
-            type="button"
-            class="btn btn--sm ${isToday ? 'btn--ok' : 'btn--ghost'}"
-            data-action="daily-seed"
-            title="${escapeHtml(todaySeed)}"
-          >
-            ${ja ? `デイリー ${todaySeed}` : `DAILY ${todaySeed}`}
-          </button>
-          <button type="button" class="btn btn--sm btn--ghost" data-action="random-seed">
-            ${ja ? 'ランダム' : 'RANDOM'}
-          </button>
-          <form class="seed-form" data-role="seed-form">
-            <input
-              type="text"
-              class="seed-input"
-              data-role="seed-input"
-              value="${escapeHtml(params.seed)}"
-              maxlength="40"
-              aria-label="${ja ? 'カスタムシード' : 'Custom seed'}"
-              placeholder="seed…"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <button type="submit" class="btn btn--sm btn--ghost">${ja ? '適用' : 'GO'}</button>
-          </form>
+        <div class="inline-group" role="group" aria-label="Language">
+          <button type="button" class="txt-btn${params.lang === 'en' ? ' active' : ''}" aria-pressed="${params.lang === 'en'}" data-lang="en">en</button>
+          <button type="button" class="txt-btn${params.lang === 'ja' ? ' active' : ''}" aria-pressed="${params.lang === 'ja'}" data-lang="ja">ja</button>
         </div>
-      </div>
+      </nav>
     `;
-
-    updateModelStatusDom();
-
-    topbarEl.querySelector('[data-action="retry-model"]')?.addEventListener('click', () => {
-      startWarmup();
-    });
 
     topbarEl.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -484,8 +336,69 @@ export function mountKotobaApp(root: HTMLElement): void {
         }
       });
     });
+  };
 
-    topbarEl.querySelectorAll<HTMLButtonElement>('[data-difficulty]').forEach((btn) => {
+  const renderFootbar = () => {
+    const ja = params.lang === 'ja';
+    const todaySeed = getDailySeed();
+    const isToday = params.seed === todaySeed;
+
+    const diffs: Array<{ id: Difficulty; en: string; ja: string }> = [
+      { id: 'easy', en: 'easy', ja: '初級' },
+      { id: 'medium', en: 'medium', ja: '中級' },
+      { id: 'hard', en: 'hard', ja: '上級' },
+    ];
+
+    footbarEl.innerHTML = `
+      <div class="foot-left">
+        <div class="inline-group" role="group" aria-label="${ja ? '難易度' : 'Difficulty'}">
+          ${diffs
+            .map(
+              (d) => `
+                <button
+                  type="button"
+                  class="txt-btn${params.difficulty === d.id ? ' active' : ''}"
+                  aria-pressed="${params.difficulty === d.id}"
+                  data-difficulty="${d.id}"
+                >${escapeHtml(ja ? d.ja : d.en)}</button>
+              `,
+            )
+            .join('')}
+        </div>
+
+        <button
+          type="button"
+          class="txt-btn${isToday ? ' active' : ''}"
+          data-action="daily-seed"
+          title="${escapeHtml(todaySeed)}"
+        >${ja ? '今日' : 'daily'}</button>
+
+        <button type="button" class="txt-btn" data-action="random-seed">
+          ${ja ? 'ランダム' : 'random'}
+        </button>
+
+        <form class="seed-form" data-role="seed-form">
+          <input
+            type="text"
+            class="seed-input"
+            data-role="seed-input"
+            value="${escapeHtml(params.seed)}"
+            maxlength="40"
+            aria-label="${ja ? 'シード' : 'Seed'}"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </form>
+      </div>
+
+      <div class="foot-right">
+        <span class="model-foot" data-role="model-foot"></span>
+      </div>
+    `;
+
+    updateModelStatusDom();
+
+    footbarEl.querySelectorAll<HTMLButtonElement>('[data-difficulty]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextDiff = btn.dataset.difficulty as Difficulty;
         if (nextDiff && nextDiff !== params.difficulty) {
@@ -494,19 +407,19 @@ export function mountKotobaApp(root: HTMLElement): void {
       });
     });
 
-    topbarEl.querySelector('[data-action="daily-seed"]')?.addEventListener('click', () => {
+    footbarEl.querySelector('[data-action="daily-seed"]')?.addEventListener('click', () => {
       applyParams({ ...params, seed: getDailySeed() });
     });
 
-    topbarEl.querySelector('[data-action="random-seed"]')?.addEventListener('click', () => {
+    footbarEl.querySelector('[data-action="random-seed"]')?.addEventListener('click', () => {
       applyParams({ ...params, seed: makeRandomSeed() });
     });
 
-    topbarEl.querySelector<HTMLFormElement>('[data-role="seed-form"]')?.addEventListener('submit', (e) => {
+    footbarEl.querySelector<HTMLFormElement>('[data-role="seed-form"]')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const input = topbarEl.querySelector<HTMLInputElement>('[data-role="seed-input"]');
+      const input = footbarEl.querySelector<HTMLInputElement>('[data-role="seed-input"]');
       const raw = input?.value.trim().slice(0, 40);
-      if (raw) {
+      if (raw && raw !== params.seed) {
         applyParams({ ...params, seed: raw });
       }
     });
@@ -546,8 +459,8 @@ export function mountKotobaApp(root: HTMLElement): void {
             if (epoch !== runEpoch) return;
             showToast(
               params.lang === 'ja'
-                ? `判定エラー: ${err instanceof Error ? err.message : String(err)}`
-                : `Scoring error: ${err instanceof Error ? err.message : String(err)}`,
+                ? `エラー: ${err instanceof Error ? err.message : String(err)}`
+                : `error: ${err instanceof Error ? err.message : String(err)}`,
             );
           } finally {
             if (epoch === runEpoch) {
@@ -609,8 +522,8 @@ export function mountKotobaApp(root: HTMLElement): void {
             if (epoch !== runEpoch) return;
             showToast(
               params.lang === 'ja'
-                ? `計測エラー: ${err instanceof Error ? err.message : String(err)}`
-                : `Scoring error: ${err instanceof Error ? err.message : String(err)}`,
+                ? `エラー: ${err instanceof Error ? err.message : String(err)}`
+                : `error: ${err instanceof Error ? err.message : String(err)}`,
             );
           } finally {
             if (epoch === runEpoch) {
@@ -627,7 +540,6 @@ export function mountKotobaApp(root: HTMLElement): void {
       return;
     }
 
-    // Mode 3: Quick-Draw Nuance
     const qdConfig = QUICKDRAW_CONFIGS[params.difficulty];
     const srsDueCount = srsStore.getDueCards(params.lang).length;
 
@@ -665,8 +577,8 @@ export function mountKotobaApp(root: HTMLElement): void {
           if (epoch !== runEpoch) return;
           showToast(
             params.lang === 'ja'
-              ? `判定エラー: ${err instanceof Error ? err.message : String(err)}`
-              : `Scoring error: ${err instanceof Error ? err.message : String(err)}`,
+              ? `エラー: ${err instanceof Error ? err.message : String(err)}`
+              : `error: ${err instanceof Error ? err.message : String(err)}`,
           );
         } finally {
           if (epoch === runEpoch) {
@@ -707,11 +619,7 @@ export function mountKotobaApp(root: HTMLElement): void {
               params.seed,
               qdRoundIndex,
             );
-            showToast(
-              params.lang === 'ja'
-                ? '復習おわり'
-                : 'review queue done',
-            );
+            showToast(params.lang === 'ja' ? '復習おわり' : 'review done');
           }
         } else {
           qdRoundIndex += 1;
@@ -748,9 +656,7 @@ export function mountKotobaApp(root: HTMLElement): void {
             qdSrsMode = true;
             qdCard = dueCard;
           } else {
-            showToast(
-              params.lang === 'ja' ? '復習なし' : 'nothing due',
-            );
+            showToast(params.lang === 'ja' ? '復習なし' : 'nothing due');
           }
         }
 
@@ -773,7 +679,6 @@ export function mountKotobaApp(root: HTMLElement): void {
     if (modeChangedOnly) {
       runEpoch += 1;
       isScoring = false;
-      // Refresh share card for the selected mode if it already has a result
       if (params.mode === 'centroid') {
         sharePayload = centroidResult
           ? buildCentroidShareCard(params, centroidResult, getBaseUrl())
@@ -799,16 +704,15 @@ export function mountKotobaApp(root: HTMLElement): void {
     }
 
     renderTopbar();
+    renderFootbar();
     renderActiveView();
     renderSharePanel();
   };
 
-  // Initial sync & render
   syncUrl();
   renderTopbar();
+  renderFootbar();
   renderActiveView();
   renderSharePanel();
-
-  // Warm up local multilingual-e5-small model lazily in background
   startWarmup();
 }

@@ -21,207 +21,107 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function getScoreToneClass(score: number): string {
-  if (score >= 70) return 'score-big--ok';
-  if (score >= 45) return 'score-big--warn';
-  return 'score-big--led';
+function scoreTone(score: number): string {
+  if (score >= 70) return 'tone-ok';
+  if (score >= 45) return 'tone-warn';
+  return 'tone-led';
 }
 
-function renderMeterRows(
-  details: readonly ConceptScoreDetail[],
-  kind: 'target' | 'trap',
-  highlightIdx: number,
-  ja: boolean,
-): string {
-  return details
-    .map((item, idx) => {
-      const pct = Math.max(0, Math.min(100, item.calibrated));
-      const isHighlighted = idx === highlightIdx;
+function renderMeterRow(item: ConceptScoreDetail, kind: 'target' | 'trap'): string {
+  const pct = Math.max(0, Math.min(100, item.calibrated));
+  const fillMod =
+    kind === 'target'
+      ? pct >= 70
+        ? 'meter-fill--ok'
+        : pct >= 48
+          ? 'meter-fill--warn'
+          : 'meter-fill--led'
+      : pct <= 25
+        ? 'meter-fill--ok'
+        : pct <= 55
+          ? 'meter-fill--warn'
+          : 'meter-fill--led';
 
-      let rowMod = '';
-      let fillMod = 'meter-fill--ok';
-      let tagHtml = '';
-
-      if (kind === 'target') {
-        if (isHighlighted) {
-          rowMod = ' meter-row--weakest';
-          tagHtml = `<span class="meter-tag meter-tag--warn">${ja ? '最弱' : 'WEAKEST'}</span>`;
-        }
-        fillMod = pct >= 70 ? 'meter-fill--ok' : pct >= 48 ? 'meter-fill--warn' : 'meter-fill--led';
-      } else {
-        if (isHighlighted && pct > 25) {
-          rowMod = ' meter-row--closest-trap';
-          tagHtml = `<span class="meter-tag meter-tag--led">${ja ? '最接近' : 'CLOSEST TRAP'}</span>`;
-        } else if (isHighlighted) {
-          tagHtml = `<span class="meter-tag meter-tag--warn">${ja ? '最大罠' : 'HIGHEST TRAP'}</span>`;
-        }
-        fillMod = pct <= 25 ? 'meter-fill--ok' : pct <= 55 ? 'meter-fill--warn' : 'meter-fill--led';
-      }
-
-      const thresholdHtml =
-        kind === 'trap' ? `<span class="meter-threshold" style="left: 25%;" title="25"></span>` : '';
-
-      return `
-        <div class="meter-row${rowMod}">
-          <div class="meter-row-head">
-            <span class="meter-name">
-              <span class="led ${kind === 'target' ? 'led--ok' : 'led--led'}"></span>
-              ${escapeHtml(item.label)}
-              ${tagHtml}
-            </span>
-            <span class="meter-nums">
-              <span>${item.calibrated.toFixed(1)}</span>
-              <span class="meter-raw">cos ${item.rawSimilarity.toFixed(2)}</span>
-            </span>
-          </div>
-          <div class="meter-track">
-            <div class="meter-fill ${fillMod}" style="width: ${pct}%;"></div>
-            ${thresholdHtml}
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-}
-
-function renderResultPanel(puzzle: CentroidPuzzle, result: CentroidScoreResult): string {
-  const ja = puzzle.lang === 'ja';
-
-  const weakestIdx = result.targetDetails.reduce(
-    (minIdx, cur, idx, arr) => (cur.calibrated < arr[minIdx].calibrated ? idx : minIdx),
-    0,
-  );
-  const closestTrapIdx = result.trapDetails.reduce(
-    (maxIdx, cur, idx, arr) => (cur.calibrated > arr[maxIdx].calibrated ? idx : maxIdx),
-    0,
-  );
-
-  const hardRejected = !result.valid && result.score === 0 && result.violations.length > 0;
-  const violationBannerHtml =
-    result.violations.length > 0
-      ? `
-        <div class="validation-banner ${hardRejected ? 'validation-banner--error' : 'validation-banner--warn'}" role="alert">
-          <span class="led ${hardRejected ? 'led--led' : 'led--warn'} banner-dot"></span>
-          <ul class="banner-list">
-            ${result.violations.map((v) => `<li>${escapeHtml(v.message)}</li>`).join('')}
-          </ul>
-        </div>
-      `
-      : '';
-
-  const hintsHtml =
-    puzzle.verifiedSolutions && puzzle.verifiedSolutions.length > 0
-      ? `
-        <details class="hints-drawer">
-          <summary class="hints-summary">
-            <span>${ja ? '解答例' : 'examples'} (${puzzle.verifiedSolutions.length})</span>
-            <span class="hints-chevron">▸</span>
-          </summary>
-          <ul class="hints-list">
-            ${puzzle.verifiedSolutions
-              .map(
-                (sol) => `
-                  <li class="hint-item">
-                    <span class="hint-phrase">${escapeHtml(sol.phrase)}</span>
-                    <span class="hint-score">${sol.score} / 100</span>
-                  </li>
-                `,
-              )
-              .join('')}
-          </ul>
-        </details>
-      `
-      : '';
-
-  const saladClass = result.saladPenalty < 1 ? 'stat-value--warn' : 'stat-value--ok';
-  const trapClass =
-    result.closestTrap <= 25
-      ? 'stat-value--ok'
-      : result.closestTrap <= 55
-        ? 'stat-value--warn'
-        : 'stat-value--led';
-  const weakClass =
-    result.weakestTarget >= 70
-      ? 'stat-value--ok'
-      : result.weakestTarget >= 48
-        ? 'stat-value--warn'
-        : 'stat-value--led';
-  const minimaxClass =
-    result.rawMinimax >= 65
-      ? 'stat-value--ok'
-      : result.rawMinimax >= 42
-        ? 'stat-value--warn'
-        : 'stat-value--led';
+  const threshold =
+    kind === 'trap' ? `<span class="meter-threshold" style="left: 25%;" title="25"></span>` : '';
 
   return `
-    <section class="panel">
-      <div class="section-head">
-        <span class="eyebrow">
-          <span class="led ${hardRejected ? 'led--led' : result.score >= 70 ? 'led--ok' : 'led--warn'}"></span>
-          ${ja ? 'スコア' : 'SCORE'}
-        </span>
-        <span class="mono muted" style="font-size: 11px;">
-          ${ja ? `罠 ×${puzzle.trapWeight.toFixed(2)}` : `trap ×${puzzle.trapWeight.toFixed(2)}`}
-        </span>
+    <div class="meter-item">
+      <span class="meter-name${kind === 'trap' ? ' meter-name--trap' : ''}">${escapeHtml(item.label)}</span>
+      <div class="meter-track">
+        <div class="meter-fill ${fillMod}" style="width: ${pct}%;"></div>
+        ${threshold}
+      </div>
+      <span class="meter-val">${item.calibrated.toFixed(0)}</span>
+    </div>
+  `;
+}
+
+function renderResult(puzzle: CentroidPuzzle, result: CentroidScoreResult): string {
+  const ja = puzzle.lang === 'ja';
+  const violationsHtml =
+    result.violations.length > 0
+      ? `<div class="inline-alert${result.score > 0 ? ' inline-alert--warn' : ''}" role="alert">${result.violations
+          .map((v) => escapeHtml(v.message))
+          .join(' ')}</div>`
+      : '';
+
+  const examplesHtml =
+    puzzle.verifiedSolutions && puzzle.verifiedSolutions.length > 0
+      ? `
+        <ul class="examples-list">
+          ${puzzle.verifiedSolutions
+            .map(
+              (sol) => `
+                <li>
+                  <span class="examples-phrase">${escapeHtml(sol.phrase)}</span>
+                  <span>${sol.score}</span>
+                </li>
+              `,
+            )
+            .join('')}
+        </ul>
+      `
+      : '';
+
+  const cosSummary = [...result.targetDetails, ...result.trapDetails]
+    .map((d) => `${escapeHtml(d.label)} ${d.rawSimilarity.toFixed(2)}`)
+    .join('  ');
+
+  return `
+    <section class="result-block">
+      ${violationsHtml}
+
+      <div class="score-row">
+        <div class="score-main">
+          <span class="score-num ${scoreTone(result.score)}">${result.score}</span>
+          <span class="score-den">/ 100</span>
+        </div>
+        <button type="button" class="txt-btn" data-action="new-seed">
+          ${ja ? '別の問題' : 'new'}
+        </button>
       </div>
 
-      ${violationBannerHtml}
-
-      <div class="oled-panel">
-        <div class="score-hero">
-          <div class="score-readout">
-            <span class="score-big ${getScoreToneClass(result.score)}">${result.score}</span>
-            <span class="score-unit">/ 100</span>
-          </div>
-
-          <div class="breakdown-grid">
-            <div class="stat-cell">
-              <span class="stat-label">${ja ? 'ミニマックス' : 'Minimax'}</span>
-              <span class="stat-value ${minimaxClass}">${result.rawMinimax.toFixed(1)}</span>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-label">${ja ? '最弱ターゲット' : 'Weakest Target'}</span>
-              <span class="stat-value ${weakClass}">${result.weakestTarget.toFixed(1)}</span>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-label">${ja ? '最近接トラップ' : 'Closest Trap'}</span>
-              <span class="stat-value ${trapClass}">${result.closestTrap.toFixed(1)}</span>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-label">${ja ? '簡潔ボーナス' : 'Brevity'}</span>
-              <span class="stat-value">×${result.brevityMultiplier.toFixed(2)}</span>
-            </div>
-            <div class="stat-cell">
-              <span class="stat-label">${ja ? '羅列ペナルティ' : 'Salad Penalty'}</span>
-              <span class="stat-value ${saladClass}">×${result.saladPenalty.toFixed(2)}</span>
-            </div>
-          </div>
+      <div class="oled-frame">
+        <div class="meter-list">
+          ${result.targetDetails.map((d) => renderMeterRow(d, 'target')).join('')}
+          ${result.trapDetails.map((d) => renderMeterRow(d, 'trap')).join('')}
         </div>
-
-        <div class="meters-columns">
-          <div class="meter-group">
-            <span class="eyebrow">
-              <span class="led led--ok"></span>
-              ${ja ? 'ターゲット' : 'TARGETS'}
-            </span>
-            <div class="meter-list">
-              ${renderMeterRows(result.targetDetails, 'target', weakestIdx, ja)}
-            </div>
-          </div>
-
-          <div class="meter-group">
-            <span class="eyebrow">
-              <span class="led led--led"></span>
-              ${ja ? '罠 (>25で減点)' : 'TRAPS (>25 penalty)'}
-            </span>
-            <div class="meter-list">
-              ${renderMeterRows(result.trapDetails, 'trap', closestTrapIdx, ja)}
-            </div>
-          </div>
-        </div>
-
-        ${hintsHtml}
       </div>
+
+      <details class="details-drawer">
+        <summary>${ja ? '詳細 +' : 'details +'}</summary>
+        <div class="details-body">
+          <div class="stats-line">
+            <span>${ja ? '最弱' : 'weakest'} ${result.weakestTarget.toFixed(1)}</span>
+            <span>${ja ? '罠' : 'trap'} ${result.closestTrap.toFixed(1)}</span>
+            <span>${ja ? '簡潔' : 'brevity'} ×${result.brevityMultiplier.toFixed(2)}</span>
+            ${result.saladPenalty < 1 ? `<span class="tone-warn">${ja ? '羅列' : 'salad'} ×${result.saladPenalty.toFixed(2)}</span>` : ''}
+          </div>
+          <div class="dim">${cosSummary}</div>
+          ${examplesHtml}
+        </div>
+      </details>
     </section>
   `;
 }
@@ -230,38 +130,6 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
   const { puzzle, lastResult, draftText, isScoring, modelReady } = opts;
   const ja = puzzle.lang === 'ja';
   const unitLabel = puzzle.budgetUnit === 'words' ? (ja ? '語' : 'words') : (ja ? '文字' : 'chars');
-
-  const targetsHtml = puzzle.targets
-    .map(
-      (t) => `
-        <article class="concept-card concept-card--target" title="${escapeHtml(t.description)}">
-          <div class="concept-card-head">
-            <h3 class="concept-label">
-              <span class="led led--ok"></span>
-              ${escapeHtml(t.label)}
-            </h3>
-            <span class="concept-cat">${escapeHtml(t.category)}</span>
-          </div>
-        </article>
-      `,
-    )
-    .join('');
-
-  const trapsHtml = puzzle.traps
-    .map(
-      (t) => `
-        <article class="concept-card concept-card--trap" title="${escapeHtml(t.description)}">
-          <div class="concept-card-head">
-            <h3 class="concept-label">
-              <span class="led led--led"></span>
-              ${escapeHtml(t.label)}
-            </h3>
-            <span class="concept-cat">${escapeHtml(t.category)}</span>
-          </div>
-        </article>
-      `,
-    )
-    .join('');
 
   const submitLabel = isScoring
     ? !modelReady
@@ -277,178 +145,119 @@ export function renderCentroidView(container: HTMLElement, opts: CentroidViewOpt
 
   container.innerHTML = `
     <div class="view-root" data-view="centroid">
-      <section class="panel">
-        <div class="section-head">
-          <div>
-            <div class="eyebrow">
-              <span class="led led--ok"></span>
-              ${ja ? '01 · 重心＋罠' : '01 · CENTROID + TRAPS'}
-            </div>
-            <h2 class="view-title">
-              ${ja ? '直接言わずに言い当てる' : 'Say it without saying it'}
-            </h2>
-          </div>
-          <button type="button" class="btn btn--ghost btn--sm" data-action="new-seed">
-            ${ja ? '↻ 別の問題' : '↻ new'}
-          </button>
+      <div class="centroid-hero">
+        <div class="target-list">
+          ${puzzle.targets
+            .map(
+              (t) =>
+                `<span class="target-word" title="${escapeHtml(t.description)}">${escapeHtml(t.label)}</span>`,
+            )
+            .join('')}
         </div>
 
-        <p class="view-subtitle">
-          ${
-            ja
-              ? `ターゲットに寄せつつ罠を避ける。${puzzle.budget}文字以内、ルート語なし。`
-              : `Hit the targets, dodge the traps. Max ${puzzle.budget} ${unitLabel}, no literal roots.`
-          }
-        </p>
+        <div class="avoid-line">
+          <span class="label-quiet">${ja ? '避ける' : 'avoid'}</span>
+          ${puzzle.traps
+            .map(
+              (t) =>
+                `<span class="avoid-term" title="${escapeHtml(t.description)}">${escapeHtml(t.label)}</span>`,
+            )
+            .join('')}
+        </div>
+      </div>
 
-        <div class="centroid-concepts">
-          <div class="concept-column">
-            <div class="eyebrow">
-              <span class="led led--ok"></span>
-              ${ja ? `ターゲット (${puzzle.targets.length})` : `TARGETS (${puzzle.targets.length})`}
-            </div>
-            <div class="concept-grid">${targetsHtml}</div>
-          </div>
-
-          <div class="concept-column">
-            <div class="eyebrow">
-              <span class="led led--led"></span>
-              ${ja ? `罠 (${puzzle.traps.length})` : `AVOID (${puzzle.traps.length})`}
-            </div>
-            <div class="concept-grid">${trapsHtml}</div>
-          </div>
+      <div class="composer">
+        <div class="input-row">
+          <input
+            type="text"
+            class="field-input"
+            data-role="centroid-input"
+            value="${escapeHtml(draftText)}"
+            placeholder="${escapeHtml(
+              ja
+                ? `${puzzle.budget}文字以内、ルート語なし`
+                : `say it without saying it (max ${puzzle.budget} ${unitLabel})`,
+            )}"
+            autocomplete="off"
+            spellcheck="false"
+            ${isScoring ? 'disabled' : ''}
+          />
+          <button
+            type="button"
+            class="submit-btn"
+            data-action="submit-centroid"
+            ${isScoring ? 'disabled' : ''}
+          >${escapeHtml(submitLabel)}</button>
         </div>
 
-        <div class="composer-box">
-          <div class="composer-input-row">
-            <input
-              type="text"
-              class="phrase-input"
-              data-role="centroid-input"
-              value="${escapeHtml(draftText)}"
-              placeholder="${escapeHtml(
-                ja
-                  ? `短いフレーズ（${puzzle.budget}文字まで）`
-                  : `Short phrase (max ${puzzle.budget} words)…`,
-              )}"
-              autocomplete="off"
-              spellcheck="false"
-              ${isScoring ? 'disabled' : ''}
-            />
-            <button
-              type="button"
-              class="btn btn--primary"
-              data-action="submit-centroid"
-              ${isScoring ? 'disabled' : ''}
-            >
-              ${escapeHtml(submitLabel)}
-            </button>
-          </div>
-
-          <div class="composer-meta">
-            <div class="budget-meter" data-role="budget-meter">
-              <span data-role="budget-text">0 / ${puzzle.budget} ${unitLabel}</span>
-              <span class="budget-meter-bar">
-                <span class="budget-meter-fill" data-role="budget-fill"></span>
-              </span>
-            </div>
-            <span class="mono dim" style="font-size: 10.5px;">
-              ${ja ? 'Enter で判定 · 短いほど加点' : 'Enter · shorter scores higher'}
-            </span>
-          </div>
-
-          <div class="validation-banner hidden" data-role="live-validation" role="status" aria-live="polite"></div>
+        <div class="composer-foot">
+          <span class="budget-count" data-role="budget-text">0 / ${puzzle.budget} ${unitLabel}</span>
+          ${!lastResult ? `<button type="button" class="txt-btn" data-action="new-seed">${ja ? '別の問題' : 'new'}</button>` : ''}
         </div>
-      </section>
 
-      ${lastResult ? renderResultPanel(puzzle, lastResult) : ''}
+        <div class="inline-alert hidden" data-role="live-validation" role="status" aria-live="polite"></div>
+      </div>
+
+      ${lastResult ? renderResult(puzzle, lastResult) : ''}
     </div>
   `;
 
   const input = container.querySelector<HTMLInputElement>('[data-role="centroid-input"]');
   const submitBtn = container.querySelector<HTMLButtonElement>('[data-action="submit-centroid"]');
-  const newSeedBtn = container.querySelector<HTMLButtonElement>('[data-action="new-seed"]');
-  const budgetMeter = container.querySelector<HTMLElement>('[data-role="budget-meter"]');
   const budgetText = container.querySelector<HTMLElement>('[data-role="budget-text"]');
-  const budgetFill = container.querySelector<HTMLElement>('[data-role="budget-fill"]');
   const liveValidation = container.querySelector<HTMLElement>('[data-role="live-validation"]');
 
-  const syncLiveValidation = (rawText: string): boolean => {
+  const syncLive = (rawText: string): boolean => {
     const check = validateCentroidPhrase(puzzle, rawText);
     const hasText = rawText.trim().length > 0;
-    const ratio = Math.min(100, (check.lengthUsed / Math.max(1, puzzle.budget)) * 100);
 
     if (budgetText) {
       budgetText.textContent = `${check.lengthUsed} / ${puzzle.budget} ${unitLabel}`;
-    }
-    if (budgetFill) {
-      budgetFill.style.width = `${ratio}%`;
-    }
-    if (budgetMeter) {
-      budgetMeter.classList.toggle('budget-meter--over', check.lengthUsed > puzzle.budget);
-      budgetMeter.classList.toggle(
-        'budget-meter--warn',
-        check.lengthUsed <= puzzle.budget && ratio >= 85,
-      );
+      budgetText.classList.toggle('is-over', check.lengthUsed > puzzle.budget);
     }
 
     const hardViolations = check.violations.filter((v) => v.code !== 'keyword_salad');
-    const visibleViolations = hasText ? check.violations : [];
+    const visible = hasText ? check.violations : [];
 
     if (input) {
       input.classList.toggle('is-invalid', hasText && hardViolations.length > 0);
     }
 
     if (liveValidation) {
-      if (visibleViolations.length === 0) {
-        liveValidation.className = 'validation-banner hidden';
-        liveValidation.innerHTML = '';
+      if (visible.length === 0) {
+        liveValidation.className = 'inline-alert hidden';
+        liveValidation.textContent = '';
       } else {
-        const isHard = hardViolations.length > 0;
-        liveValidation.className = `validation-banner ${
-          isHard ? 'validation-banner--error' : 'validation-banner--warn'
-        }`;
-        liveValidation.innerHTML = `
-          <span class="led ${isHard ? 'led--led' : 'led--warn'} banner-dot"></span>
-          <ul class="banner-list">
-            ${visibleViolations.map((v) => `<li>${escapeHtml(v.message)}</li>`).join('')}
-          </ul>
-        `;
+        liveValidation.className =
+          hardViolations.length > 0 ? 'inline-alert' : 'inline-alert inline-alert--warn';
+        liveValidation.textContent = visible.map((v) => v.message).join(' ');
       }
     }
 
     const canSubmit = !isScoring && check.hardValid;
-    if (submitBtn) {
-      submitBtn.disabled = !canSubmit;
-    }
+    if (submitBtn) submitBtn.disabled = !canSubmit;
     return canSubmit;
   };
 
-  syncLiveValidation(draftText);
+  syncLive(draftText);
 
   input?.addEventListener('input', () => {
-    const value = input.value;
-    opts.onDraftChange(value);
-    syncLiveValidation(value);
+    opts.onDraftChange(input.value);
+    syncLive(input.value);
   });
 
   input?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
-      if (syncLiveValidation(input.value)) {
-        opts.onSubmit(input.value);
-      }
+      if (syncLive(input.value)) opts.onSubmit(input.value);
     }
   });
 
   submitBtn?.addEventListener('click', () => {
-    if (!input) return;
-    if (syncLiveValidation(input.value)) {
-      opts.onSubmit(input.value);
-    }
+    if (input && syncLive(input.value)) opts.onSubmit(input.value);
   });
 
-  newSeedBtn?.addEventListener('click', () => {
-    opts.onNewSeed();
+  container.querySelectorAll<HTMLButtonElement>('[data-action="new-seed"]').forEach((btn) => {
+    btn.addEventListener('click', () => opts.onNewSeed());
   });
 }

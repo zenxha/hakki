@@ -35,7 +35,7 @@ function clampPct(v: number): number {
   return Math.max(0, Math.min(100, v));
 }
 
-function getNeedleTone(absDelta: number, radius: number): 'ok' | 'warn' | 'led' {
+function needleTone(absDelta: number, radius: number): 'ok' | 'warn' | 'led' {
   if (absDelta <= radius) return 'ok';
   if (absDelta <= radius + 12) return 'warn';
   return 'led';
@@ -49,11 +49,10 @@ function renderDialGauge(
 ): string {
   const ja = puzzle.lang === 'ja';
   const axisDef = AXIS_BY_ID.get(axisId);
-  const labels = axisDef ? axisDef[puzzle.lang] : { name: axisId, low: '0', high: '100' };
+  const labels = axisDef ? axisDef[puzzle.lang] : { name: axisId, low: '', high: '' };
   const r = puzzle.toleranceRadius;
   const zoneStart = clampPct(target - r);
-  const zoneEnd = clampPct(target + r);
-  const zoneWidth = Math.max(2, zoneEnd - zoneStart);
+  const zoneWidth = Math.max(2, clampPct(target + r) - zoneStart);
 
   const latest = drafts.length > 0 ? drafts[drafts.length - 1] : null;
   const latestReading = latest?.readings.find((rd) => rd.axisId === axisId) ?? null;
@@ -63,61 +62,36 @@ function renderDialGauge(
     .map((d) => {
       const rd = d.readings.find((item) => item.axisId === axisId);
       if (!rd) return '';
-      const left = clampPct(rd.value);
-      const tip = ja
-        ? `下書き #${d.draftIndex}: ${rd.value.toFixed(1)}`
-        : `Draft #${d.draftIndex}: ${rd.value.toFixed(1)}`;
-      return `<span class="dial-ghost" style="left: ${left}%;" title="${escapeHtml(tip)}"></span>`;
+      return `<span class="dial-ghost" style="left: ${clampPct(rd.value)}%;" title="#${d.draftIndex}: ${rd.value.toFixed(0)}"></span>`;
     })
     .join('');
 
   let needleHtml = '';
-  let readoutBadgeHtml = `<span class="dial-val-badge">--</span>`;
-  let deltaHtml = '';
-
+  let valHtml = `<span class="dim">--</span>`;
   if (latestReading) {
-    const absDelta = Math.abs(latestReading.delta);
-    const tone = getNeedleTone(absDelta, r);
-    const left = clampPct(latestReading.value);
-    const sign = latestReading.delta >= 0 ? '+' : '';
-    const deltaText = latestReading.withinTolerance
-      ? ja
-        ? '許容内'
-        : 'IN ZONE'
-      : `${sign}${latestReading.delta.toFixed(1)}`;
-
-    needleHtml = `<span class="dial-needle dial-needle--${tone}" style="left: ${left}%;"></span>`;
-    readoutBadgeHtml = `<span class="dial-val-badge dial-val-badge--${tone}">${latestReading.value.toFixed(1)}</span>`;
-    deltaHtml = `<span class="dial-delta dial-delta--${tone}">${escapeHtml(deltaText)}</span>`;
+    const tone = needleTone(Math.abs(latestReading.delta), r);
+    needleHtml = `<span class="dial-needle dial-needle--${tone}" style="left: ${clampPct(latestReading.value)}%;"></span>`;
+    valHtml = `<span class="dial-val tone-${tone}">${latestReading.value.toFixed(0)}</span>`;
   }
 
   return `
     <div class="dial-row">
-      <div class="dial-head">
-        <span class="dial-name">${escapeHtml(labels.name)}</span>
-        <div class="dial-readout">
-          <span class="dial-target-label">${ja ? '目標' : 'TGT'} ${target} ±${r}</span>
-          ${readoutBadgeHtml}
-          ${deltaHtml}
-        </div>
+      <div class="dial-top">
+        <span class="dial-poles" style="flex: 1;">
+          <span>${escapeHtml(labels.low)}</span>
+          <span class="dial-readout">
+            <span>${ja ? '目標' : 'target'} ${target} ±${r}</span>
+            ${valHtml}
+          </span>
+          <span>${escapeHtml(labels.high)}</span>
+        </span>
       </div>
 
-      <div class="dial-track-wrap">
-        <div class="dial-track" role="img" aria-label="${escapeHtml(
-          `${labels.name}: target ${target} plus or minus ${r}${latestReading ? `, current ${latestReading.value.toFixed(1)}` : ''}`,
-        )}">
-          <div class="dial-scale-ticks"></div>
-          <div class="dial-zone" style="left: ${zoneStart}%; width: ${zoneWidth}%;"></div>
-          <span class="dial-target-tick" style="left: ${clampPct(target)}%;" title="${ja ? '目標' : 'Target'}: ${target}"></span>
-          ${ghostsHtml}
-          ${needleHtml}
-        </div>
-      </div>
-
-      <div class="dial-poles">
-        <span>0 · ${escapeHtml(labels.low)}</span>
-        <span>50</span>
-        <span>${escapeHtml(labels.high)} · 100</span>
+      <div class="dial-track" role="img" aria-label="${escapeHtml(`${labels.low} to ${labels.high}, target ${target} plus or minus ${r}`)}">
+        <div class="dial-zone" style="left: ${zoneStart}%; width: ${zoneWidth}%;"></div>
+        <span class="dial-target-tick" style="left: ${clampPct(target)}%;"></span>
+        ${ghostsHtml}
+        ${needleHtml}
       </div>
     </div>
   `;
@@ -128,86 +102,37 @@ function renderDraftHistory(puzzle: DialsPuzzle, drafts: readonly DialsDraftResu
   const ja = puzzle.lang === 'ja';
   const ordered = [...drafts].reverse();
 
-  const itemsHtml = ordered
-    .map((d) => {
-      const itemClass = !d.valid
-        ? 'history-item history-item--invalid'
-        : d.allWithinTolerance
-          ? 'history-item history-item--hit'
-          : 'history-item';
-
-      const statusLed = !d.valid ? 'led--led' : d.allWithinTolerance ? 'led--ok' : 'led--warn';
-      const statusBadge = !d.valid
-        ? `<span class="pill pill--led">${ja ? '違反あり' : 'VIOLATION'}</span>`
-        : d.allWithinTolerance
-          ? `<span class="pill pill--ok">${ja ? '全ダイヤル的中' : 'ALL IN ZONE'}</span>`
-          : '';
-
-      const violationHtml =
-        d.violations.length > 0
-          ? `
-            <div class="alert-banner alert-banner--error" role="alert">
-              <span class="led led--led banner-dot"></span>
-              <ul class="banner-list">
-                ${d.violations.map((v) => `<li>${escapeHtml(v.message)}</li>`).join('')}
-              </ul>
-            </div>
-          `
-          : '';
-
-      const metricsHtml = d.valid
-        ? `
-          <div class="history-metrics">
-            <span class="pill">${ja ? '精度' : 'ACC'} ${d.accuracyScore.toFixed(1)}</span>
-            <span class="pill ${d.parBonus > 0 ? 'pill--ok' : ''}">${ja ? '手数ボーナス' : 'PAR'} +${d.parBonus.toFixed(1)}</span>
-            <span class="pill ${d.clicheOriginalityBonus >= 5 ? 'pill--ok' : ''}">${ja ? '脱テンプレ' : 'ORIG'} +${d.clicheOriginalityBonus.toFixed(1)}</span>
-            <span class="pill">${ja ? '意味保持' : 'MEANING'} ${Math.round(d.meaningSimilarity * 100)}%</span>
-          </div>
-        `
-        : `
-          <div class="history-metrics">
-            <span class="pill ${d.meaningSimilarity < puzzle.meaningFloor ? 'pill--led' : ''}">${ja ? '意味保持' : 'MEANING'} ${Math.round(d.meaningSimilarity * 100)}% / ${Math.round(puzzle.meaningFloor * 100)}%</span>
-          </div>
-        `;
-
-      const scoreTone = !d.valid
-        ? 'stat-value--led'
-        : d.totalScore >= 75
-          ? 'stat-value--ok'
-          : d.totalScore >= 50
-            ? 'stat-value--warn'
-            : 'stat-value--led';
-
-      return `
-        <article class="${itemClass}">
-          <div class="history-head">
-            <span class="history-title">
-              <span class="led ${statusLed}"></span>
-              ${ja ? `下書き #${d.draftIndex}` : `DRAFT #${d.draftIndex}`}
-              ${statusBadge}
-            </span>
-            <span class="history-score ${scoreTone}">${d.valid ? `${d.totalScore} / 100` : '0 / 100'}</span>
-          </div>
-          <p class="history-text">${escapeHtml(d.text)}</p>
-          ${violationHtml}
-          ${metricsHtml}
-        </article>
-      `;
-    })
-    .join('');
-
   return `
-    <section class="panel">
-      <div class="section-head">
-        <span class="eyebrow">
-          <span class="led led--ok"></span>
-          ${ja ? `下書き (${drafts.length} / ${puzzle.maxDrafts})` : `DRAFTS (${drafts.length} / ${puzzle.maxDrafts})`}
-        </span>
-      </div>
-      <div class="history-list">
-        ${itemsHtml}
-      </div>
-    </section>
+    <div class="history-list">
+      ${ordered
+        .map((d) => {
+          const scoreCls = !d.valid
+            ? 'tone-led'
+            : d.totalScore >= 75
+              ? 'tone-ok'
+              : d.totalScore >= 50
+                ? 'tone-warn'
+                : 'tone-led';
+
+          const metaLine = d.valid
+            ? ja
+              ? `精度 ${d.accuracyScore.toFixed(0)}  手数 +${d.parBonus.toFixed(0)}  脱定型 +${d.clicheOriginalityBonus.toFixed(0)}  意味 ${Math.round(d.meaningSimilarity * 100)}%`
+              : `acc ${d.accuracyScore.toFixed(0)}  par +${d.parBonus.toFixed(0)}  orig +${d.clicheOriginalityBonus.toFixed(0)}  meaning ${Math.round(d.meaningSimilarity * 100)}%`
+            : d.violations.map((v) => v.message).join(' ');
+
+          return `
+            <div class="history-row">
+              <div class="history-head">
+                <span>#${d.draftIndex}</span>
+                <span class="${scoreCls}">${d.valid ? d.totalScore : 0} / 100</span>
+              </div>
+              <p class="history-text">${escapeHtml(d.text)}</p>
+              <div class="${d.valid ? 'history-meta' : 'inline-alert'}">${escapeHtml(metaLine)}</div>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
   `;
 }
 
@@ -219,7 +144,6 @@ export function renderDialsView(container: HTMLElement, opts: DialsViewOptions):
   const draftsUsed = drafts.length;
   const draftsExhausted = draftsUsed >= puzzle.maxDrafts;
   const activeDraftNum = Math.min(draftsUsed + 1, puzzle.maxDrafts);
-  const latest = draftsUsed > 0 ? drafts[draftsUsed - 1] : null;
   const bestValid = drafts
     .filter((d) => d.valid)
     .reduce<DialsDraftResult | null>((best, cur) => (!best || cur.totalScore > best.totalScore ? cur : best), null);
@@ -227,44 +151,12 @@ export function renderDialsView(container: HTMLElement, opts: DialsViewOptions):
   const bannedHtml =
     puzzle.bannedWords.length > 0
       ? `
-        <div class="banned-row">
-          <span class="eyebrow">
-            <span class="led led--led"></span>
-            ${ja ? '禁止語' : 'BANNED WORDS'}
-          </span>
-          ${puzzle.bannedWords
-            .map((w) => `<span class="pill pill--ban pill--sans">${escapeHtml(w)}</span>`)
-            .join('')}
+        <div class="avoid-line">
+          <span class="label-quiet">${ja ? '禁止語' : 'avoid'}</span>
+          ${puzzle.bannedWords.map((w) => `<span class="avoid-term">${escapeHtml(w)}</span>`).join('')}
         </div>
       `
       : '';
-
-  const latestViolationBanner =
-    latest && !latest.valid && latest.violations.length > 0
-      ? `
-        <div class="alert-banner alert-banner--error" role="alert">
-          <span class="led led--led banner-dot"></span>
-          <ul class="banner-list">
-            ${latest.violations.map((v) => `<li>${escapeHtml(v.message)}</li>`).join('')}
-          </ul>
-        </div>
-      `
-      : '';
-
-  const completionBanner = draftsExhausted
-    ? `
-      <div class="alert-banner ${bestValid && bestValid.totalScore >= 70 ? 'alert-banner--ok' : 'alert-banner--warn'}">
-        <span class="led ${bestValid && bestValid.totalScore >= 70 ? 'led--ok' : 'led--warn'} banner-dot"></span>
-        <span>
-          ${
-            ja
-              ? `終了 · 最高 ${bestValid ? `${bestValid.totalScore}/100` : '0/100'}`
-              : `Done · best ${bestValid ? `${bestValid.totalScore}/100` : '0/100'}`
-          }
-        </span>
-      </div>
-    `
-    : '';
 
   const submitLabel = isScoring
     ? !modelReady
@@ -278,112 +170,64 @@ export function renderDialsView(container: HTMLElement, opts: DialsViewOptions):
       ? `計測 #${activeDraftNum}`
       : `draft #${activeDraftNum}`;
 
-  const gaugesHtml = puzzle.dials
-    .map((d) => renderDialGauge(puzzle, d.axisId, d.target, drafts))
-    .join('');
-
   container.innerHTML = `
     <div class="view-root" data-view="dials">
-      <section class="panel scenario-card">
-        <div class="scenario-header">
-          <div>
-            <div class="eyebrow">
-              <span class="led led--warn"></span>
-              ${ja ? '02 · 語調ダイヤル' : '02 · PRAGMATIC DIALS'}
-            </div>
-            <h2 class="view-title">
-              ${ja ? 'ちょうどいい語調に合わせる' : 'Hit the exact vibe'}
-            </h2>
-          </div>
-          <div class="composer-actions">
-            <span class="draft-counter">
-              ${
-                draftsExhausted
-                  ? ja
-                    ? `${draftsUsed}/${puzzle.maxDrafts} · 終了`
-                    : `${draftsUsed}/${puzzle.maxDrafts} · done`
-                  : ja
-                    ? `下書き ${activeDraftNum}/${puzzle.maxDrafts}`
-                    : `draft ${activeDraftNum}/${puzzle.maxDrafts}`
-              }
-            </span>
-            <button type="button" class="btn btn--ghost btn--sm" data-action="new-seed">
-              ${ja ? '↻ 別の問題' : '↻ new'}
-            </button>
-          </div>
-        </div>
-
-        <div class="oled-panel">
-          <div class="eyebrow" style="margin-bottom: 6px;">
-            ${ja ? 'シチュエーション' : 'SCENARIO'}
-          </div>
-          <p class="scenario-prompt">${escapeHtml(puzzle.scenario.prompt)}</p>
-        </div>
-
+      <div class="centroid-hero">
+        <p class="prose">${escapeHtml(puzzle.scenario.prompt)}</p>
         ${bannedHtml}
+      </div>
 
-        <div class="oled-panel">
-          <div class="section-head" style="margin-bottom: 10px;">
-            <span class="eyebrow">
-              <span class="led ${latest?.allWithinTolerance ? 'led--ok' : 'led--warn'}"></span>
-              ${ja ? 'ダイヤル' : 'DIALS'}
-            </span>
-            <span class="mono muted" style="font-size: 10.5px;">
-              ${
-                ja
-                  ? `±${puzzle.toleranceRadius} · 意味保持 ≥${Math.round(puzzle.meaningFloor * 100)}%`
-                  : `±${puzzle.toleranceRadius} · on-topic ≥${Math.round(puzzle.meaningFloor * 100)}%`
-              }
-            </span>
-          </div>
-
-          <div class="dials-rack">
-            ${gaugesHtml}
-          </div>
+      <div class="oled-frame">
+        <div class="dials-rack">
+          ${puzzle.dials.map((d) => renderDialGauge(puzzle, d.axisId, d.target, drafts)).join('')}
         </div>
+      </div>
 
-        ${latestViolationBanner}
-        ${completionBanner}
+      ${
+        draftsExhausted
+          ? `<div class="score-row">
+              <div class="score-main">
+                <span class="score-num ${bestValid && bestValid.totalScore >= 70 ? 'tone-ok' : 'tone-warn'}">${bestValid ? bestValid.totalScore : 0}</span>
+                <span class="score-den">/ 100</span>
+                <span class="score-note">${ja ? '終了' : 'done'}</span>
+              </div>
+              <button type="button" class="txt-btn txt-btn-bright" data-action="new-seed">${ja ? '別の問題' : 'new'}</button>
+            </div>`
+          : `
+            <div class="composer">
+              <textarea
+                class="field-textarea"
+                data-role="dials-input"
+                rows="3"
+                placeholder="${escapeHtml(
+                  ja
+                    ? `返事を書く（${puzzle.budget}文字まで）`
+                    : `draft a reply (max ${puzzle.budget} ${unitLabel})`,
+                )}"
+                ${isScoring ? 'disabled' : ''}
+              >${escapeHtml(draftText)}</textarea>
 
-        <div class="composer-box">
-          <textarea
-            class="dials-textarea"
-            data-role="dials-input"
-            rows="3"
-            placeholder="${escapeHtml(
-              ja
-                ? `返事を書く（${puzzle.budget}文字まで）…`
-                : `Draft a reply (max ${puzzle.budget} words)…`,
-            )}"
-            ${isScoring || draftsExhausted ? 'disabled' : ''}
-          >${escapeHtml(draftText)}</textarea>
+              <div class="composer-foot">
+                <div class="inline-group">
+                  <span class="budget-count" data-role="dials-budget-text">0 / ${puzzle.budget} ${unitLabel}</span>
+                  <span class="dim">${ja ? `下書き ${activeDraftNum}/${puzzle.maxDrafts}` : `draft ${activeDraftNum}/${puzzle.maxDrafts}`}</span>
+                </div>
 
-          <div class="composer-meta">
-            <div class="budget-meter" data-role="dials-budget-meter">
-              <span data-role="dials-budget-text">0 / ${puzzle.budget} ${unitLabel}</span>
-              <span class="budget-meter-bar">
-                <span class="budget-meter-fill" data-role="dials-budget-fill"></span>
-              </span>
+                <div class="inline-group">
+                  <button type="button" class="txt-btn" data-action="new-seed">${ja ? '別の問題' : 'new'}</button>
+                  <button
+                    type="button"
+                    class="submit-btn submit-btn--inline"
+                    data-action="submit-dials"
+                    ${isScoring ? 'disabled' : ''}
+                  >${escapeHtml(submitLabel)}</button>
+                </div>
+              </div>
+
+              <div class="inline-alert hidden" data-role="dials-live-validation" role="status" aria-live="polite"></div>
             </div>
-
-            <div class="composer-actions">
-              <span class="mono dim" style="font-size: 10.5px;">
-                ${ja ? '⌘/Ctrl + Enter で送信' : '⌘/Ctrl + Enter to submit'}
-              </span>
-              <button
-                type="button"
-                class="btn btn--primary"
-                data-action="submit-dials"
-                ${isScoring || draftsExhausted ? 'disabled' : ''}
-              >
-                ${escapeHtml(submitLabel)}
-              </button>
-            </div>
-          </div>
-
-          <div class="validation-banner hidden" data-role="dials-live-validation" role="status" aria-live="polite"></div>
-        </div>
-      </section>
+          `
+      }
 
       ${renderDraftHistory(puzzle, drafts)}
     </div>
@@ -391,96 +235,66 @@ export function renderDialsView(container: HTMLElement, opts: DialsViewOptions):
 
   const textarea = container.querySelector<HTMLTextAreaElement>('[data-role="dials-input"]');
   const submitBtn = container.querySelector<HTMLButtonElement>('[data-action="submit-dials"]');
-  const newSeedBtn = container.querySelector<HTMLButtonElement>('[data-action="new-seed"]');
-  const budgetMeter = container.querySelector<HTMLElement>('[data-role="dials-budget-meter"]');
   const budgetText = container.querySelector<HTMLElement>('[data-role="dials-budget-text"]');
-  const budgetFill = container.querySelector<HTMLElement>('[data-role="dials-budget-fill"]');
   const liveValidation = container.querySelector<HTMLElement>('[data-role="dials-live-validation"]');
 
   const syncLive = (rawText: string): boolean => {
     const { count } = measureLength(rawText, puzzle.lang);
     const hasText = rawText.trim().length > 0;
-    const ratio = Math.min(100, (count / Math.max(1, puzzle.budget)) * 100);
 
     if (budgetText) {
       budgetText.textContent = `${count} / ${puzzle.budget} ${unitLabel}`;
-    }
-    if (budgetFill) {
-      budgetFill.style.width = `${ratio}%`;
-    }
-    if (budgetMeter) {
-      budgetMeter.classList.toggle('budget-meter--over', count > puzzle.budget);
-      budgetMeter.classList.toggle('budget-meter--warn', count <= puzzle.budget && ratio >= 85);
+      budgetText.classList.toggle('is-over', count > puzzle.budget);
     }
 
     const alerts: string[] = [];
     if (count > puzzle.budget) {
       alerts.push(
         ja
-          ? `文字数オーバー（${count}/${puzzle.budget}文字）。`
-          : `Over word budget (${count}/${puzzle.budget} words).`,
+          ? `文字数オーバー（${count}/${puzzle.budget}）。`
+          : `Over budget (${count}/${puzzle.budget}).`,
       );
     }
     const banned = findBlockedTerm(rawText, puzzle.bannedWords, puzzle.lang);
     if (banned) {
-      alerts.push(
-        ja
-          ? `禁止語「${banned}」が含まれています。言い換えてください。`
-          : `Banned word "${banned}" detected. Rephrase without it.`,
-      );
+      alerts.push(ja ? `「${banned}」は使えません。` : `Can’t use "${banned}".`);
     }
 
-    if (textarea) {
-      textarea.classList.toggle('is-invalid', hasText && alerts.length > 0);
-    }
-
+    if (textarea) textarea.classList.toggle('is-invalid', hasText && alerts.length > 0);
     if (liveValidation) {
       if (!hasText || alerts.length === 0) {
-        liveValidation.className = 'validation-banner hidden';
-        liveValidation.innerHTML = '';
+        liveValidation.className = 'inline-alert hidden';
+        liveValidation.textContent = '';
       } else {
-        liveValidation.className = 'validation-banner validation-banner--error';
-        liveValidation.innerHTML = `
-          <span class="led led--led banner-dot"></span>
-          <ul class="banner-list">
-            ${alerts.map((msg) => `<li>${escapeHtml(msg)}</li>`).join('')}
-          </ul>
-        `;
+        liveValidation.className = 'inline-alert';
+        liveValidation.textContent = alerts.join(' ');
       }
     }
 
     const canSubmit = !isScoring && !draftsExhausted && hasText;
-    if (submitBtn) {
-      submitBtn.disabled = !canSubmit;
-    }
+    if (submitBtn) submitBtn.disabled = !canSubmit;
     return canSubmit;
   };
 
   syncLive(draftText);
 
   textarea?.addEventListener('input', () => {
-    const value = textarea.value;
-    opts.onDraftChange(value);
-    syncLive(value);
+    opts.onDraftChange(textarea.value);
+    syncLive(textarea.value);
   });
 
   textarea?.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
-      if (syncLive(textarea.value)) {
-        opts.onSubmit(textarea.value);
-      }
+      if (syncLive(textarea.value)) opts.onSubmit(textarea.value);
     }
   });
 
   submitBtn?.addEventListener('click', () => {
-    if (!textarea) return;
-    if (syncLive(textarea.value)) {
-      opts.onSubmit(textarea.value);
-    }
+    if (textarea && syncLive(textarea.value)) opts.onSubmit(textarea.value);
   });
 
-  newSeedBtn?.addEventListener('click', () => {
-    opts.onNewSeed();
+  container.querySelectorAll<HTMLButtonElement>('[data-action="new-seed"]').forEach((btn) => {
+    btn.addEventListener('click', () => opts.onNewSeed());
   });
 }
