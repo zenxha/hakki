@@ -175,6 +175,10 @@ fn vnoise(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+  // Compute screen-space world derivatives in uniform control flow for faceted crystal shading
+  let dpx = dpdx(in.worldPos);
+  let dpy = dpdy(in.worldPos);
+
   let inst = instances[in.instIdx];
   let n = normalize(in.normal);
   let sun = normalize(frame.sunDir.xyz);
@@ -254,6 +258,66 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let glow = inst.colorGlow.rgb * glowMask * inst.colorGlow.w * night + veinGlow * night;
 
   var col = litBase + glow;
+
+  // Crystalline optical shading for Crystal Spires (kind == 1):
+  // razor-crisp planar facets, Schlick Fresnel glass reflection, prismatic dispersion,
+  // subsurface internal glow, and sharp sun + lantern facet glints!
+  if (kindId(kind) == 1u) {
+    let viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
+    // Planar face normal from screen-space worldPos derivatives for razor-sharp crystal facets
+    var flatN = normalize(cross(dpx, dpy) + vec3<f32>(0.0, 0.00001, 0.0));
+    if (dot(flatN, n) < 0.0) {
+      flatN = -flatN;
+    }
+    let cn = normalize(mix(n, flatN, 0.88));
+    let ndv = clamp(dot(cn, viewDir), 0.0, 1.0);
+    let fresnel = 0.10 + 0.90 * pow(1.0 - ndv, 3.4);
+
+    // Prismatic chromatic dispersion across grazing facet angles
+    let prismPhase = ndv * 0.95 + in.tipMask * 0.45 + dot(cn, vec3<f32>(0.35, 0.55, 0.25)) * 0.65;
+    let prismRgb = 0.5 + 0.5 * cos(6.28318 * (prismPhase + vec3<f32>(0.0, 0.33, 0.67)));
+
+    // Internal lattice refraction striations & deeper translucent core
+    let lattice = vnoise(in.worldPos.xz * 4.8 + vec2<f32>(in.worldPos.y * 3.2, -in.worldPos.y * 2.4));
+    let cleavage = 0.62 + 0.38 * smoothstep(0.25, 0.85, lattice);
+    let deepTint = inst.colorGlow.rgb * vec3<f32>(0.55, 0.72, 0.92);
+    let tipTrans = mix(deepTint, mix(inst.colorGlow.rgb, vec3<f32>(0.92, 0.98, 1.0), 0.42), in.tipMask);
+
+    // Sharp sun facet specular + backlit subsurface transmission
+    let cNdl = max(dot(cn, sun), 0.0);
+    let halfSun = normalize(sun + viewDir);
+    let sunSpec = pow(max(dot(cn, halfSun), 0.0), 116.0) * (0.85 + 0.95 * dayFactor) * mix(1.0, shadow, dayFactor);
+    let backTrans = pow(max(dot(viewDir, -sun), 0.0), 3.0) * (0.28 + 0.55 * in.tipMask) * dayFactor * waterLightAtten;
+
+    // Sharp sparkling lantern facet glints inside dark caves & at night
+    var lanternSpec = vec3<f32>(0.0);
+    if (frame.lanternLight.w > 0.01) {
+      let toL = frame.lanternLight.xyz - in.worldPos;
+      let dL = length(toL);
+      let lDir = toL / max(0.001, dL);
+      let halfL = normalize(lDir + viewDir);
+      let lAtten = frame.lanternLight.w / (1.0 + dL * dL * 0.009 + dL * 0.03);
+      let lRange = 1.0 - smoothstep(32.0, 58.0, dL);
+      let lGlint = pow(max(dot(cn, halfL), 0.0), 84.0) * 2.35 + pow(max(dot(viewDir, -lDir), 0.0), 2.5) * 0.45;
+      lanternSpec = mix(vec3<f32>(1.0, 0.84, 0.52), prismRgb, 0.28) * lGlint * lAtten * lRange;
+    }
+
+    // Sky/cave environment mirror tint on grazing facets
+    let reflEnv = mix(
+      vec3<f32>(0.10, 0.18, 0.30),
+      vec3<f32>(0.76, 0.92, 1.0),
+      dayFactor * (0.45 + 0.55 * clamp(cn.y * 0.5 + 0.5, 0.0, 1.0))
+    ) * waterLightAtten;
+    let glassEdge = mix(reflEnv, prismRgb, 0.42) * fresnel * (0.65 + 0.45 * dayFactor);
+
+    // Luminous crystalline core (glows gently in dark caves & night, crisp & gem-like in daylight)
+    let corePulse = 0.88 + 0.12 * sin(frame.cameraPos.w * 2.1 + inst.extra.y * 4.0 + in.worldPos.y * 1.4);
+    let innerGlow = mix(inst.colorGlow.rgb, prismRgb, 0.18) * (0.24 + 0.76 * in.tipMask) * inst.colorGlow.w * cleavage * corePulse * (0.72 + 0.55 * night);
+
+    let facetDiffuse = tipTrans * cleavage * (ambient * 0.85 + vec3<f32>(0.95, 0.98, 1.0) * cNdl * dayFactor * waterLightAtten * mix(1.0, shadow, dayFactor) * 0.72 + lanternContrib * 0.85);
+    let sunGlintCol = mix(vec3<f32>(1.0, 0.99, 0.96), prismRgb, 0.25) * sunSpec * waterLightAtten;
+    col = facetDiffuse + tipTrans * backTrans + glassEdge + sunGlintCol + lanternSpec + innerGlow;
+  }
   if (in.worldPos.y < 0.0) {
     let t = frame.cameraPos.w;
     let caustic = pow(max(0.0001, 0.5 + 0.5 * sin(in.worldPos.x * 1.4 + t * 2.1) * cos(in.worldPos.z * 1.4 - t * 1.7)), 3.0);

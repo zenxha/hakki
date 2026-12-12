@@ -5,11 +5,11 @@ function randRange(rng: () => number, min: number, max: number): number {
   return min + rng() * (max - min);
 }
 
-export const MICRO_SPECIES_COUNT = 8;
+export const MICRO_SPECIES_COUNT = 6;
 export const MICRO_SPECIES_FLOATS = 32; // 8 x vec4<f32> = 128 bytes per species
 export const MICRO_SPECIES_BYTES = MICRO_SPECIES_FLOATS * 4;
 
-export type MicroDomain = 0 | 1 | 2; // 0 = aerial, 1 = terrestrial (land), 2 = aquatic
+export type MicroDomain = 0 | 2; // 0 = aerial, 2 = aquatic (no land micro-fauna)
 
 export interface MicroSpeciesSpec {
   domain: MicroDomain;
@@ -25,12 +25,12 @@ export interface MicroSpeciesSpec {
   span: number;
   chord: number;
   sweep: number;
-  pairMode: number; // 0, 1, or 2 (meaning depends on domain)
+  pairMode: number; // 0: drifter/medusa, 1: single-wing/dart-swimmer, 2: double-wing/micro-ray
   baseSpeed: number;
   flapFreq: number;
   flapAmp: number;
   dartiness: number;
-  activity: number; // -1 = nocturnal, 0 = all-day, 1 = diurnal
+  activity: number; // -1 = rare nocturnal glowing only, 1 = diurnal
   lanternAffinity: number;
   altPref: number;
   schooling: number;
@@ -74,8 +74,9 @@ const BIOME_HUE_ANCHORS: Record<BiomeId, [number, number]> = {
 };
 
 /**
- * Procedurally generates a region- and biome-specific palette of 8 unique micro-fauna species
- * spanning aerial (3), terrestrial/land (3), and aquatic (2) niches — zero hardcoded Earth presets.
+ * Procedurally generates 6 region-specific aerial & aquatic micro-species (no land micro-fauna).
+ * Indices 0..2: diurnal aerial | Index 3: rare nocturnal glowing aerial
+ * Index 4: diurnal aquatic | Index 5: rare nocturnal / deep-sea glowing aquatic
  */
 export function generateRegionalMicroSpecies(
   worldSeed: number,
@@ -87,57 +88,39 @@ export function generateRegionalMicroSpecies(
   const rng = createRng(Math.floor(seedFloat * 0x7fffffff) ^ (worldSeed * 1664525));
   const [anchorA, anchorB] = BIOME_HUE_ANCHORS[biome];
 
-  // 3 aerial, 3 terrestrial (land), 2 aquatic
-  const domains: MicroDomain[] = [0, 0, 0, 1, 1, 1, 2, 2];
+  const domains: MicroDomain[] = [0, 0, 0, 0, 2, 2];
   const specs: MicroSpeciesSpec[] = [];
 
   for (let i = 0; i < MICRO_SPECIES_COUNT; i++) {
     const domain = domains[i];
+    const nocturnal = i === 3 || i === 5;
+    const activity = nocturnal ? -1 : 1;
+
     const baseHue = (i % 2 === 0 ? anchorA : anchorB) + randRange(rng, -0.18, 0.18);
     const accentShift = rng() < 0.5 ? randRange(rng, 0.08, 0.22) : randRange(rng, 0.42, 0.58);
-    const glowHue = baseHue + randRange(rng, -0.12, 0.28);
+    const glowHue = baseHue + randRange(rng, -0.10, 0.26);
 
-    // Guarantee rich day/night variety in aerial & land domains
-    let activity = 0;
-    if (domain === 0) {
-      activity = i === 0 ? 1 : i === 1 ? -1 : rng() < 0.5 ? 1 : 0;
-    } else if (domain === 1) {
-      activity = i === 3 ? 1 : i === 4 ? 0 : rng() < 0.65 ? -1 : 0;
-    } else {
-      activity = 0; // Aquatic micro-fauna active across day & night
-    }
+    // At night ONLY glowing nocturnal micro-fauna appear; daytime micro-fauna are mostly non-emissive
+    const glowStrength = nocturnal
+      ? randRange(rng, 1.55, 2.55)
+      : domain === 2
+        ? randRange(rng, 0.08, 0.22)
+        : randRange(rng, 0.0, 0.06);
+    const blinkFreq = nocturnal && rng() < 0.65 ? randRange(rng, 1.3, 3.8) : 0.0;
 
-    const nocturnal = activity < -0.5;
-    const isBiolum = nocturnal ? rng() < 0.88 : domain === 2 ? rng() < 0.55 : rng() < 0.26;
-    const glowStrength = isBiolum
-      ? nocturnal
-        ? randRange(rng, 1.15, 2.25)
-        : randRange(rng, 0.32, 0.95)
-      : randRange(rng, 0.0, 0.12);
-    const blinkFreq = isBiolum && rng() < 0.58 ? randRange(rng, 1.4, 4.6) : 0.0;
-
-    const colorA = hslToRgb(
-      baseHue,
-      randRange(rng, 0.45, 0.88),
-      domain === 1 ? randRange(rng, 0.26, 0.58) : randRange(rng, 0.35, 0.66),
-    );
-    const colorB = hslToRgb(
-      baseHue + accentShift,
-      randRange(rng, 0.55, 0.96),
-      randRange(rng, 0.46, 0.78),
-    );
-    const glowColor = hslToRgb(glowHue, randRange(rng, 0.78, 1.0), randRange(rng, 0.58, 0.76));
+    const colorA = hslToRgb(baseHue, randRange(rng, 0.48, 0.88), randRange(rng, 0.34, 0.64));
+    const colorB = hslToRgb(baseHue + accentShift, randRange(rng, 0.55, 0.96), randRange(rng, 0.48, 0.78));
+    const glowColor = hslToRgb(glowHue, randRange(rng, 0.82, 1.0), randRange(rng, 0.60, 0.78));
 
     if (domain === 0) {
-      // Aerial procedural micro-fauna: 0 = floating drifter/orb, 1 = single-wing skimmer, 2 = double-wing flier
-      const pairMode = i === 0 ? (rng() < 0.5 ? 2 : 1) : i === 1 ? (rng() < 0.4 ? 0 : 2) : Math.floor(rng() * 3);
+      const pairMode = i === 0 ? (rng() < 0.5 ? 2 : 1) : nocturnal ? (rng() < 0.45 ? 0 : 2) : Math.floor(rng() * 3);
       const sleek = rng() < 0.45;
       specs.push({
         domain,
         colorA,
         colorB,
         glowColor,
-        sizeScale: randRange(rng, 0.09, 0.19),
+        sizeScale: nocturnal ? randRange(rng, 0.09, 0.15) : randRange(rng, 0.09, 0.18),
         glowStrength,
         bodyWidth: pairMode === 0 ? randRange(rng, 0.34, 0.55) : sleek ? randRange(rng, 0.10, 0.20) : randRange(rng, 0.18, 0.32),
         bodyHeight: pairMode === 0 ? randRange(rng, 0.30, 0.50) : randRange(rng, 0.10, 0.24),
@@ -147,64 +130,28 @@ export function generateRegionalMicroSpecies(
         chord: sleek ? randRange(rng, 0.24, 0.52) : randRange(rng, 0.52, 1.02),
         sweep: randRange(rng, -0.28, 0.52),
         pairMode,
-        baseSpeed: pairMode === 0 ? randRange(rng, 0.7, 1.5) : randRange(rng, 1.5, 4.9),
-        flapFreq: pairMode === 0 ? randRange(rng, 3.0, 7.5) : sleek ? randRange(rng, 22.0, 38.0) : randRange(rng, 9.0, 20.0),
-        flapAmp: pairMode === 0 ? randRange(rng, 0.22, 0.48) : sleek ? randRange(rng, 0.38, 0.68) : randRange(rng, 0.72, 1.22),
+        baseSpeed: pairMode === 0 ? randRange(rng, 0.65, 1.4) : randRange(rng, 1.5, 4.6),
+        flapFreq: pairMode === 0 ? randRange(rng, 3.0, 7.0) : sleek ? randRange(rng, 22.0, 36.0) : randRange(rng, 9.0, 20.0),
+        flapAmp: pairMode === 0 ? randRange(rng, 0.22, 0.48) : sleek ? randRange(rng, 0.38, 0.68) : randRange(rng, 0.72, 1.18),
         dartiness: randRange(rng, 0.0, 1.0),
         activity,
-        lanternAffinity: nocturnal ? randRange(rng, 0.45, 1.0) : randRange(rng, 0.0, 0.35),
-        altPref: randRange(rng, 1.1, 7.2),
-        schooling: randRange(rng, 0.1, 0.85),
+        lanternAffinity: nocturnal ? randRange(rng, 0.62, 1.0) : randRange(rng, 0.0, 0.15),
+        altPref: randRange(rng, 1.2, 7.5),
+        schooling: randRange(rng, 0.1, 0.8),
         blinkFreq,
         hopHeight: 0,
         undulateAmp: pairMode === 0 ? randRange(rng, 0.15, 0.42) : randRange(rng, 0.0, 0.14),
         fleeRadius: randRange(rng, 2.8, 5.0),
       });
-    } else if (domain === 1) {
-      // Terrestrial (land) procedural micro-fauna:
-      // pairMode 0 = undulating ground crawler/grub, 1 = spring-legged hopper, 2 = multi-legged scuttler
-      const pairMode = i - 3; // Ensures each region has a crawler, a hopper, AND a scuttler!
-      const isHopper = pairMode === 1;
-      const isCrawler = pairMode === 0;
-      specs.push({
-        domain,
-        colorA,
-        colorB,
-        glowColor,
-        sizeScale: randRange(rng, 0.09, 0.18),
-        glowStrength,
-        bodyWidth: isCrawler ? randRange(rng, 0.16, 0.30) : randRange(rng, 0.26, 0.50),
-        bodyHeight: isCrawler ? randRange(rng, 0.14, 0.28) : randRange(rng, 0.22, 0.46),
-        bodyLength: isCrawler ? randRange(rng, 1.15, 1.85) : randRange(rng, 0.68, 1.18),
-        tailScale: isCrawler ? randRange(rng, 0.45, 0.95) : randRange(rng, 0.25, 0.88),
-        span: isCrawler ? randRange(rng, 0.22, 0.45) : randRange(rng, 0.58, 1.05),
-        chord: randRange(rng, 0.20, 0.45),
-        sweep: randRange(rng, -0.35, 0.35),
-        pairMode,
-        baseSpeed: isCrawler ? randRange(rng, 0.65, 1.45) : isHopper ? randRange(rng, 1.4, 2.8) : randRange(rng, 1.8, 3.8),
-        flapFreq: isCrawler ? randRange(rng, 5.0, 10.0) : isHopper ? randRange(rng, 2.2, 4.4) : randRange(rng, 16.0, 28.0),
-        flapAmp: isCrawler ? randRange(rng, 0.25, 0.55) : randRange(rng, 0.45, 0.95),
-        dartiness: isCrawler ? randRange(rng, 0.0, 0.25) : randRange(rng, 0.35, 0.95),
-        activity,
-        lanternAffinity: nocturnal ? randRange(rng, 0.25, 0.8) : randRange(rng, 0.0, 0.15),
-        altPref: 0.0, // Grounded directly on terrain heightfield
-        schooling: randRange(rng, 0.05, 0.55),
-        blinkFreq,
-        hopHeight: isHopper ? randRange(rng, 0.42, 1.15) : 0.0,
-        undulateAmp: isCrawler ? randRange(rng, 0.32, 0.62) : randRange(rng, 0.04, 0.16),
-        fleeRadius: randRange(rng, 3.2, 5.6),
-      });
     } else {
-      // Aquatic procedural micro-fauna:
-      // pairMode 0 = pulsing micro-medusa/drifter, 1 = sleek dart-swimmer, 2 = broad-finned micro-ray/shoaler
-      const pairMode = i === 6 ? (rng() < 0.6 ? 1 : 2) : rng() < 0.45 ? 0 : 2;
+      const pairMode = nocturnal ? (rng() < 0.55 ? 0 : 2) : rng() < 0.55 ? 1 : 2;
       specs.push({
         domain,
         colorA,
         colorB,
         glowColor,
-        sizeScale: randRange(rng, 0.10, 0.19),
-        glowStrength: Math.max(glowStrength, randRange(rng, 0.18, 0.72)),
+        sizeScale: randRange(rng, 0.10, 0.18),
+        glowStrength,
         bodyWidth: pairMode === 2 ? randRange(rng, 0.34, 0.58) : randRange(rng, 0.16, 0.30),
         bodyHeight: pairMode === 0 ? randRange(rng, 0.38, 0.62) : randRange(rng, 0.24, 0.48),
         bodyLength: pairMode === 0 ? randRange(rng, 0.62, 0.98) : randRange(rng, 0.95, 1.55),
@@ -218,9 +165,9 @@ export function generateRegionalMicroSpecies(
         flapAmp: randRange(rng, 0.35, 0.85),
         dartiness: randRange(rng, 0.1, 0.75),
         activity,
-        lanternAffinity: randRange(rng, 0.15, 0.75),
-        altPref: randRange(rng, 0.8, 5.8), // Preferred depth below WATER_LEVEL
-        schooling: pairMode === 0 ? randRange(rng, 0.15, 0.45) : randRange(rng, 0.55, 0.98),
+        lanternAffinity: nocturnal ? randRange(rng, 0.35, 0.85) : 0.0,
+        altPref: randRange(rng, 0.9, 6.2),
+        schooling: pairMode === 0 ? randRange(rng, 0.15, 0.45) : randRange(rng, 0.55, 0.95),
         blinkFreq,
         hopHeight: 0,
         undulateAmp: randRange(rng, 0.22, 0.52),

@@ -148,11 +148,89 @@ export function createFloraMeshes(device: GPUDevice): Record<FloraKind, FloraMes
   buildConeOrCylinder(mushV, mushI, 10, 1.45, 0.95, 1.95, 0.55, 0.7, 1.0);
   buildConeOrCylinder(mushV, mushI, 10, 1.95, 0.55, 2.15, 0.02, 1.0, 1.0);
 
-  // 1: Crystal Spire
+  // Helper for flat-faceted hexagonal crystal shards (true planar per-face normals!)
+  const addCrystalShard = (
+    verts: number[],
+    idxs: number[],
+    ox: number,
+    oy: number,
+    oz: number,
+    tiltX: number,
+    tiltZ: number,
+    sides: number,
+    rBase: number,
+    rShoulder: number,
+    hShoulder: number,
+    hTip: number,
+    rotOffset: number,
+  ) => {
+    const tiltLen = Math.hypot(tiltX, 1, tiltZ) || 1;
+    const ux = tiltX / tiltLen;
+    const uy = 1 / tiltLen;
+    const uz = tiltZ / tiltLen;
+    // Orthonormal basis around shard axis
+    const txLen = Math.hypot(uy, -ux) || 1;
+    const tx = uy / txLen;
+    const ty = -ux / txLen;
+    const tz = 0;
+    const bx = uy * tz - uz * ty;
+    const by = uz * tx - ux * tz;
+    const bz = ux * ty - uy * tx;
+
+    const toWorld = (lx: number, ly: number, lz: number): [number, number, number] => [
+      ox + tx * lx + ux * ly + bx * lz,
+      oy + ty * lx + uy * ly + by * lz,
+      oz + tz * lx + uz * ly + bz * lz,
+    ];
+
+    const pushFlatTri = (
+      p0: [number, number, number],
+      p1: [number, number, number],
+      p2: [number, number, number],
+      t0: number,
+      t1: number,
+      t2: number,
+    ) => {
+      const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+      const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nx /= nLen; ny /= nLen; nz /= nLen;
+      const base = verts.length / 7;
+      verts.push(p0[0], p0[1], p0[2], nx, ny, nz, t0);
+      verts.push(p1[0], p1[1], p1[2], nx, ny, nz, t1);
+      verts.push(p2[0], p2[1], p2[2], nx, ny, nz, t2);
+      idxs.push(base, base + 1, base + 2);
+    };
+
+    const tipPt = toWorld(0, hTip, 0);
+    for (let s = 0; s < sides; s++) {
+      const a0 = rotOffset + (s / sides) * Math.PI * 2;
+      const a1 = rotOffset + ((s + 1) / sides) * Math.PI * 2;
+      // Asymmetric hexagonal crystal prism radius variation
+      const rMod0 = 0.88 + 0.22 * ((s % 2) === 0 ? 1 : 0);
+      const rMod1 = 0.88 + 0.22 * (((s + 1) % 2) === 0 ? 1 : 0);
+      const b0 = toWorld(Math.cos(a0) * rBase * rMod0, 0, Math.sin(a0) * rBase * rMod0);
+      const b1 = toWorld(Math.cos(a1) * rBase * rMod1, 0, Math.sin(a1) * rBase * rMod1);
+      const s0 = toWorld(Math.cos(a0) * rShoulder * rMod0, hShoulder, Math.sin(a0) * rShoulder * rMod0);
+      const s1 = toWorld(Math.cos(a1) * rShoulder * rMod1, hShoulder, Math.sin(a1) * rShoulder * rMod1);
+      // Prism wall quad (2 flat-faceted triangles)
+      pushFlatTri(b0, b1, s1, 0.08, 0.08, 0.72);
+      pushFlatTri(b0, s1, s0, 0.08, 0.72, 0.72);
+      // Terminated pyramidal apex facet
+      pushFlatTri(s0, s1, tipPt, 0.72, 0.72, 1.0);
+    }
+  };
+
+  // 1: Faceted Hexagonal Crystal Cluster (main prismatic spire + 3 angled daughter shards)
   const crysV: number[] = [];
   const crysI: number[] = [];
-  buildConeOrCylinder(crysV, crysI, 5, 0, 0.42, 2.2, 0.28, 0.1, 0.7);
-  buildConeOrCylinder(crysV, crysI, 5, 2.2, 0.28, 2.85, 0.01, 0.7, 1.0);
+  addCrystalShard(crysV, crysI, 0, -0.05, 0, 0.06, -0.04, 6, 0.42, 0.34, 2.15, 2.95, 0.15);
+  addCrystalShard(crysV, crysI, 0.34, -0.05, 0.18, 0.42, 0.24, 6, 0.26, 0.21, 1.35, 1.92, 0.7);
+  addCrystalShard(crysV, crysI, -0.30, -0.05, 0.22, -0.36, 0.32, 6, 0.24, 0.19, 1.15, 1.68, 1.35);
+  addCrystalShard(crysV, crysI, -0.10, -0.05, -0.34, -0.18, -0.44, 5, 0.21, 0.16, 0.92, 1.38, 2.1);
 
   // 2: Coastal Reed Cluster
   const reedV: number[] = [];

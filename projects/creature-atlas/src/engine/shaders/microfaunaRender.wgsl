@@ -55,16 +55,20 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
   let toAgent = a.pos.xyz - frame.cameraPos.xyz;
   let dist = length(toAgent);
 
-  // Activity cycle visibility (diurnal, nocturnal, or all-day)
-  let dayFactor = smoothstep(-0.08, 0.22, frame.sunDir.y);
-  let nightFactor = 1.0 - smoothstep(-0.05, 0.20, frame.sunDir.y);
+  // Activity cycle visibility: diurnal species vanish completely at night; only rare glowing species appear at night
+  let dayFactor = smoothstep(0.0, 0.24, frame.sunDir.y);
+  let nightFactor = 1.0 - smoothstep(-0.04, 0.14, frame.sunDir.y);
   let act = sp.niche.x;
   var timeVis = 1.0;
   if (act > 0.5) {
     timeVis = dayFactor;
   } else if (act < -0.5) {
-    let nearLantern = select(0.0, 0.55 * sp.niche.y, frame.lanternLight.w > 0.1 && length(a.pos.xyz - frame.lanternLight.xyz) < 12.0);
-    timeVis = clamp(nightFactor + nearLantern, 0.0, 1.0);
+    if (domain == 2u) {
+      // Nocturnal OR deep-sea glowing aquatic micro-fauna
+      timeVis = max(nightFactor, smoothstep(-8.0, -18.0, a.pos.y));
+    } else {
+      timeVis = nightFactor;
+    }
   }
 
   let distVis = smoothstep(0.45, 1.4, dist) * (1.0 - smoothstep(24.0, 36.0, dist));

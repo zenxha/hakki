@@ -189,7 +189,19 @@ export function evaluateCaveSystemSDF(x: number, y: number, z: number, sys: Cave
   }
 
   for (let i = 0; i < sys.tunnels.length; i++) {
-    const res = evalTunnelVoid(x, y, z, sys.tunnels[i]);
+    const t = sys.tunnels[i];
+    const rMax = Math.max(t.rA, t.rB) + 4.5;
+    if (
+      x < Math.min(t.ax, t.bx) - rMax ||
+      x > Math.max(t.ax, t.bx) + rMax ||
+      z < Math.min(t.az, t.bz) - rMax ||
+      z > Math.max(t.az, t.bz) + rMax ||
+      y < Math.min(t.ay, t.by) - 4.5 ||
+      y > Math.max(t.ay + t.hA, t.by + t.hB) + 4.5
+    ) {
+      continue;
+    }
+    const res = evalTunnelVoid(x, y, z, t);
     if (res.dist < rawBestVoid) {
       rawBestVoid = res.dist;
       bestFloorDist = res.floorDist;
@@ -576,9 +588,127 @@ function buildSeaGrotto(
       x: cx + Math.cos(da) * dr,
       y: floorY,
       z: cz + Math.sin(da) * dr,
-      kind: 'coral',
+      kind: i % 3 === 0 ? 'crystal' : 'coral',
       scale: 0.9 + rng() * 0.8,
     });
+  }
+
+  // Occasional deep ocean cave delve (~48% of sea caves): plunges 38-72m deeper into an abyssal reef vault
+  if (rng() < 0.48 && floorY > -76) {
+    let curX = cx;
+    let curY = floorY;
+    let curZ = cz;
+    let heading = baseAngle + Math.PI * 0.5 * (rng() < 0.5 ? 1 : -1) + (rng() - 0.5) * 0.7;
+    const stages = 2 + (rng() < 0.55 ? 1 : 0);
+
+    for (let st = 0; st < stages; st++) {
+      const segLen = 19 + rng() * 11;
+      const dropY = 4.2 + rng() * 5.0;
+      const nextX = curX + Math.cos(heading) * segLen;
+      const nextZ = curZ + Math.sin(heading) * segLen;
+      const nextSurf = sampleTerrain(nextX, nextZ, worldSeed).height;
+      const nextY = clamp(curY - dropY, -96, Math.min(curY - 2.5, nextSurf - 7.5));
+      if (nextY < -96 || nextSurf - nextY < 6.8) break;
+
+      const tunR = 4.4 + rng() * 1.6;
+      const tunH = 5.6 + rng() * 2.0;
+      addCurvedPath(
+        tunnels,
+        curX,
+        curY,
+        curZ,
+        nextX,
+        nextY,
+        nextZ,
+        (rng() - 0.5) * 8.5,
+        tunR,
+        tunR * 0.96,
+        tunH,
+        tunH,
+        4,
+      );
+
+      // Trail crystals/corals along the deep swim tunnel
+      decorSpots.push({
+        x: (curX + nextX) * 0.5 + (rng() - 0.5) * 2.0,
+        y: (curY + nextY) * 0.5,
+        z: (curZ + nextZ) * 0.5 + (rng() - 0.5) * 2.0,
+        kind: st % 2 === 0 ? 'crystal' : 'coral',
+        scale: 0.95 + rng() * 0.75,
+      });
+
+      const isFinal = st === stages - 1;
+      const vaultR = isFinal ? 10.5 + rng() * 4.5 : 7.2 + rng() * 2.6;
+      const vaultH = Math.min(Math.max(7.2, nextSurf - nextY - 2.4), isFinal ? 10.5 + rng() * 4.0 : 7.8 + rng() * 2.4);
+      const vRot = rng() * Math.PI * 2;
+      chambers.push({
+        cx: nextX,
+        floorY: nextY,
+        cz: nextZ,
+        rx: vaultR,
+        rz: vaultR * (0.8 + rng() * 0.28),
+        domeH: vaultH,
+        cosRot: Math.cos(vRot),
+        sinRot: Math.sin(vRot),
+        openSky: false,
+      });
+
+      if (isFinal) {
+        for (let p = 0; p < 2; p++) {
+          const pa = heading + 1.1 + p * 2.6;
+          pillars.push({
+            px: nextX + Math.cos(pa) * (vaultR * 0.42),
+            pz: nextZ + Math.sin(pa) * (vaultR * 0.42),
+            y0: nextY - 0.5,
+            y1: nextY + vaultH + 0.5,
+            radius: 1.5 + rng() * 0.85,
+          });
+        }
+        // Optional deep exit chimney / side opening onto a deeper ocean wall if nearby seabed drops
+        for (let dTry = 0; dTry < 6; dTry++) {
+          const eAng = heading + (dTry - 2.5) * 0.55;
+          const ex = nextX + Math.cos(eAng) * 22;
+          const ez = nextZ + Math.sin(eAng) * 22;
+          const eh = sampleTerrain(ex, ez, worldSeed).height;
+          if (eh < nextY + 6.5 && eh > -104) {
+            addCurvedPath(
+              tunnels,
+              nextX,
+              nextY,
+              nextZ,
+              ex + Math.cos(eAng) * 6,
+              Math.min(WATER_LEVEL - 4.0, eh - 0.6),
+              ez + Math.sin(eAng) * 6,
+              (rng() - 0.5) * 5.0,
+              4.4,
+              5.4,
+              5.6,
+              6.6,
+              3,
+            );
+            break;
+          }
+        }
+      }
+
+      const dCount = isFinal ? 8 : 4;
+      for (let d = 0; d < dCount; d++) {
+        const da = rng() * Math.PI * 2;
+        const dr = 2.2 + rng() * (vaultR - 3.0);
+        decorSpots.push({
+          x: nextX + Math.cos(da) * dr,
+          y: nextY,
+          z: nextZ + Math.sin(da) * dr,
+          kind: d % 2 === 0 ? 'crystal' : 'coral',
+          scale: 0.9 + rng() * 0.95,
+        });
+      }
+
+      curX = nextX;
+      curY = nextY;
+      curZ = nextZ;
+      heading += (rng() < 0.5 ? 1 : -1) * (0.45 + rng() * 0.55);
+    }
   }
 
   return finalizeBounds({
@@ -1082,6 +1212,127 @@ function buildLandCave(
     populateChamberDecor(cx, chamberFloorY, cz, hubR * 0.85, 6);
   }
 
+  // Occasional deep subterranean delve (~44% of land caves): extends 42-78m deeper into the mountain
+  // with an intermediate gallery and a deep crystalline vault (dry highland OR flooded subterranean grotto!)
+  if (rng() < 0.44) {
+    // Pick the direction with thickest rock cover away from the primary entrance
+    let bestHeading = primaryFlank.angle + Math.PI;
+    let bestCover = -Infinity;
+    for (let k = 0; k < 6; k++) {
+      const ang = primaryFlank.angle + Math.PI + (k - 2.5) * 0.52;
+      const h25 = sampleTerrain(cx + Math.cos(ang) * 26, cz + Math.sin(ang) * 26, worldSeed).height;
+      const h50 = sampleTerrain(cx + Math.cos(ang) * 50, cz + Math.sin(ang) * 50, worldSeed).height;
+      const score = h25 + h50 * 0.85;
+      if (score > bestCover) {
+        bestCover = score;
+        bestHeading = ang;
+      }
+    }
+
+    const wantWetBottom = rng() < 0.45;
+    let curX = cx;
+    let curY = chamberFloorY;
+    let curZ = cz;
+    let heading = bestHeading;
+    const stages = 2 + (rng() < 0.48 ? 1 : 0);
+
+    for (let st = 0; st < stages; st++) {
+      const segLen = 20 + rng() * 9;
+      const nextX = curX + Math.cos(heading) * segLen;
+      const nextZ = curZ + Math.sin(heading) * segLen;
+      const nextSurf = sampleTerrain(nextX, nextZ, worldSeed).height;
+
+      const isFinal = st === stages - 1;
+      // Gentle walkable descent <= 14 deg (~0.24 * segLen) so player can walk all the way down AND back out!
+      const maxDrop = segLen * 0.24;
+      const desiredDrop = isFinal && wantWetBottom
+        ? Math.min(maxDrop, Math.max(2.6, curY - (WATER_LEVEL - 2.6)))
+        : Math.min(maxDrop, 2.2 + rng() * 2.4);
+      const minFloorAllowed = isFinal && wantWetBottom ? WATER_LEVEL - 4.2 : WATER_LEVEL + 1.8;
+      const nextY = clamp(curY - desiredDrop, minFloorAllowed, nextSurf - 8.2);
+
+      // Ensure thick rock ceiling so deep delve stays genuinely subterranean
+      if (nextSurf - nextY < 8.2) break;
+
+      const tunR = 3.7 + rng() * 1.1;
+      const tunH = 5.0 + rng() * 1.3;
+      addCurvedPath(
+        tunnels,
+        curX,
+        curY,
+        curZ,
+        nextX,
+        nextY,
+        nextZ,
+        (rng() - 0.5) * 7.5,
+        tunR,
+        tunR * 0.95,
+        tunH,
+        tunH,
+        4,
+      );
+
+      // Glowing breadcrumb crystals/mushrooms along the deep descent
+      decorSpots.push({
+        x: (curX + nextX) * 0.5 + (rng() - 0.5) * 1.6,
+        y: (curY + nextY) * 0.5,
+        z: (curZ + nextZ) * 0.5 + (rng() - 0.5) * 1.6,
+        kind: 'crystal',
+        scale: 0.72 + rng() * 0.55,
+      });
+
+      const chR = isFinal ? 9.5 + rng() * 4.2 : 6.6 + rng() * 2.2;
+      const chH = Math.min(nextSurf - nextY - 2.4, isFinal ? 9.8 + rng() * 4.2 : 7.2 + rng() * 2.4);
+      const vRot = rng() * Math.PI * 2;
+      chambers.push({
+        cx: nextX,
+        floorY: nextY,
+        cz: nextZ,
+        rx: chR,
+        rz: chR * (0.82 + rng() * 0.26),
+        domeH: chH,
+        cosRot: Math.cos(vRot),
+        sinRot: Math.sin(vRot),
+        openSky: false,
+      });
+
+      if (isFinal) {
+        const pCount = 1 + (rng() < 0.65 ? 1 : 0);
+        for (let p = 0; p < pCount; p++) {
+          const pa = heading + 1.0 + p * 2.4;
+          pillars.push({
+            px: nextX + Math.cos(pa) * (chR * 0.44),
+            pz: nextZ + Math.sin(pa) * (chR * 0.44),
+            y0: nextY - 0.5,
+            y1: nextY + chH + 0.5,
+            radius: 1.4 + rng() * 0.75,
+          });
+        }
+        // Rich crystal cluster sanctuary in the deep vault (plus corals if flooded!)
+        for (let d = 0; d < 9; d++) {
+          const da = rng() * Math.PI * 2;
+          const dr = 2.0 + rng() * (chR - 2.6);
+          const dx = nextX + Math.cos(da) * dr;
+          const dz = nextZ + Math.sin(da) * dr;
+          decorSpots.push({
+            x: dx,
+            y: nextY,
+            z: dz,
+            kind: nextY < WATER_LEVEL - 0.4 && d % 3 === 0 ? 'coral' : d % 4 === 0 ? 'mushroom' : 'crystal',
+            scale: 0.9 + rng() * 1.15,
+          });
+        }
+      } else {
+        populateChamberDecor(nextX, nextY, nextZ, chR * 0.8, 5);
+      }
+
+      curX = nextX;
+      curY = nextY;
+      curZ = nextZ;
+      heading += (rng() < 0.5 ? 1 : -1) * (0.42 + rng() * 0.52);
+    }
+  }
+
   return finalizeBounds({
     id: `${preset}-${cellSeed.toString(36)}`,
     preset,
@@ -1117,9 +1368,9 @@ function getCellCave(cellX: number, cellZ: number, worldSeed: number): CaveSyste
 
   let result: CaveSystem | null = null;
 
-  if (sample.height < WATER_LEVEL - 4.5) {
-    // Sea cave chance
-    if (hash2D(cellX, cellZ, worldSeed + 7919) < 0.52) {
+  if (sample.height < WATER_LEVEL - 3.6) {
+    // Sea cave chance (shallow reef arches + deep abyssal grottoes)
+    if (hash2D(cellX, cellZ, worldSeed + 7919) < 0.58) {
       result = buildSeaGrotto(ax, az, sample.height, cellSeed, worldSeed, rng);
     }
   } else {
@@ -1175,7 +1426,7 @@ export function getCavesInBounds(
   maxZ: number,
   worldSeed: number,
 ): CaveSystem[] {
-  const margin = 56; // max cave radius around cell anchor
+  const margin = 104; // generous margin for deep multi-stage cave delves across chunk borders
   const cx0 = Math.floor((minX - margin) / CAVE_CELL_SIZE);
   const cx1 = Math.floor((maxX + margin) / CAVE_CELL_SIZE);
   const cz0 = Math.floor((minZ - margin) / CAVE_CELL_SIZE);

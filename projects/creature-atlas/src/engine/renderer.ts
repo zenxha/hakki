@@ -44,9 +44,9 @@ import {
 import { createWeaponMeshes, type WeaponGpuMesh } from './weaponMeshes';
 
 const SPORE_COUNT = 2048;
-const MICROFAUNA_COUNT = 136;
+const MICROFAUNA_COUNT = 44;
 const MICRO_HEIGHT_GRID_N = 64;
-const MICRO_HEIGHT_GRID_SPAN = 104;
+const MICRO_HEIGHT_GRID_SPAN = 112;
 const MICRO_REGION_SIZE = 240;
 const MAX_INSTANCES_PER_SPECIES = 48;
 const CREATURE_INSTANCE_FLOATS = 48;
@@ -789,16 +789,19 @@ export class WorldRenderer {
     const initialMicro = new Float32Array(MICROFAUNA_COUNT * 12);
     for (let i = 0; i < MICROFAUNA_COUNT; i++) {
       const b = i * 12;
-      // Sparse regional ambient micro-life: 54 aerial (0..2), 54 land (3..5), 28 aquatic (6..7)
+      // Very sparse aerial + aquatic ambient life (no land micro-fauna; rare glowing-only nocturnal ones):
+      // 22 diurnal aerial (0..2), 8 rare nocturnal glowing aerial (3), 9 diurnal aquatic (4), 5 nocturnal/deep aquatic (5)
       const spIdx =
-        i < 54
+        i < 22
           ? i % 3
-          : i < 108
-            ? 3 + (i % 3)
-            : 6 + (i % 2);
-      initialMicro[b + 0] = (Math.random() - 0.5) * 92;
-      initialMicro[b + 1] = spIdx >= 6 ? -1.0 - Math.random() * 5.0 : spIdx >= 3 ? 0.5 : 1.5 + Math.random() * 6.5;
-      initialMicro[b + 2] = (Math.random() - 0.5) * 92;
+          : i < 30
+            ? 3
+            : i < 39
+              ? 4
+              : 5;
+      initialMicro[b + 0] = (Math.random() - 0.5) * 104;
+      initialMicro[b + 1] = spIdx >= 4 ? -1.0 - Math.random() * 5.0 : 1.8 + Math.random() * 6.5;
+      initialMicro[b + 2] = (Math.random() - 0.5) * 104;
       initialMicro[b + 3] = Math.random() * Math.PI * 2;
       initialMicro[b + 4] = (Math.random() - 0.5) * 1.4;
       initialMicro[b + 5] = 0;
@@ -1286,7 +1289,7 @@ export class WorldRenderer {
     this.gpu.device.queue.writeBuffer(
       this.microfaunaSimUniformBuffer,
       0,
-      new Float32Array([Math.min(dt, 0.05), time, 46, MICRO_SPECIES_COUNT]),
+      new Float32Array([Math.min(dt, 0.05), time, 52, MICRO_SPECIES_COUNT]),
     );
 
     // Group creatures by species for instanced drawing

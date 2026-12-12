@@ -443,41 +443,84 @@ export class CombatManager {
       this.swingAnim = 1.0;
       bioSynth.playSwordSlash();
 
+      // Forward-projected slash arc aligned with where the player is aiming
       this.fx.push({
-        x: origin[0] + dir[0] * 1.9,
-        y: origin[1] + dir[1] * 1.9 - 0.15,
-        z: origin[2] + dir[2] * 1.9,
-        vx: dir[0] * 6.0,
-        vy: dir[1] * 6.0,
-        vz: dir[2] * 6.0,
-        scale: 1.5,
-        growRate: 3.5,
+        x: origin[0] + dir[0] * 2.55,
+        y: origin[1] + dir[1] * 2.55 - 0.12,
+        z: origin[2] + dir[2] * 2.55,
+        vx: dir[0] * 7.5,
+        vy: dir[1] * 7.5,
+        vz: dir[2] * 7.5,
+        scale: 1.35,
+        growRate: 3.2,
         r: 0.42,
         g: 0.85,
         b: 1.0,
         alpha: 0.95,
-        life: 0.2,
-        maxLife: 0.2,
+        life: 0.18,
+        maxLife: 0.18,
         yaw,
         pitch,
         shapeKind: 1,
       });
 
+      // Forward blade segment [0.85m .. 5.5m] in front of camera (no 360/sideways AoE around player!)
+      const bladeMinT = 0.85;
+      const bladeMaxT = 5.5;
+      const bladeTolerance = 0.78;
       let hitCount = 0;
+
       for (const c of sim.creatures) {
         if (c.dead) continue;
-        const dx = c.x - origin[0];
-        const dy = c.y - origin[1];
-        const dz = c.z - origin[2];
-        const dist = Math.hypot(dx, dy, dz);
-        const reach = 5.0 + c.genome.size * 0.85;
-        if (dist > reach) continue;
-        const dot = (dx * dir[0] + dy * dir[1] + dz * dir[2]) / Math.max(0.01, dist);
-        if (dot < 0.32) continue;
+        const g = c.genome;
+        const sc = c.juvenileScale;
+        const halfLen = g.lengthRatio * g.size * sc * 0.85;
+        const bodyR = Math.max(0.42, Math.max(g.widthRatio, g.heightRatio) * g.size * sc * 0.92);
+
+        // Closest point between creature's oriented spine segment and forward aim ray
+        const ccp = Math.cos(c.pitch);
+        const cfx = Math.sin(c.yaw) * ccp;
+        const cfy = -Math.sin(c.pitch);
+        const cfz = Math.cos(c.yaw) * ccp;
+
+        // Sample 3 points along the creature's spine (tail, center, head) for reliable forward hits on long creatures
+        let hitPoint: [number, number, number] | null = null;
+        let bestDist = Infinity;
+        for (let s = -1; s <= 1; s++) {
+          const sx = c.x + cfx * halfLen * s * 0.72;
+          const sy = c.y + cfy * halfLen * s * 0.72;
+          const sz = c.z + cfz * halfLen * s * 0.72;
+
+          const rx = sx - origin[0];
+          const ry = sy - origin[1];
+          const rz = sz - origin[2];
+
+          const forwardT = rx * dir[0] + ry * dir[1] + rz * dir[2];
+          // Must be strictly in front of the player (within forward reach)
+          if (forwardT < 0.55 - bodyR * 0.35 || forwardT > bladeMaxT + bodyR * 0.75) continue;
+
+          const clampedT = Math.max(bladeMinT, Math.min(bladeMaxT, forwardT));
+          const px = origin[0] + dir[0] * clampedT;
+          const py = origin[1] + dir[1] * clampedT;
+          const pz = origin[2] + dir[2] * clampedT;
+          const perpDist = Math.hypot(sx - px, sy - py, sz - pz);
+
+          // Tight forward cone check so off-axis creatures beside you are never grazed
+          const toLen = Math.hypot(rx, ry, rz) || 0.01;
+          const forwardCos = forwardT / toLen;
+          if (perpDist <= bodyR + bladeTolerance && (forwardCos >= 0.74 || perpDist <= bodyR * 0.95)) {
+            if (perpDist < bestDist) {
+              bestDist = perpDist;
+              hitPoint = [sx, sy, sz];
+            }
+          }
+        }
+
+        if (!hitPoint) continue;
 
         hitCount++;
         sim.damageCreature(c.uid, 42, [dir[0] * 12, 5.8, dir[2] * 12], time);
-        this.spawnBioSplatter(c.x, c.y, c.z, c.genome.glowColor, 10);
+        this.spawnBioSplatter(hitPoint[0], hitPoint[1], hitPoint[2], g.glowColor, 10);
       }
 
       if (hitCount > 0) bioSynth.playHitImpact(false);
