@@ -20,7 +20,7 @@ struct CreatureInstance {
 struct VertexIn {
   @location(0) pos: vec3<f32>,
   @location(1) normal: vec3<f32>,
-  @location(2) meta: vec2<f32>,
+  @location(2) partInfo: vec2<f32>,
 };
 
 struct VertexOut {
@@ -28,7 +28,7 @@ struct VertexOut {
   @location(0) worldPos: vec3<f32>,
   @location(1) worldNormal: vec3<f32>,
   @location(2) localPos: vec3<f32>,
-  @location(3) meta: vec2<f32>,
+  @location(3) partInfo: vec2<f32>,
   @location(4) @interpolate(flat) instIdx: u32,
 };
 
@@ -41,14 +41,14 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   let callPulse = inst.animParams.w;
 
   var p = in.pos;
-  let tag = in.meta.y;
+  let tag = in.partInfo.y;
 
   // Breathing / vocalizing puff
   p *= 1.0 + callPulse * 0.08 * sin(frame.cameraPos.w * 24.0);
 
   if (tag < 0.5) {
     // Spine / torso undulation
-    let spineWave = sin(phase - in.meta.x * 5.2);
+    let spineWave = sin(phase - in.partInfo.x * 5.2);
     let amp = select(0.05, 0.22, gait < 0.5) * clamp(0.35 + speed * 0.2, 0.2, 1.3);
     p.x += spineWave * amp;
     if (gait > 1.5 && gait < 2.5) {
@@ -61,14 +61,14 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   } else if (tag < 2.0) {
     // Limb swing anchored at drop = 0
     let drop = tag - 1.0;
-    let legPhase = phase + in.meta.x;
+    let legPhase = phase + in.partInfo.x;
     let strideAmp = clamp(0.15 + speed * 0.12, 0.12, 0.55);
     p.z += sin(legPhase) * drop * strideAmp;
     p.y += max(0.0, cos(legPhase)) * drop * strideAmp * 0.45;
   } else if (tag < 3.0) {
     // Wing / fin flap anchored at root (span = 0)
     let span = tag - 2.0;
-    let side = in.meta.x;
+    let side = in.partInfo.x;
     let flap = sin(phase * 1.4 - span * 0.9);
     p.y += flap * span * 0.48;
     p.x -= side * abs(flap) * span * 0.1;
@@ -82,7 +82,7 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   out.worldPos = world.xyz;
   out.worldNormal = worldNormal;
   out.localPos = in.pos;
-  out.meta = in.meta;
+  out.partInfo = in.partInfo;
   out.instIdx = instIdx;
   return out;
 }
@@ -121,7 +121,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   let pType = i32(inst.colorA.w + 0.5);
   let pScale = inst.colorB.w;
-  let tag = in.meta.y;
+  let tag = in.partInfo.y;
 
   var patternMask = 0.0;
   if (pType == 0) {
