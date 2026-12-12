@@ -207,6 +207,14 @@ export interface ChunkFloraBuckets {
   7: Float32Array;
 }
 
+function jitterColor(rng: () => number, base: [number, number, number], spread = 0.22): [number, number, number] {
+  return [
+    Math.min(1, Math.max(0.05, base[0] + (rng() - 0.5) * spread)),
+    Math.min(1, Math.max(0.05, base[1] + (rng() - 0.5) * spread)),
+    Math.min(1, Math.max(0.05, base[2] + (rng() - 0.5) * spread)),
+  ];
+}
+
 export function generateChunkFlora(cx: number, cz: number, worldSeed: number): ChunkFloraBuckets {
   const seed = Math.floor(hash2D(cx, cz, worldSeed + 4099) * 0xffffffff);
   const rng = createRng(seed);
@@ -215,7 +223,7 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
   const originX = cx * CHUNK_SIZE;
   const originZ = cz * CHUNK_SIZE;
 
-  for (let i = 0; i < 92; i++) {
+  for (let i = 0; i < 110; i++) {
     const wx = originX + rng() * CHUNK_SIZE;
     const wz = originZ + rng() * CHUNK_SIZE;
     const s = sampleTerrain(wx, wz, worldSeed);
@@ -223,35 +231,39 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
     // Underwater seafloor reef patches (leaving open bare silt/sand elsewhere)
     if (s.height < WATER_LEVEL - 0.55) {
       const patch = fbm2D(wx * 0.022, wz * 0.022, worldSeed + 881, 2);
-      if (patch < 0.08) continue;
+      if (patch < 0.02) continue;
 
       const waterDepth = WATER_LEVEL - s.height;
-      const isKelp = waterDepth > 2.4 && rng() < 0.55;
+      const isKelp = waterDepth > 2.0 && rng() < 0.58;
       const kind: FloraKind = isKelp ? 7 : 6;
-      const maxKelpScale = Math.max(0.55, Math.min(1.65, (waterDepth - 0.5) / 3.3));
-      const scale = isKelp ? (0.65 + rng() * 0.75) * maxKelpScale : 0.65 + rng() * 0.95;
+      const maxKelpScaleY = Math.max(0.55, Math.min(1.85, (waterDepth - 0.45) / 3.1));
+      const scaleXZ = 0.65 + rng() * 0.85;
+      const scaleY = isKelp ? (0.65 + rng() * 0.85) * maxKelpScaleY : 0.6 + rng() * 1.1;
 
       const coralPalette: Array<[number, number, number]> = [
         [0.95, 0.36, 0.56],
         [0.98, 0.62, 0.25],
         [0.64, 0.42, 0.96],
         [0.24, 0.88, 0.84],
+        [0.95, 0.82, 0.34],
       ];
       const kelpPalette: Array<[number, number, number]> = [
         [0.14, 0.78, 0.58],
         [0.18, 0.86, 0.76],
         [0.32, 0.68, 0.96],
+        [0.28, 0.88, 0.44],
       ];
-      const color = isKelp
+      const baseCol = isKelp
         ? kelpPalette[Math.floor(rng() * kelpPalette.length)]
         : coralPalette[Math.floor(rng() * coralPalette.length)];
+      const color = jitterColor(rng, baseCol, 0.26);
       const glow = isKelp ? 0.55 : 0.72;
 
       buckets[kind].push(
         wx,
         s.height - 0.12,
         wz,
-        scale,
+        scaleXZ,
         color[0],
         color[1],
         color[2],
@@ -259,83 +271,102 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
         rng() * Math.PI * 2,
         rng() * 10,
         kind,
-        0,
+        scaleY,
       );
       continue;
     }
 
     let kind: FloraKind = 0;
-    let color: [number, number, number] = [0.35, 0.9, 0.55];
+    let baseColor: [number, number, number] = [0.35, 0.9, 0.55];
     let glow = 0.6;
-    let scale = 0.75 + rng() * 0.9;
+    let scaleXZ = 0.65 + rng() * 0.85;
+    let scaleY = 0.65 + rng() * 1.05;
 
     if (s.biome === 'tidal') {
-      if (rng() < 0.18) {
+      if (rng() < 0.2) {
         kind = 4;
-        color = [0.18, 0.85, 0.72];
+        baseColor = rng() < 0.5 ? [0.18, 0.85, 0.72] : [0.32, 0.76, 0.94];
         glow = 0.65;
-        scale = 0.75 + rng() * 0.55;
+        scaleXZ = 0.68 + rng() * 0.65;
+        scaleY = 0.72 + rng() * 0.75;
       } else {
         kind = 2;
-        color = [0.22, 0.85, 0.78];
+        baseColor = [0.22, 0.85, 0.78];
         glow = 0.45;
-        scale = 0.8 + rng() * 0.85;
       }
     } else if (s.biome === 'forest') {
-      if (rng() < 0.58) {
+      if (rng() < 0.56) {
         kind = 3;
-        color = rng() < 0.5 ? [0.18, 0.72, 0.45] : [0.24, 0.82, 0.58];
-        glow = 0.55;
-        scale = 0.95 + rng() * 0.9;
+        const greens: Array<[number, number, number]> = [
+          [0.16, 0.72, 0.44],
+          [0.26, 0.84, 0.56],
+          [0.14, 0.64, 0.58],
+          [0.42, 0.82, 0.36],
+        ];
+        baseColor = greens[Math.floor(rng() * greens.length)];
+        glow = 0.52;
+        scaleXZ = 0.72 + rng() * 0.95;
+        scaleY = 0.85 + rng() * 1.1;
       } else if (rng() < 0.82) {
         kind = 4;
-        color = [0.32, 0.92, 0.68];
+        baseColor = rng() < 0.5 ? [0.28, 0.92, 0.66] : [0.25, 0.82, 0.94];
         glow = 0.75;
-        scale = 0.85 + rng() * 0.75;
+        scaleXZ = 0.7 + rng() * 0.85;
+        scaleY = 0.8 + rng() * 0.95;
       } else {
         kind = 0;
-        color = [0.42, 0.96, 0.68];
+        baseColor = rng() < 0.5 ? [0.42, 0.96, 0.68] : [0.82, 0.46, 0.96];
         glow = 0.85;
       }
     } else if (s.biome === 'meadow') {
-      if (rng() < 0.16) {
+      if (rng() < 0.18) {
         kind = 3;
-        color = [0.26, 0.78, 0.52];
+        baseColor = [0.26, 0.78, 0.52];
         glow = 0.6;
-        scale = 0.8 + rng() * 0.6;
+        scaleXZ = 0.7 + rng() * 0.75;
+        scaleY = 0.7 + rng() * 0.85;
       } else {
         kind = 0;
-        color = rng() < 0.5 ? [0.32, 0.92, 0.62] : [0.76, 0.45, 0.96];
+        const caps: Array<[number, number, number]> = [
+          [0.32, 0.92, 0.62],
+          [0.76, 0.45, 0.96],
+          [0.96, 0.58, 0.48],
+          [0.36, 0.84, 0.96],
+        ];
+        baseColor = caps[Math.floor(rng() * caps.length)];
         glow = 0.85;
       }
     } else if (s.biome === 'canyon') {
       const r = rng();
       if (r < 0.48) {
         kind = 5;
-        color = [0.45, 0.74, 0.36];
+        baseColor = rng() < 0.6 ? [0.45, 0.74, 0.36] : [0.68, 0.78, 0.34];
         glow = 0.25;
-        scale = 0.7 + rng() * 0.65;
+        scaleXZ = 0.65 + rng() * 0.75;
+        scaleY = 0.68 + rng() * 0.95;
       } else if (r < 0.85) {
         kind = 1;
-        color = [0.95, 0.58, 0.28];
+        baseColor = rng() < 0.5 ? [0.95, 0.58, 0.28] : [0.96, 0.38, 0.45];
         glow = 0.38;
       } else {
         kind = 2;
-        color = [0.85, 0.62, 0.35];
+        baseColor = [0.85, 0.62, 0.35];
         glow = 0.2;
       }
     } else {
       kind = 1;
-      color = [0.42, 0.58, 1.0];
+      baseColor = rng() < 0.5 ? [0.42, 0.58, 1.0] : [0.68, 0.44, 1.0];
       glow = 0.95;
-      scale = 0.85 + rng() * 1.15;
+      scaleXZ = 0.68 + rng() * 0.9;
+      scaleY = 0.8 + rng() * 1.35;
     }
 
+    const color = jitterColor(rng, baseColor, 0.22);
     buckets[kind].push(
       wx,
       s.height - 0.15,
       wz,
-      scale,
+      scaleXZ,
       color[0],
       color[1],
       color[2],
@@ -343,7 +374,7 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
       rng() * Math.PI * 2,
       rng() * 10,
       kind,
-      0,
+      scaleY,
     );
   }
 

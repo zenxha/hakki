@@ -6,6 +6,32 @@ import { createRng, hash2D } from '../procgen/rng';
 
 export const REGION_SIZE = 240;
 
+type EcologicalPlane = 'water' | 'air' | 'ground';
+
+function getEcologicalPlane(g: CreatureGenome): EcologicalPlane {
+  if (g.habitat === 'aquatic') return 'water';
+  if (g.locomotion === 'hover') return 'air';
+  return 'ground';
+}
+
+function getSurfaceTargetY(
+  g: CreatureGenome,
+  mesh: ProceduralMesh,
+  terrainY: number,
+  phase: number,
+): number {
+  if (g.locomotion === 'hover') {
+    if (terrainY < WATER_LEVEL) {
+      if (!g.isGargantuan && (g.biome === 'tidal' || g.bodyPlan === 'glider' || g.bodyPlan === 'ray')) {
+        return WATER_LEVEL + 0.55 + Math.sin(phase * 1.2) * 0.14;
+      }
+      return WATER_LEVEL + mesh.groundOffset + g.hoverHeight;
+    }
+    return terrainY + mesh.groundOffset + g.hoverHeight;
+  }
+  return Math.max(WATER_LEVEL - 0.55, terrainY) + mesh.groundOffset;
+}
+
 export interface CreatureEntity {
   uid: number;
   genome: CreatureGenome;
@@ -84,7 +110,7 @@ export class EcosystemSim {
     this.worldSeed = worldSeed;
     this.rng = createRng(worldSeed ^ 0x9e3779b9);
 
-    this.populateAround(spawnCenter.x, spawnCenter.z, 34, 14);
+    this.populateAround(spawnCenter.x, spawnCenter.z, 34, 22);
   }
 
   getMesh(genome: CreatureGenome): ProceduralMesh {
@@ -112,26 +138,61 @@ export class EcosystemSim {
     });
   }
 
-  private spawnLandOne(cx: number, cz: number, minR: number, maxR: number, gargantuan = false): boolean {
-    for (let attempt = 0; attempt < 10; attempt++) {
+  private getGroupTargetSize(g: CreatureGenome): number {
+    if (g.isGargantuan) return 1;
+    switch (g.socialStructure) {
+      case 'school':
+        return 4 + Math.floor(this.rng() * 3);
+      case 'herd':
+        return 3 + Math.floor(this.rng() * 3);
+      case 'pack':
+        return 2 + Math.floor(this.rng() * 3);
+      case 'pair':
+        return 2;
+      default:
+        return 1;
+    }
+  }
+
+  private spawnLandGroup(cx: number, cz: number, minR: number, maxR: number, gargantuan = false): number {
+    for (let attempt = 0; attempt < 12; attempt++) {
       const ang = this.rng() * Math.PI * 2;
       const dist = minR + this.rng() * (maxR - minR);
       const x = cx + Math.cos(ang) * dist;
       const z = cz + Math.sin(ang) * dist;
       const sample = sampleTerrain(x, z, this.worldSeed);
 
-      if (sample.height < WATER_LEVEL - 0.35 && sample.biome !== 'tidal') continue;
+      if (sample.height < WATER_LEVEL - 0.25 && sample.biome !== 'tidal') continue;
 
       const genome = this.pickRegionalSpecies(x, z, sample.biome, false, gargantuan);
+      if (genome.locomotion !== 'hover' && sample.height < WATER_LEVEL + 0.02) continue;
+
       const mesh = this.getMesh(genome);
-      const y = Math.max(WATER_LEVEL + 0.12, sample.height) + mesh.groundOffset + genome.hoverHeight;
-      this.pushEntity(genome, x, y, z, y);
-      return true;
+      const baseYaw = this.rng() * Math.PI * 2;
+      const leaderPhase = this.rng() * Math.PI * 2;
+      const y = getSurfaceTargetY(genome, mesh, sample.height, leaderPhase);
+      this.pushEntity(genome, x, y, z, y, baseYaw, leaderPhase);
+
+      const groupCount = this.getGroupTargetSize(genome);
+      let spawned = 1;
+      for (let k = 1; k < groupCount; k++) {
+        const offAng = this.rng() * Math.PI * 2;
+        const offDist = 3.2 + this.rng() * 7.8;
+        const mx = x + Math.cos(offAng) * offDist;
+        const mz = z + Math.sin(offAng) * offDist;
+        const mSample = sampleTerrain(mx, mz, this.worldSeed);
+        if (genome.locomotion !== 'hover' && mSample.height < WATER_LEVEL + 0.02) continue;
+        const mPhase = leaderPhase + (this.rng() - 0.5) * 1.4;
+        const my = getSurfaceTargetY(genome, mesh, mSample.height, mPhase);
+        this.pushEntity(genome, mx, my, mz, my, baseYaw + (this.rng() - 0.5) * 0.45, mPhase);
+        spawned++;
+      }
+      return spawned;
     }
-    return false;
+    return 0;
   }
 
-  private spawnAquaticOne(cx: number, cz: number, minR: number, maxR: number, gargantuan = false): boolean {
+  private spawnAquaticGroup(cx: number, cz: number, minR: number, maxR: number, gargantuan = false): number {
     for (let attempt = 0; attempt < 14; attempt++) {
       const ang = this.rng() * Math.PI * 2;
       const dist = minR + this.rng() * (maxR - minR);
@@ -146,14 +207,48 @@ export class EcosystemSim {
       const minSub = sample.height + (gargantuan ? 2.2 : 0.7);
       const maxSub = WATER_LEVEL - (gargantuan ? 1.8 : 0.55);
       const swimY = minSub + this.rng() * Math.max(0.2, maxSub - minSub);
-      this.pushEntity(genome, x, swimY, z, swimY);
-      return true;
+      const baseYaw = this.rng() * Math.PI * 2;
+      const leaderPhase = this.rng() * Math.PI * 2;
+      this.pushEntity(genome, x, swimY, z, swimY, baseYaw, leaderPhase);
+
+      const groupCount = this.getGroupTargetSize(genome);
+      let spawned = 1;
+      for (let k = 1; k < groupCount; k++) {
+        const offAng = this.rng() * Math.PI * 2;
+        const offDist = 2.6 + this.rng() * 6.5;
+        const mx = x + Math.cos(offAng) * offDist;
+        const mz = z + Math.sin(offAng) * offDist;
+        const mSample = sampleTerrain(mx, mz, this.worldSeed);
+        if (mSample.height > WATER_LEVEL - 1.3) continue;
+        const mMin = mSample.height + 0.65;
+        const mMax = WATER_LEVEL - 0.5;
+        const mSwimY = Math.min(mMax, Math.max(mMin, swimY + (this.rng() - 0.5) * 1.4));
+        this.pushEntity(
+          genome,
+          mx,
+          mSwimY,
+          mz,
+          mSwimY,
+          baseYaw + (this.rng() - 0.5) * 0.4,
+          leaderPhase + (this.rng() - 0.5) * 1.2,
+        );
+        spawned++;
+      }
+      return spawned;
     }
-    return false;
+    return 0;
   }
 
-  private pushEntity(genome: CreatureGenome, x: number, y: number, z: number, targetDepthY: number): void {
-    const yaw = this.rng() * Math.PI * 2;
+  private pushEntity(
+    genome: CreatureGenome,
+    x: number,
+    y: number,
+    z: number,
+    targetDepthY: number,
+    initialYaw?: number,
+    initialPhase?: number,
+  ): void {
+    const yaw = initialYaw ?? this.rng() * Math.PI * 2;
     this.creatures.push({
       uid: this.nextUid++,
       genome,
@@ -164,7 +259,7 @@ export class EcosystemSim {
       pitch: 0,
       roll: 0,
       speed: genome.baseSpeed * 0.55,
-      phase: this.rng() * Math.PI * 2,
+      phase: initialPhase ?? this.rng() * Math.PI * 2,
       behavior: 'wandering',
       stateTimer: 2 + this.rng() * 5,
       callPulse: 0,
@@ -184,15 +279,19 @@ export class EcosystemSim {
   }
 
   private populateAround(px: number, pz: number, landTarget: number, aquaTarget: number): void {
-    for (let i = 0; i < landTarget; i++) this.spawnLandOne(px, pz, 14, 92, false);
-    for (let i = 0; i < aquaTarget * 2; i++) {
-      const aquaCount = this.creatures.filter((c) => c.genome.habitat === 'aquatic').length;
-      if (aquaCount >= aquaTarget) break;
-      this.spawnAquaticOne(px, pz, 14, 96, false);
+    let landCount = 0;
+    let safety = 0;
+    while (landCount < landTarget && safety++ < landTarget * 2) {
+      landCount += this.spawnLandGroup(px, pz, 14, 92, false);
+    }
+    let aquaCount = 0;
+    safety = 0;
+    while (aquaCount < aquaTarget && safety++ < aquaTarget * 3) {
+      aquaCount += this.spawnAquaticGroup(px, pz, 14, 96, false);
     }
     // Spawn 1 rare gargantuan strictly far away (74..112m)
-    if (!this.spawnLandOne(px, pz, 74, 112, true)) {
-      this.spawnAquaticOne(px, pz, 74, 112, true);
+    if (this.spawnLandGroup(px, pz, 74, 112, true) === 0) {
+      this.spawnAquaticGroup(px, pz, 74, 112, true);
     }
   }
 
@@ -352,18 +451,20 @@ export class EcosystemSim {
     }
 
     let safety = 0;
-    while (landCount < 32 && safety++ < 12) {
-      if (this.spawnLandOne(playerPos.x, playerPos.z, 52, 102, false)) landCount++;
+    while (landCount < 34 && safety++ < 12) {
+      const added = this.spawnLandGroup(playerPos.x, playerPos.z, 52, 102, false);
+      if (added > 0) landCount += added;
     }
     safety = 0;
-    while (aquaCount < 14 && safety++ < 18) {
-      if (this.spawnAquaticOne(playerPos.x, playerPos.z, 35, 98, false)) aquaCount++;
+    while (aquaCount < 22 && safety++ < 18) {
+      const added = this.spawnAquaticGroup(playerPos.x, playerPos.z, 35, 98, false);
+      if (added > 0) aquaCount += added;
     }
 
     // Rare gargantuan spawns strictly far away (72..114m)
     if (giantCount < 1 && Math.random() < dt * 0.35) {
-      if (!this.spawnLandOne(playerPos.x, playerPos.z, 72, 114, true)) {
-        this.spawnAquaticOne(playerPos.x, playerPos.z, 72, 114, true);
+      if (this.spawnLandGroup(playerPos.x, playerPos.z, 72, 114, true) === 0) {
+        this.spawnAquaticGroup(playerPos.x, playerPos.z, 72, 114, true);
       }
     }
 
@@ -394,7 +495,7 @@ export class EcosystemSim {
 
       if (g.habitat !== 'aquatic') {
         c.knockVy -= 22.0 * dt;
-        const standFloor = Math.max(WATER_LEVEL + 0.12, sampleNow.height) + mesh.groundOffset + g.hoverHeight;
+        const standFloor = getSurfaceTargetY(g, mesh, sampleNow.height, c.phase);
         if (c.y <= standFloor) {
           c.y = standFloor;
           c.knockVy = 0;
@@ -410,18 +511,24 @@ export class EcosystemSim {
       const angleAwayFromPlayer = Math.atan2(dxP, dzP);
       const angleTowardPlayer = Math.atan2(-dxP, -dzP);
 
-      // Creature-to-creature ecological sensing
+      // Creature-to-creature ecological sensing (plane-aware)
+      const myPlane = getEcologicalPlane(g);
       let nearestThreat: CreatureEntity | null = null;
       let nearestThreatDist = 17;
       let nearestPrey: CreatureEntity | null = null;
       let nearestPreyDist = 18;
       let nearestRival: CreatureEntity | null = null;
       let nearestRivalDist = 11;
+      let alarmedKin: CreatureEntity | null = null;
+      let packLeader: CreatureEntity | null = null;
+      let flockCount = 0;
+      let flockCenterX = 0;
+      let flockCenterZ = 0;
+      let flockCenterY = 0;
+      let flockAlignX = 0;
+      let flockAlignZ = 0;
       let sepX = 0;
       let sepZ = 0;
-
-      const sameMedium = (other: CreatureEntity): boolean =>
-        (g.habitat === 'aquatic') === (other.genome.habitat === 'aquatic');
 
       for (let j = 0; j < this.creatures.length; j++) {
         if (i === j) continue;
@@ -432,36 +539,66 @@ export class EcosystemSim {
         const d = Math.hypot(dxO, dzO);
         if (d < 0.001 || d > 28) continue;
 
-        // Personal-space separation & avoiding Gargantuans
-        const minSep = other.genome.isGargantuan
-          ? other.genome.size * 2.1 + g.size
-          : (g.size + other.genome.size) * 0.95 + 1.1;
-        if (d < minSep) {
-          const push = (minSep - d) / minSep;
-          sepX += (dxO / d) * push;
-          sepZ += (dzO / d) * push;
+        const samePlane = getEcologicalPlane(other.genome) === myPlane;
+        const dyO = Math.abs(c.y - other.y);
+
+        // Personal-space separation within same ecological plane (or close vertically to a Gargantuan)
+        if (samePlane || (other.genome.isGargantuan && dyO < other.genome.size * 2.4)) {
+          const minSep = other.genome.isGargantuan
+            ? other.genome.size * 2.1 + g.size
+            : (g.size + other.genome.size) * 0.95 + 1.1;
+          if (d < minSep) {
+            const push = (minSep - d) / minSep;
+            sepX += (dxO / d) * push;
+            sepZ += (dzO / d) * push;
+          }
         }
 
-        if (!sameMedium(other)) continue;
+        if (!samePlane) continue;
 
-        // Same-species call-and-response greeting
-        if (
-          other.genome.id === g.id &&
-          d < 11 &&
-          other.callPulse > 0.65 &&
-          c.callPulse < 0.05 &&
-          c.attackCooldown <= 0 &&
-          c.behavior !== 'fleeing' &&
-          c.behavior !== 'enraged'
-        ) {
-          c.behavior = 'calling';
-          c.callPulse = 0.85;
-          c.stateTimer = 1.2;
-          c.attackCooldown = 5.0;
-          c.targetYaw = Math.atan2(-dxO, -dzO);
+        if (other.genome.id === g.id) {
+          if (d < 26) {
+            flockCount++;
+            flockCenterX += other.x;
+            flockCenterZ += other.z;
+            flockCenterY += other.y;
+            flockAlignX += Math.sin(other.yaw);
+            flockAlignZ += Math.cos(other.yaw);
+          }
+
+          // Shared alarm across school or herd kin
+          if (
+            (g.socialStructure === 'herd' || g.socialStructure === 'school') &&
+            other.behavior === 'fleeing' &&
+            d < 16 &&
+            !alarmedKin
+          ) {
+            alarmedKin = other;
+          }
+
+          // Pack coordination when an allied hunter is attacking
+          if (g.socialStructure === 'pack' && other.behavior === 'enraged' && d < 20 && !packLeader) {
+            packLeader = other;
+          }
+
+          // Same-species call-and-response greeting
+          if (
+            d < 11 &&
+            other.callPulse > 0.65 &&
+            c.callPulse < 0.05 &&
+            c.attackCooldown <= 0 &&
+            c.behavior !== 'fleeing' &&
+            c.behavior !== 'enraged'
+          ) {
+            c.behavior = 'calling';
+            c.callPulse = 0.85;
+            c.stateTimer = 1.2;
+            c.attackCooldown = 5.0;
+            c.targetYaw = Math.atan2(-dxO, -dzO);
+          }
         }
 
-        // Threat avoidance from larger predators
+        // Threat avoidance from larger predators in same plane
         if (
           !g.isGargantuan &&
           (g.temperament === 'skittish' || g.temperament === 'serene') &&
@@ -473,7 +610,7 @@ export class EcosystemSim {
           nearestThreatDist = d;
         }
 
-        // Predator stalking smaller prey
+        // Predator stalking smaller prey in same plane
         if (
           !g.isGargantuan &&
           (g.diet === 'pelagic-hunter' || (g.temperament === 'territorial' && g.size > 1.1)) &&
@@ -486,7 +623,7 @@ export class EcosystemSim {
           nearestPreyDist = d;
         }
 
-        // Territorial standoffs between different territorial species
+        // Territorial standoffs between different territorial species in same plane
         if (
           !g.isGargantuan &&
           !other.genome.isGargantuan &&
@@ -498,6 +635,10 @@ export class EcosystemSim {
           nearestRival = other;
           nearestRivalDist = d;
         }
+      }
+
+      if (packLeader && packLeader.enragedTimer > 0 && c.enragedTimer <= 0 && distPlayer < 45) {
+        c.enragedTimer = 5.0;
       }
 
       if (c.enragedTimer > 0 && distPlayer < 54) {
@@ -529,6 +670,10 @@ export class EcosystemSim {
         c.behavior = 'fleeing';
         c.targetYaw = Math.atan2(c.x - nearestThreat.x, c.z - nearestThreat.z);
         c.stateTimer = 2.2;
+      } else if (!g.isGargantuan && alarmedKin && c.behavior !== 'enraged') {
+        c.behavior = 'fleeing';
+        c.targetYaw = alarmedKin.targetYaw;
+        c.stateTimer = 1.9;
       } else if (!g.isGargantuan && g.temperament === 'curious' && distPlayer < 18 && distPlayer > 5.5 && c.behavior !== 'calling') {
         c.behavior = 'investigating';
         c.targetYaw = angleTowardPlayer;
@@ -581,9 +726,13 @@ export class EcosystemSim {
           c.callPulse = 1.0;
           c.stateTimer = 1.6;
           this.tryPlayAmbientCry(c, distPlayer, time, false);
-        } else if (roll < 0.62 && g.socialAffinity > 0.45) {
+        } else if (
+          g.socialStructure !== 'solitary' &&
+          flockCount > 0 &&
+          roll < (g.socialStructure === 'school' || g.socialStructure === 'herd' ? 0.72 : 0.56)
+        ) {
           c.behavior = 'flocking';
-          c.stateTimer = 3.0 + this.rng() * 3.5;
+          c.stateTimer = 3.2 + this.rng() * 3.8;
         } else {
           c.behavior = 'wandering';
           c.targetYaw = c.yaw + (this.rng() - 0.5) * (g.isGargantuan ? 1.1 : 2.1);
@@ -597,25 +746,24 @@ export class EcosystemSim {
       }
 
       if (c.behavior === 'flocking') {
-        let sumX = 0;
-        let sumZ = 0;
-        let count = 0;
-        for (let j = 0; j < this.creatures.length; j++) {
-          if (i === j || this.creatures[j].dead) continue;
-          const other = this.creatures[j];
-          if (other.genome.id !== g.id) continue;
-          const d = Math.hypot(other.x - c.x, other.z - c.z);
-          if (d < 28 && d > 2.5) {
-            sumX += other.x - c.x;
-            sumZ += other.z - c.z;
-            count++;
+        if (flockCount > 0) {
+          const cxAvg = flockCenterX / flockCount - c.x;
+          const czAvg = flockCenterZ / flockCount - c.z;
+          const distCenter = Math.hypot(cxAvg, czAvg) || 1;
+          const cohX = distCenter > 4.0 ? cxAvg / distCenter : 0;
+          const cohZ = distCenter > 4.0 ? czAvg / distCenter : 0;
+          const alignLen = Math.hypot(flockAlignX, flockAlignZ) || 1;
+          const alX = flockAlignX / alignLen;
+          const alZ = flockAlignZ / alignLen;
+          c.targetYaw = Math.atan2(cohX * 0.45 + alX * 0.78, cohZ * 0.45 + alZ * 0.78);
+          if (g.habitat === 'aquatic') {
+            c.targetDepthY += (flockCenterY / flockCount - c.targetDepthY) * Math.min(1, dt * 1.5);
           }
-        }
-        if (count > 0) {
-          c.targetYaw = Math.atan2(sumX / count, sumZ / count);
         } else {
           c.behavior = 'wandering';
         }
+      } else if (packLeader && c.behavior === 'wandering') {
+        c.targetYaw = packLeader.targetYaw;
       }
 
       const injuryRatio = 1 - c.hp / c.maxHp;
@@ -650,21 +798,31 @@ export class EcosystemSim {
           c.y += dy * Math.min(1, dt * 2.2);
           const targetPitch = Math.max(-0.55, Math.min(0.55, -dy * 0.25));
           c.pitch += (targetPitch - c.pitch) * Math.min(1, dt * 4.5);
+          const bankRoll = Math.max(-0.46, Math.min(0.46, -diff * 0.45));
+          c.roll += (bankRoll - c.roll) * Math.min(1, dt * 5.0);
         }
       } else {
-        if (nextSample.height < WATER_LEVEL - 0.35 && g.biome !== 'tidal' && g.locomotion !== 'hover') {
+        const blocksWater =
+          g.locomotion !== 'hover' &&
+          nextSample.height < WATER_LEVEL - 0.35 &&
+          nextSample.height <= sampleNow.height;
+        if (blocksWater) {
           c.targetYaw += Math.PI * 0.75;
         } else {
           c.x = nx;
           c.z = nz;
+          const targetY = getSurfaceTargetY(g, mesh, nextSample.height, c.phase);
+          const dy = targetY - c.y;
           if (c.knockVy === 0) {
-            const targetY =
-              Math.max(WATER_LEVEL + 0.12, nextSample.height) + mesh.groundOffset + g.hoverHeight;
-            c.y += (targetY - c.y) * Math.min(1, dt * 8.0);
+            c.y += dy * Math.min(1, dt * (g.locomotion === 'hover' ? 4.8 : 8.0));
           }
           const limpRoll = injuryRatio > 0.25 ? Math.sin(c.phase * 1.1) * injuryRatio * 0.24 : 0;
-          c.roll += (limpRoll - c.roll) * Math.min(1, dt * 5.0);
-          c.pitch += (0 - c.pitch) * Math.min(1, dt * 5.0);
+          const bankRoll =
+            g.locomotion === 'hover' ? Math.max(-0.46, Math.min(0.46, -diff * 0.45)) : 0;
+          c.roll += (bankRoll + limpRoll - c.roll) * Math.min(1, dt * 5.0);
+          const targetPitch =
+            g.locomotion === 'hover' ? Math.max(-0.32, Math.min(0.32, -dy * 0.16)) : 0;
+          c.pitch += (targetPitch - c.pitch) * Math.min(1, dt * 5.0);
         }
       }
 

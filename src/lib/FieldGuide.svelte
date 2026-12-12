@@ -175,6 +175,7 @@
             <div><span>Locomotion</span><strong>{activeSpecies.locomotion}</strong></div>
             <div><span>Temperament</span><strong>{activeSpecies.temperament}</strong></div>
             <div><span>Diet</span><strong>{activeSpecies.diet}</strong></div>
+            <div><span>Social</span><strong>{activeSpecies.socialStructure}</strong></div>
           </div>
 
           <div class="notes">

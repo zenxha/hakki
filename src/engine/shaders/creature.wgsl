@@ -12,7 +12,7 @@ struct CreatureInstance {
   colorB: vec4<f32>,      // w = patternScale
   glowColor: vec4<f32>,   // w = scanHighlight (0..1)
   animParams: vec4<f32>,  // x = phase, y = speed, z = gait (0:slither,1:stride,2:hover,3:hop,4:swim), w = callPulse
-  stateParams: vec4<f32>, // x = hitFlash, y = injury, z = enraged, w = deadFade
+  stateParams: vec4<f32>, // x = hitFlash, y = injury, z = enraged, w = iridescence
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -40,16 +40,14 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   let speed = inst.animParams.y;
   let gait = inst.animParams.z;
   let callPulse = inst.animParams.w;
-  let deadFade = inst.stateParams.w;
 
   var p = in.pos;
   let tag = in.partInfo.y;
 
-  // Dissolve shrink after death + breathing / vocalizing puff
-  p *= (1.0 - deadFade * 0.72) * (1.0 + callPulse * 0.08 * sin(frame.cameraPos.w * 24.0));
+  // Breathing / vocalizing puff
+  p *= 1.0 + callPulse * 0.08 * sin(frame.cameraPos.w * 24.0);
 
-  if (deadFade < 0.01) {
-    if (tag < 0.5) {
+  if (tag < 0.5) {
       let spineWave = sin(phase - in.partInfo.x * 5.6);
       if (gait > 3.5) {
         // Aquatic swim propulsion: stronger wave toward tail (partInfo.x -> 0)
@@ -76,7 +74,6 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
       let flap = sin(phase * 1.4 - span * 0.9);
       p.y += flap * span * 0.48;
       p.x -= side * abs(flap) * span * 0.1;
-    }
   }
 
   let world = inst.model * vec4<f32>(p, 1.0);
@@ -130,7 +127,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let hitFlash = inst.stateParams.x;
   let injury = inst.stateParams.y;
   let enraged = inst.stateParams.z;
-  let deadFade = inst.stateParams.w;
+  let iridescence = inst.stateParams.w;
 
   var patternMask = 0.0;
   if (pType == 0) {
@@ -170,9 +167,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let ambient = mix(vec3<f32>(0.12, 0.16, 0.25), vec3<f32>(0.32, 0.38, 0.46), dayFactor) * hemi;
   let sunLight = mix(vec3<f32>(0.25, 0.34, 0.55), vec3<f32>(1.0, 0.95, 0.88), dayFactor) * ndl;
   let rim = pow(max(0.0001, 1.0 - max(dot(viewDir, n), 0.0)), 3.2);
-
-  var col = albedo * (ambient + sunLight) + emissive + activeGlow * rim * (0.28 + enraged * 0.55);
-  col *= (1.0 - deadFade * 0.65);
+  let iridShift = 0.5 + 0.5 * sin(vec3<f32>(0.0, 2.1, 4.2) + dot(viewDir, n) * 5.5 + in.localPos.z * 2.5);
+  var col = albedo * (ambient + sunLight) + emissive + activeGlow * rim * (0.28 + enraged * 0.55) + iridShift * rim * iridescence * 0.55;
 
   // Underwater caustics on submerged creatures
   if (in.worldPos.y < 0.0 && frame.fogColor.w > 0.0) {

@@ -52,13 +52,16 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
   let up = cross(look, right);
 
   let pulse = 0.65 + 0.35 * sin(frame.cameraPos.w * 2.4 + p.pos.w);
-  let worldSize = p.vel.w * pulse * 0.14;
+  let underwater = p.pos.y < -0.15;
+  let worldSize = p.vel.w * pulse * select(0.14, 0.19, underwater);
   let worldPos = p.pos.xyz + (right * c.x + up * c.y) * worldSize;
 
   out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.quadUv = c;
   let hueShift = fract(p.pos.w * 0.15915);
-  out.glow = mix(vec3<f32>(0.25, 0.95, 0.78), vec3<f32>(0.65, 0.72, 1.0), hueShift);
+  let airGlow = mix(vec3<f32>(0.25, 0.95, 0.78), vec3<f32>(0.65, 0.72, 1.0), hueShift);
+  let waterGlow = mix(vec3<f32>(0.38, 0.92, 1.0), vec3<f32>(0.78, 0.98, 1.0), hueShift);
+  out.glow = select(airGlow, waterGlow, underwater);
   out.fade = smoothstep(1.2, 3.0, dist) * (1.0 - smoothstep(48.0, 72.0, dist));
   return out;
 }

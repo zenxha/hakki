@@ -861,7 +861,7 @@ export class WorldRenderer {
         this.speciesScratch[base + 32] = c.hitFlash;
         this.speciesScratch[base + 33] = injury;
         this.speciesScratch[base + 34] = enraged;
-        this.speciesScratch[base + 35] = 0;
+        this.speciesScratch[base + 35] = c.genome.iridescence;
       }
       this.gpu.device.queue.writeBuffer(
         gpuEntry.instanceBuffer,
@@ -1285,7 +1285,7 @@ export class SpecimenPreviewRenderer {
               ? 3
               : 4;
     inst.set([time * 3.2, 2.5, gaitNum, callPulse], 28);
-    inst.set([0, 0, 0, 0], 32);
+    inst.set([0, 0, 0, g.iridescence], 32);
     this.gpu.device.queue.writeBuffer(this.instanceBuffer, 0, inst);
 
     const encoder = this.gpu.device.createCommandEncoder();

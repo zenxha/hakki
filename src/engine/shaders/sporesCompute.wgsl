@@ -34,7 +34,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let phase = p.pos.w;
 
   let swirlX = sin(p.pos.z * 0.08 + t * 0.6 + phase) * 0.65;
-  let swirlY = cos(p.pos.x * 0.09 + t * 0.9 + phase * 1.7) * 0.35 + 0.15;
+  let inWater = p.pos.y < -0.15;
+  let swirlY = select(
+    cos(p.pos.x * 0.09 + t * 0.9 + phase * 1.7) * 0.35 + 0.15,
+    cos(p.pos.x * 0.14 + t * 1.4 + phase) * 0.25 + 0.65,
+    inWater
+  );
   let swirlZ = cos(p.pos.x * 0.08 - t * 0.55 + phase) * 0.65;
 
   p.pos.x += (p.vel.x + swirlX) * sim.dt;
@@ -49,8 +54,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (p.pos.x - cam.x < -r) { p.pos.x += span; }
   if (p.pos.z - cam.z > r) { p.pos.z -= span; }
   if (p.pos.z - cam.z < -r) { p.pos.z += span; }
-  if (p.pos.y - cam.y > 22.0) { p.pos.y -= 32.0; }
-  if (p.pos.y - cam.y < -10.0) { p.pos.y += 32.0; }
+  if (p.pos.y - cam.y > 22.0) { p.pos.y -= 34.0; }
+  if (p.pos.y - cam.y < -14.0) { p.pos.y += 34.0; }
 
   particles[idx] = p;
 }

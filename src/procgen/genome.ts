@@ -17,6 +17,7 @@ export type Locomotion = 'slither' | 'stride' | 'hover' | 'hop' | 'swim';
 export type Temperament = 'skittish' | 'curious' | 'territorial' | 'serene';
 export type Diet = 'filter-feeder' | 'spore-grazer' | 'lithovore' | 'photovore' | 'pelagic-hunter';
 export type Habitat = 'terrestrial' | 'amphibious' | 'aquatic';
+export type SocialStructure = 'solitary' | 'pair' | 'pack' | 'school' | 'herd';
 export type BehaviorState =
   | 'grazing'
   | 'wandering'
@@ -43,6 +44,7 @@ export interface CreatureGenome {
   biome: BiomeId;
   habitat: Habitat;
   isGargantuan: boolean;
+  socialStructure: SocialStructure;
   commonName: string;
   binomial: string;
   bodyPlan: BodyPlan;
@@ -51,21 +53,40 @@ export interface CreatureGenome {
   diet: Diet;
   size: number;
   maxHp: number;
+
+  // Parameterized morphology
   lengthRatio: number;
   widthRatio: number;
   heightRatio: number;
+  snoutLength: number;
+  neckPinch: number;
+  spineArch: number;
   limbPairs: number;
   limbLength: number;
+  legSpread: number;
+  kneeBend: number;
+  legThickness: number;
   finWingSize: number;
   wingPairs: number;
+  wingSweep: number;
+  wingChordRatio: number;
   crestSize: number;
+  crestCount: number;
+  crestTilt: number;
   hornCount: number; // 0: none, 1: single, 2: twin, 3: antlers/mandibles
-  eyeCount: number; // 2, 4, or 6
+  hornLength: number;
+  hornForwardSweep: number;
+  hornSpread: number;
+  eyeCount: number;
   eyeScale: number;
+  eyeOffsetZ: number;
+  eyeSpread: number;
   tailTaper: number;
+
   colorA: [number, number, number];
   colorB: [number, number, number];
   glowColor: [number, number, number];
+  iridescence: number;
   patternType: number; // 0: stripes, 1: spots, 2: bands, 3: rings
   patternScale: number;
   hoverHeight: number;
@@ -140,7 +161,6 @@ function generateWildPalette(biome: BiomeId, aquatic: boolean, rng: () => number
   colorB: [number, number, number];
   glowColor: [number, number, number];
 } {
-  // Full-spectrum variety with subtle biome lean + bold complementary/triadic accents
   const biomeAnchor: Record<BiomeId, number> = {
     tidal: 0.5,
     meadow: 0.32,
@@ -148,8 +168,8 @@ function generateWildPalette(biome: BiomeId, aquatic: boolean, rng: () => number
     canyon: 0.08,
     basalt: 0.72,
   };
-  const useWildHue = rng() < 0.45;
-  const hueA = useWildHue ? rng() : biomeAnchor[biome] + range(rng, -0.18, 0.18);
+  const useWildHue = rng() < 0.52;
+  const hueA = useWildHue ? rng() : biomeAnchor[biome] + range(rng, -0.2, 0.2);
   const contrastShift = pick(rng, [0.14, 0.33, 0.5, -0.28, 0.42]);
   const hueB = hueA + contrastShift;
   const glowHue = aquatic ? pick(rng, [0.48, 0.56, 0.86, 0.12]) : hueB + range(rng, 0.1, 0.35);
@@ -159,6 +179,49 @@ function generateWildPalette(biome: BiomeId, aquatic: boolean, rng: () => number
   const glowColor = hslToRgb(glowHue, range(rng, 0.85, 1.0), range(rng, 0.56, 0.78));
 
   return { colorA, colorB, glowColor };
+}
+
+function deriveSocialStructure(
+  isGargantuan: boolean,
+  size: number,
+  temperament: Temperament,
+  diet: Diet,
+  locomotion: Locomotion,
+  habitat: Habitat,
+  rng: () => number,
+): { structure: SocialStructure; affinity: number } {
+  if (isGargantuan) {
+    return { structure: 'solitary', affinity: 0.05 };
+  }
+  // Small/medium swimmers & flyers strongly favor coordinated schools/flocks
+  if (
+    (habitat === 'aquatic' || locomotion === 'hover') &&
+    size < 1.5 &&
+    (diet === 'filter-feeder' || diet === 'photovore' || temperament === 'skittish' || temperament === 'serene')
+  ) {
+    return rng() < 0.78
+      ? { structure: 'school', affinity: range(rng, 0.78, 0.98) }
+      : { structure: 'pair', affinity: range(rng, 0.45, 0.65) };
+  }
+  // Predators: small/mid hunters form coordinated packs; huge predators are solitary
+  if (temperament === 'territorial' || diet === 'pelagic-hunter') {
+    if (size < 1.45 && rng() < 0.62) {
+      return { structure: 'pack', affinity: range(rng, 0.6, 0.85) };
+    }
+    return { structure: 'solitary', affinity: range(rng, 0.05, 0.25) };
+  }
+  // Land grazers & skittish critters form herds for predator defense
+  if (temperament === 'skittish' || diet === 'spore-grazer' || diet === 'lithovore') {
+    if (rng() < 0.7) {
+      return { structure: 'herd', affinity: range(rng, 0.65, 0.92) };
+    }
+  }
+  if (temperament === 'curious' && rng() < 0.65) {
+    return { structure: 'pair', affinity: range(rng, 0.45, 0.68) };
+  }
+  return rng() < 0.45
+    ? { structure: 'herd', affinity: range(rng, 0.55, 0.8) }
+    : { structure: 'solitary', affinity: range(rng, 0.1, 0.3) };
 }
 
 export function generateRegionalSpecies(
@@ -231,40 +294,44 @@ export function generateRegionalSpecies(
       : 'filter-feeder'
     : pick(rng, dietPool[biome]);
 
-  const size = isGargantuan
-    ? range(rng, 4.8, 7.6)
-    : range(rng, 0.45, 2.25);
-
+  const size = isGargantuan ? range(rng, 4.8, 7.6) : range(rng, 0.45, 2.25);
   const maxHp = isGargantuan
     ? Math.round(550 + size * 70)
     : Math.round(35 + size * 52 + (temperament === 'territorial' ? 35 : 0));
 
+  const social = deriveSocialStructure(isGargantuan, size, temperament, diet, locomotion, habitat, rng);
+
+  // Parameterized body proportions
   const lengthRatio =
     bodyPlan === 'serpent' || bodyPlan === 'leviathan'
-      ? range(rng, 1.8, 2.8)
+      ? range(rng, 1.75, 2.95)
       : bodyPlan === 'jelly'
-        ? range(rng, 0.65, 1.05)
+        ? range(rng, 0.65, 1.1)
         : bodyPlan === 'biped'
-          ? range(rng, 0.75, 1.2)
+          ? range(rng, 0.7, 1.25)
           : bodyPlan === 'crawler'
-            ? range(rng, 1.1, 1.7)
-            : range(rng, 0.95, 1.65);
+            ? range(rng, 1.05, 1.8)
+            : range(rng, 0.85, 1.7);
 
   const widthRatio =
     bodyPlan === 'glider' || bodyPlan === 'ray' || bodyPlan === 'crawler'
-      ? range(rng, 1.1, 1.85)
+      ? range(rng, 1.05, 1.9)
       : bodyPlan === 'jelly'
-        ? range(rng, 0.95, 1.45)
+        ? range(rng, 0.9, 1.5)
         : bodyPlan === 'serpent' || bodyPlan === 'leviathan'
-          ? range(rng, 0.32, 0.62)
-          : range(rng, 0.45, 0.98);
+          ? range(rng, 0.28, 0.65)
+          : range(rng, 0.42, 1.05);
 
   const heightRatio =
     bodyPlan === 'jelly' || bodyPlan === 'biped' || bodyPlan === 'colossus'
-      ? range(rng, 0.75, 1.35)
+      ? range(rng, 0.72, 1.4)
       : bodyPlan === 'ray' || bodyPlan === 'crawler'
-        ? range(rng, 0.22, 0.42)
-        : range(rng, 0.38, 0.85);
+        ? range(rng, 0.2, 0.44)
+        : range(rng, 0.35, 0.88);
+
+  const snoutLength = range(rng, 0.65, 1.45);
+  const neckPinch = bodyPlan === 'serpent' || aquatic ? range(rng, 0.0, 0.15) : range(rng, 0.08, 0.42);
+  const spineArch = range(rng, -0.1, 0.38);
 
   const limbPairs =
     aquatic || bodyPlan === 'serpent'
@@ -272,7 +339,7 @@ export function generateRegionalSpecies(
       : bodyPlan === 'biped'
         ? 1
         : bodyPlan === 'jelly'
-          ? intRange(rng, 3, 4) // Tentacles!
+          ? intRange(rng, 3, 5)
           : bodyPlan === 'crawler'
             ? intRange(rng, 3, 4)
             : bodyPlan === 'hexapod'
@@ -285,39 +352,57 @@ export function generateRegionalSpecies(
     limbPairs === 0
       ? 0
       : bodyPlan === 'jelly'
-        ? range(rng, 0.95, 1.65)
+        ? range(rng, 0.9, 1.75)
         : bodyPlan === 'biped' || bodyPlan === 'colossus'
-          ? range(rng, 0.85, 1.45)
-          : range(rng, 0.38, 1.05);
+          ? range(rng, 0.82, 1.55)
+          : range(rng, 0.35, 1.12);
+
+  const legSpread = bodyPlan === 'crawler' || bodyPlan === 'hexapod' ? range(rng, 0.48, 0.82) : range(rng, 0.16, 0.46);
+  const kneeBend = range(rng, -0.25, 0.45);
+  const legThickness = bodyPlan === 'colossus' ? range(rng, 0.16, 0.24) : range(rng, 0.075, 0.16);
 
   const finWingSize =
     bodyPlan === 'glider' || bodyPlan === 'ray'
-      ? range(rng, 1.0, 1.8)
+      ? range(rng, 0.95, 1.85)
       : aquatic
-        ? range(rng, 0.5, 1.15)
+        ? range(rng, 0.45, 1.2)
         : rng() < 0.38
-          ? range(rng, 0.3, 0.85)
+          ? range(rng, 0.28, 0.9)
           : 0;
-  const wingPairs = finWingSize > 0 && rng() < 0.35 ? 2 : finWingSize > 0 ? 1 : 0;
+  const wingPairs = finWingSize > 0 && rng() < 0.38 ? 2 : finWingSize > 0 ? 1 : 0;
+  const wingSweep = range(rng, -0.45, 0.4);
+  const wingChordRatio = range(rng, 0.3, 0.72);
 
-  const crestSize =
-    bodyPlan === 'colossus' || aquatic || rng() < 0.6
-      ? range(rng, 0.22, 0.75)
-      : 0;
-  const hornCount = !aquatic && rng() < 0.6 ? intRange(rng, 1, 3) : 0;
+  const crestSize = bodyPlan === 'colossus' || aquatic || rng() < 0.62 ? range(rng, 0.2, 0.85) : 0;
+  const crestCount = crestSize > 0 ? intRange(rng, 2, 7) : 0;
+  const crestTilt = range(rng, -0.35, 0.32);
+
+  const hornCount = !aquatic && rng() < 0.62 ? intRange(rng, 1, 3) : 0;
+  const hornLength = range(rng, 0.28, 0.85);
+  const hornForwardSweep = range(rng, -0.38, 0.45);
+  const hornSpread = range(rng, 0.55, 1.85);
+
   const eyeCount = pick(rng, [2, 2, 4, 6]);
-  const eyeScale = range(rng, 0.06, 0.16);
-  const tailTaper = range(rng, 0.08, 0.42);
+  const eyeScale = range(rng, 0.055, 0.165);
+  const eyeOffsetZ = range(rng, 0.76, 0.92);
+  // Predators get forward-facing binocular eyes; prey get wide lateral eyes
+  const eyeSpread =
+    temperament === 'territorial' || diet === 'pelagic-hunter'
+      ? range(rng, 0.24, 0.42)
+      : range(rng, 0.44, 0.68);
+  const tailTaper = range(rng, 0.08, 0.45);
 
   const palette = generateWildPalette(biome, aquatic, rng);
+  const iridescence = aquatic || bodyPlan === 'glider' || bodyPlan === 'crawler' ? range(rng, 0.25, 0.9) : range(rng, 0.0, 0.45);
   const patternType = intRange(rng, 0, 3);
-  const patternScale = range(rng, 2.2, 10.5);
+  const patternScale = range(rng, 2.0, 11.0);
 
+  // Flyers over water/land fly smoothly high enough to clear terrain and waves
   const hoverHeight =
     locomotion === 'hover'
       ? isGargantuan
-        ? range(rng, 9.0, 15.0)
-        : range(rng, 1.4, 4.5)
+        ? range(rng, 9.5, 15.5)
+        : range(rng, 2.4, 5.2)
       : 0;
 
   const baseSpeed = isGargantuan
@@ -325,14 +410,8 @@ export function generateRegionalSpecies(
     : aquatic
       ? range(rng, 3.2, 6.4)
       : locomotion === 'hover'
-        ? range(rng, 3.4, 6.8)
+        ? range(rng, 3.6, 6.8)
         : range(rng, 2.0, 5.2);
-
-  const socialAffinity = isGargantuan
-    ? 0.05
-    : temperament === 'territorial'
-      ? range(rng, 0.05, 0.3)
-      : range(rng, 0.35, 0.95);
 
   const prefix = isGargantuan
     ? pick(rng, GARGANTUAN_PREFIXES)
@@ -369,6 +448,7 @@ export function generateRegionalSpecies(
     biome,
     habitat,
     isGargantuan,
+    socialStructure: social.structure,
     commonName,
     binomial,
     bodyPlan,
@@ -380,23 +460,39 @@ export function generateRegionalSpecies(
     lengthRatio,
     widthRatio,
     heightRatio,
+    snoutLength,
+    neckPinch,
+    spineArch,
     limbPairs,
     limbLength,
+    legSpread,
+    kneeBend,
+    legThickness,
     finWingSize,
     wingPairs,
+    wingSweep,
+    wingChordRatio,
     crestSize,
+    crestCount,
+    crestTilt,
     hornCount,
+    hornLength,
+    hornForwardSweep,
+    hornSpread,
     eyeCount,
     eyeScale,
+    eyeOffsetZ,
+    eyeSpread,
     tailTaper,
     colorA: palette.colorA,
     colorB: palette.colorB,
     glowColor: palette.glowColor,
+    iridescence,
     patternType,
     patternScale,
     hoverHeight,
     baseSpeed,
-    socialAffinity,
+    socialAffinity: social.affinity,
     vocal,
   };
 }

@@ -269,18 +269,19 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
 
   const spineCenterY = (t: number): number => {
     if (genome.bodyPlan === 'biped') {
-      // Upright posture rising toward head
-      return (t - 0.35) * 0.95 * s + Math.sin(t * Math.PI) * 0.14 * s;
+      return (t - 0.35) * 0.95 * s + Math.sin(t * Math.PI) * genome.spineArch * s;
     }
     const headLift =
-      genome.habitat === 'aquatic' ? 0 : Math.max(0, (t - 0.65) / 0.35) * 0.32 * s;
-    const arch = Math.sin(t * Math.PI) * (genome.habitat === 'aquatic' ? 0.06 : 0.18) * s;
+      genome.habitat === 'aquatic' ? 0 : Math.max(0, (t - 0.65) / 0.35) * (0.18 + genome.spineArch * 0.6) * s;
+    const arch = Math.sin(t * Math.PI) * (genome.habitat === 'aquatic' ? 0.06 : genome.spineArch) * s;
     return arch + headLift;
   };
 
   for (let i = 0; i <= spineSteps; i++) {
     const t = i / spineSteps;
-    const z = (t * 2 - 1) * halfLen;
+    const zBase = (t * 2 - 1) * halfLen;
+    // Extend nose forward by snoutLength
+    const z = t > 0.78 ? zBase + (t - 0.78) * (genome.snoutLength - 1.0) * halfLen * 1.4 : zBase;
     const cy = spineCenterY(t);
 
     let profile = Math.sin(Math.pow(t, 0.72) * Math.PI);
@@ -291,7 +292,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
     }
     if (t > 0.65 && t < 0.85) {
       const neckDip = Math.sin(((t - 0.65) / 0.2) * Math.PI);
-      profile *= 1 - neckDip * (genome.bodyPlan === 'serpent' || genome.habitat === 'aquatic' ? 0.08 : 0.24);
+      profile *= 1 - neckDip * genome.neckPinch;
     }
 
     const tipClose = t === 0 ? 0.25 : t === 1 ? 0.35 : 1.0;
@@ -323,17 +324,18 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
     mesh.addTriangle(tailCenter, torsoStart + j + 1, torsoStart + j);
   }
 
+  const noseTipZ = halfLen + (genome.snoutLength - 1.0) * halfLen * 0.31 + 0.08 * s;
   const noseRingStart = torsoStart + spineSteps * stride;
-  const noseCenter = mesh.addVertex(0, spineCenterY(1), halfLen + 0.08 * s, 0, 0, 1, 1, 0.0);
+  const noseCenter = mesh.addVertex(0, spineCenterY(1), noseTipZ, 0, 0, 1, 1, 0.0);
   for (let j = 0; j < radialSegs; j++) {
     mesh.addTriangle(noseCenter, noseRingStart + j, noseRingStart + j + 1);
   }
 
-  // 2. Eyes (2, 4, or 6)
-  const headT = 0.85;
+  // 2. Eyes (2, 4, or 6) with parameterized offset & spread
+  const headT = genome.eyeOffsetZ;
   const headZ = (headT * 2 - 1) * halfLen;
   const headY = spineCenterY(headT) + baseH * 0.24;
-  const eyeX = baseW * 0.44;
+  const eyeX = baseW * genome.eyeSpread;
   const eyeR = genome.eyeScale * s;
   const eyePairs = Math.floor(genome.eyeCount / 2);
   for (let e = 0; e < eyePairs; e++) {
@@ -344,9 +346,10 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
     addEllipsoid(mesh, eyeX * xScale, headY + yOff, headZ - zOff, eyeR, eyeR, eyeR, 5, 7, 0, 3.0);
   }
 
-  // 3. Horns / antlers / mandibles
+  // 3. Horns / antlers / mandibles with parameterized length, sweep & spread
   if (genome.hornCount > 0) {
-    const hornLen = 0.48 * s;
+    const hornLen = genome.hornLength * s;
+    const sweepZ = genome.hornForwardSweep * s;
     if (genome.hornCount === 1) {
       addTaperedSegment(
         mesh,
@@ -356,7 +359,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
         0.09 * s,
         0,
         headY + baseH * 0.2 + hornLen,
-        headZ + 0.22 * s,
+        headZ + 0.05 * s + sweepZ,
         0.015 * s,
         6,
         3,
@@ -371,9 +374,9 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
           headY + baseH * 0.16,
           headZ - 0.04 * s,
           0.07 * s,
-          side * eyeX * 1.55,
+          side * eyeX * genome.hornSpread,
           headY + baseH * 0.16 + hornLen,
-          headZ - 0.15 * s,
+          headZ - 0.04 * s + sweepZ,
           0.015 * s,
           6,
           3,
@@ -382,24 +385,23 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
         );
       }
     } else {
-      // Forked antlers / mandibles
       for (const side of [-1, 1]) {
         const bx = side * eyeX * 0.8;
         const by = headY + baseH * 0.18;
-        const mx = side * eyeX * 1.7;
+        const mx = side * eyeX * Math.max(1.2, genome.hornSpread);
         const my = by + hornLen * 0.75;
-        addTaperedSegment(mesh, bx, by, headZ, 0.06 * s, mx, my, headZ - 0.1 * s, 0.03 * s, 5, 2, 0, 4.0);
-        addTaperedSegment(mesh, mx, my, headZ - 0.1 * s, 0.03 * s, mx + side * 0.25 * s, my + 0.35 * s, headZ + 0.1 * s, 0.01 * s, 5, 2, 0, 4.0);
-        addTaperedSegment(mesh, mx, my, headZ - 0.1 * s, 0.03 * s, mx - side * 0.1 * s, my + 0.38 * s, headZ - 0.26 * s, 0.01 * s, 5, 2, 0, 4.0);
+        addTaperedSegment(mesh, bx, by, headZ, 0.06 * s, mx, my, headZ + sweepZ * 0.5, 0.03 * s, 5, 2, 0, 4.0);
+        addTaperedSegment(mesh, mx, my, headZ + sweepZ * 0.5, 0.03 * s, mx + side * 0.25 * s, my + 0.35 * s, headZ + sweepZ + 0.15 * s, 0.01 * s, 5, 2, 0, 4.0);
+        addTaperedSegment(mesh, mx, my, headZ + sweepZ * 0.5, 0.03 * s, mx - side * 0.1 * s, my + 0.38 * s, headZ + sweepZ - 0.2 * s, 0.01 * s, 5, 2, 0, 4.0);
       }
     }
   }
 
-  // 4. Dorsal crest / armor plates
-  if (genome.crestSize > 0) {
-    const crestCount = genome.bodyPlan === 'colossus' ? 6 : genome.bodyPlan === 'serpent' || genome.bodyPlan === 'leviathan' ? 5 : 3;
+  // 4. Dorsal crest / armor plates with parameterized count & tilt
+  if (genome.crestSize > 0 && genome.crestCount > 0) {
+    const crestCount = genome.crestCount;
     for (let c = 0; c < crestCount; c++) {
-      const ct = 0.24 + (c / Math.max(1, crestCount - 1)) * 0.5;
+      const ct = 0.22 + (c / Math.max(1, crestCount - 1)) * 0.54;
       const cz = (ct * 2 - 1) * halfLen;
       const cy = spineCenterY(ct) + baseH * 0.56;
       const tipH = genome.crestSize * s * (1 - Math.abs(ct - 0.52) * 0.65);
@@ -411,7 +413,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
         (genome.bodyPlan === 'colossus' ? 0.18 : 0.08) * s,
         0,
         cy + tipH,
-        cz - 0.16 * s,
+        cz + genome.crestTilt * s,
         0.02 * s,
         5,
         2,
@@ -421,33 +423,32 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
     }
   }
 
-  // 5. Articulated limbs (2-segment knee joints for crawlers/bipeds/colossus)
+  // 5. Articulated limbs with parameterized spread, knee bend, & thickness
   for (let p = 0; p < genome.limbPairs; p++) {
-    const t = genome.limbPairs === 1 ? 0.45 : 0.28 + (p / (genome.limbPairs - 1)) * 0.44;
+    const t = genome.limbPairs === 1 ? 0.45 : 0.26 + (p / (genome.limbPairs - 1)) * 0.48;
     const zPos = (t * 2 - 1) * halfLen;
     const shoulderY = spineCenterY(t) - baseH * 0.18;
     const legLen = genome.limbLength * s;
-    const splayed = genome.bodyPlan === 'crawler' || genome.bodyPlan === 'hexapod';
 
     for (const side of [-1, 1]) {
       const shoulderX = side * baseW * 0.6;
-      const kneeX = side * (baseW * 0.72 + legLen * (splayed ? 0.58 : 0.22));
-      const kneeY = shoulderY - legLen * (splayed ? 0.12 : 0.48);
-      const kneeZ = zPos + (splayed ? (p - genome.limbPairs * 0.5) * 0.15 * s : 0.08 * s);
+      const kneeX = side * (baseW * 0.68 + legLen * genome.legSpread);
+      const kneeY = shoulderY - legLen * (0.42 - genome.kneeBend * 0.45);
+      const kneeZ = zPos + genome.kneeBend * legLen * 0.5;
 
-      const footX = side * (baseW * 0.85 + legLen * (splayed ? 0.68 : 0.25));
+      const footX = side * (baseW * 0.78 + legLen * genome.legSpread * 1.15);
       const footY = shoulderY - legLen;
-      const footZ = kneeZ + (p === genome.limbPairs - 1 ? 0.08 : -0.04) * s;
+      const footZ = zPos + (p === genome.limbPairs - 1 ? 0.08 : -0.04) * s;
 
       const phase = ((p % 2 === 0 ? 0 : Math.PI) + (side > 0 ? Math.PI : 0)) % (Math.PI * 2);
-      const thick = genome.bodyPlan === 'colossus' ? 0.22 * s : 0.12 * s;
+      const thick = genome.legThickness * s;
 
       addTaperedSegment(mesh, shoulderX, shoulderY, zPos, thick, kneeX, kneeY, kneeZ, thick * 0.72, 6, 2, phase, 1.0, 0.45);
       addTaperedSegment(mesh, kneeX, kneeY, kneeZ, thick * 0.72, footX, footY, footZ, thick * 0.36, 6, 2, phase, 1.45, 0.5);
     }
   }
 
-  // 6. Wings / pectoral fins (1 or 2 pairs)
+  // 6. Wings / pectoral fins with parameterized sweep & chord
   if (genome.finWingSize > 0) {
     const pairTs = genome.wingPairs === 2 ? [0.64, 0.42] : [0.56];
     for (let wp = 0; wp < pairTs.length; wp++) {
@@ -456,7 +457,8 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
       const zCenter = (t * 2 - 1) * halfLen;
       const yCenter = spineCenterY(t) + (genome.habitat === 'aquatic' ? 0 : baseH * 0.15);
       const span = genome.finWingSize * s * 1.4 * scaleMult;
-      const chord = halfLen * 0.48 * scaleMult;
+      const chord = halfLen * genome.wingChordRatio * scaleMult;
+      const sweepOffset = genome.wingSweep * span;
 
       for (const side of [-1, 1]) {
         const rootX = side * baseW * 0.56;
@@ -466,9 +468,9 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
 
         const rLead = mesh.addVertex(rootX, yCenter + thickness, zCenter + chord * 0.45, 0, 1, 0, side, 2.0);
         const rTrail = mesh.addVertex(rootX, yCenter, zCenter - chord * 0.55, 0, 1, 0, side, 2.0);
-        const mLead = mesh.addVertex(midX, yCenter + thickness * 1.4, zCenter + chord * 0.25, 0, 1, 0, side, 2.48);
-        const mTrail = mesh.addVertex(midX, yCenter, zCenter - chord * 0.45, 0, 1, 0, side, 2.48);
-        const tTip = mesh.addVertex(tipX, yCenter + thickness, zCenter - chord * 0.25, 0, 1, 0, side, 2.95);
+        const mLead = mesh.addVertex(midX, yCenter + thickness * 1.4, zCenter + chord * 0.25 + sweepOffset * 0.5, 0, 1, 0, side, 2.48);
+        const mTrail = mesh.addVertex(midX, yCenter, zCenter - chord * 0.45 + sweepOffset * 0.5, 0, 1, 0, side, 2.48);
+        const tTip = mesh.addVertex(tipX, yCenter + thickness, zCenter - chord * 0.2 + sweepOffset, 0, 1, 0, side, 2.95);
 
         mesh.addQuad(rLead, mLead, mTrail, rTrail);
         mesh.addQuad(rTrail, mTrail, mLead, rLead);
