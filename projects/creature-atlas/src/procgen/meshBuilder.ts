@@ -7,6 +7,9 @@ export interface ProceduralMesh {
   groundOffset: number;
   radius: number;
   centerY: number;
+  neckPivotY: number;
+  neckPivotZ: number;
+  neckStartT: number;
 }
 
 type BoneVec = [number, number, number, number];
@@ -51,7 +54,7 @@ class MeshAccumulator {
     this.idx.push(a, b, c, a, c, d);
   }
 
-  build(): ProceduralMesh {
+  build(neckPivotY = 0, neckPivotZ = 0, neckStartT = 0.68): ProceduralMesh {
     const count = this.vertexCount;
     const vertices = new Float32Array(count * 12);
     let minY = Infinity;
@@ -91,6 +94,9 @@ class MeshAccumulator {
       groundOffset: safeMinY < 0 ? -safeMinY : 0,
       radius: Math.sqrt(maxR2),
       centerY: (safeMinY + safeMaxY) * 0.5,
+      neckPivotY,
+      neckPivotZ,
+      neckStartT,
     };
   }
 }
@@ -405,7 +411,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
         [ex, ey, ez, -1.0],
       );
     }
-    return mesh.build();
+    return mesh.build(0, 0, 2.0);
   }
 
   // Uniquely human-like upright figure ('anomaly'): 2 arms, 2 legs, minimal/faceless cranium, no animal traits
@@ -596,7 +602,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
       );
     }
 
-    return mesh.build();
+    return mesh.build(torsoH * 0.96, spineOffZ(0.95), 0.78);
   }
 
   // Lofted watertight torso + sculpted skull/neck/muzzle along Z with exact surface normals
@@ -917,7 +923,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
     addContinuousTube(mesh, tailPts, 8, bone);
   }
 
-  // 3. Horns / antlers / mandibles with parameterized length, sweep & spread
+  // 3. Horns / antlers / mandibles with parameterized length, sweep & spread (tag 4.2 = head-bound keratin)
   if (genome.hornCount > 0) {
     const hornLen = genome.hornLength * s;
     const sweepZ = genome.hornForwardSweep * s;
@@ -936,7 +942,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
         6,
         3,
         0,
-        4.0,
+        4.2,
       );
     } else if (genome.hornCount === 2) {
       for (const side of [-1, 1]) {
@@ -953,7 +959,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
           6,
           3,
           0,
-          4.0,
+          4.2,
         );
       }
     } else {
@@ -962,7 +968,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
         const mx = side * headRad.rx * Math.max(1.3, genome.hornSpread);
         const my = hornY + hornLen * 0.62;
         const mz = headZ - 0.05 * s + sweepZ * 0.4;
-        addTaperedSegment(mesh, bx, hornY, headZ - 0.05 * s, 0.052 * s, mx, my, mz, 0.026 * s, 5, 2, 0, 4.0);
+        addTaperedSegment(mesh, bx, hornY, headZ - 0.05 * s, 0.052 * s, mx, my, mz, 0.026 * s, 5, 2, 0, 4.2);
         addTaperedSegment(
           mesh,
           mx,
@@ -976,7 +982,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
           5,
           2,
           0,
-          4.0,
+          4.2,
         );
         addTaperedSegment(
           mesh,
@@ -991,7 +997,7 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
           5,
           2,
           0,
-          4.0,
+          4.2,
         );
       }
     }
@@ -1216,5 +1222,8 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
     }
   }
 
-  return mesh.build();
+  const neckStartT = Math.max(0.56, Math.min(0.74, 0.76 - genome.neckLength * 0.85));
+  const neckPivotY = spineCenterY(neckStartT);
+  const neckPivotZ = spineZ(neckStartT);
+  return mesh.build(neckPivotY, neckPivotZ, neckStartT);
 }

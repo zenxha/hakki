@@ -3,6 +3,7 @@ import type { CombatManager, WeaponId } from '../game/combat';
 import type { EcosystemSim } from '../game/ecosystem';
 import type { CatalogEntry } from '../game/storage';
 import type { CreatureGenome } from '../procgen/genome';
+import type { BiomeId } from '../procgen/biomes';
 import type { ProceduralMesh } from '../procgen/meshBuilder';
 import {
   ALL_FLORA_KINDS,
@@ -36,6 +37,8 @@ import { createWeaponMeshes, type WeaponGpuMesh } from './weaponMeshes';
 
 const SPORE_COUNT = 2048;
 const MAX_INSTANCES_PER_SPECIES = 48;
+const CREATURE_INSTANCE_FLOATS = 44;
+const CREATURE_INSTANCE_BYTES = CREATURE_INSTANCE_FLOATS * 4;
 const MAX_FX_INSTANCES = 256;
 const MAX_GIBS = 256;
 
@@ -73,8 +76,9 @@ function packPreviewInstance(
   phase: number,
   speed: number,
   callPulse: number,
+  mesh?: ProceduralMesh,
 ): Float32Array<ArrayBuffer> {
-  const inst = new Float32Array(36);
+  const inst = new Float32Array(CREATURE_INSTANCE_FLOATS);
   inst[0] = 1;
   inst[5] = 1;
   inst[10] = 1;
@@ -94,6 +98,10 @@ function packPreviewInstance(
             : 4;
   inst.set([phase, speed, gaitNum, callPulse], 28);
   inst.set([0, 0, 0, g.iridescence], 32);
+  const limbPose = g.bodyPlan === 'jelly' ? -1 : g.locomotion === 'hover' ? 1 : 0;
+  const bodyKind = g.bodyPlan === 'jelly' ? 1 : g.bodyPlan === 'anomaly' ? 2 : 0;
+  inst.set([0, 0, limbPose, 1], 36);
+  inst.set([mesh?.neckPivotY ?? 0, mesh?.neckPivotZ ?? 0, mesh?.neckStartT ?? 2.0, bodyKind], 40);
   return inst;
 }
 
@@ -225,7 +233,7 @@ export class WorldRenderer {
   private phoneCreatureFrameBindGroup: GPUBindGroup;
   private phoneCreatureInstanceBuffer: GPUBuffer;
   private phoneCreatureInstanceBindGroup: GPUBindGroup;
-  private phoneCreaturePosScratch = new Float32Array(36);
+  private phoneCreaturePosScratch = new Float32Array(CREATURE_INSTANCE_FLOATS);
 
   private fxVertexBuffer: GPUBuffer;
   private fxIndexBuffer: GPUBuffer;
@@ -259,7 +267,7 @@ export class WorldRenderer {
   private worldSeed: number;
 
   private speciesGpu = new Map<string, SpeciesGpuBuffers>();
-  private speciesScratch = new Float32Array(MAX_INSTANCES_PER_SPECIES * 36);
+  private speciesScratch = new Float32Array(MAX_INSTANCES_PER_SPECIES * CREATURE_INSTANCE_FLOATS);
 
   constructor(gpu: GpuContext, canvas: HTMLCanvasElement, worldSeed: number, sim: EcosystemSim) {
     this.gpu = gpu;
@@ -599,7 +607,7 @@ export class WorldRenderer {
       entries: [{ binding: 0, resource: { buffer: this.phoneCreatureFrameBuffer } }],
     });
     this.phoneCreatureInstanceBuffer = device.createBuffer({
-      size: 144,
+      size: CREATURE_INSTANCE_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.phoneCreatureInstanceBindGroup = device.createBindGroup({
@@ -679,7 +687,7 @@ export class WorldRenderer {
     const { device } = this.gpu;
     const mesh = sim.getMesh(genome);
     const instanceBuffer = device.createBuffer({
-      size: MAX_INSTANCES_PER_SPECIES * 144,
+      size: MAX_INSTANCES_PER_SPECIES * CREATURE_INSTANCE_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     const bindGroup = device.createBindGroup({
@@ -845,6 +853,8 @@ export class WorldRenderer {
     activeWeapon: WeaponId = 'magnifier',
     moveBob = 0,
     catalog: Record<string, CatalogEntry> = {},
+    escapeBlend = 0,
+    biomeId: BiomeId = 'meadow',
   ): void {
     this.ensureChunksAround(camPos[0], camPos[2]);
 
@@ -914,10 +924,12 @@ export class WorldRenderer {
     for (const [, list] of grouped) {
       if (list.length === 0) continue;
       const gpuEntry = this.ensureSpeciesGpu(list[0].genome, sim);
+      const meshInfo = sim.getMesh(list[0].genome);
+      const bodyKind = list[0].genome.bodyPlan === 'jelly' ? 1 : list[0].genome.bodyPlan === 'anomaly' ? 2 : 0;
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
         const g = c.genome;
-        const base = i * 36;
+        const base = i * CREATURE_INSTANCE_FLOATS;
         const cy = Math.cos(c.yaw);
         const sy = Math.sin(c.yaw);
         const cp = Math.cos(c.pitch);
@@ -992,13 +1004,23 @@ export class WorldRenderer {
         this.speciesScratch[base + 33] = injury;
         this.speciesScratch[base + 34] = enraged;
         this.speciesScratch[base + 35] = c.genome.iridescence;
+
+        this.speciesScratch[base + 36] = c.headYaw;
+        this.speciesScratch[base + 37] = c.headPitch;
+        this.speciesScratch[base + 38] = c.limbPose;
+        this.speciesScratch[base + 39] = c.injuredSide;
+
+        this.speciesScratch[base + 40] = meshInfo.neckPivotY;
+        this.speciesScratch[base + 41] = meshInfo.neckPivotZ;
+        this.speciesScratch[base + 42] = meshInfo.neckStartT;
+        this.speciesScratch[base + 43] = bodyKind;
       }
       this.gpu.device.queue.writeBuffer(
         gpuEntry.instanceBuffer,
         0,
         this.speciesScratch.buffer,
         0,
-        list.length * 144,
+        list.length * CREATURE_INSTANCE_BYTES,
       );
     }
 
@@ -1165,7 +1187,7 @@ export class WorldRenderer {
     rPass.setBindGroup(0, this.frameBindGroup);
     for (const chunk of this.chunks.values()) {
       rPass.setVertexBuffer(0, chunk.vertexBuffer);
-      rPass.setIndexBuffer(chunk.indexBuffer, 'uint16');
+      rPass.setIndexBuffer(chunk.indexBuffer, 'uint32');
       rPass.drawIndexed(chunk.indexCount);
     }
 
@@ -1234,7 +1256,30 @@ export class WorldRenderer {
     let phoneViewport: [number, number, number, number] = [0.04, 0.14, 0.82, 0.68];
     let phoneShakeX = 0;
     let phoneShakeY = 0;
-    if (activeWeapon === 'phone' && combat) {
+    let phoneScrollOut = combat?.reelScroll ?? 1;
+    const drawPhoneOs = combat && (escapeBlend > 0.35 || (activeWeapon === 'phone' && combat.phoneApp !== 'reels'));
+    if (drawPhoneOs && combat) {
+      phoneViewport = [-2, -2, 0.05, 0.05];
+      phoneScrollOut = 1.0;
+      const force = combat.phoneScreenForce;
+      let dirty = false;
+      if (escapeBlend > 0.35) {
+        dirty = combat.phoneScreen.drawEscapeBackdrop(time, biomeId, force);
+      } else if (combat.phoneApp === 'home') {
+        dirty = combat.phoneScreen.drawHomeScreen(time, combat.phoneHomeIndex, biomeId, Object.keys(catalog).length, force);
+      } else if (combat.phoneApp === 'map') {
+        dirty = combat.phoneScreen.drawMapApp(time, camPos[0], camPos[1], camPos[2], yaw, sim.worldSeed, biomeId, combat.mapZoomIdx, sim.creatures, force);
+      } else if (combat.phoneApp === 'clock') {
+        dirty = combat.phoneScreen.drawClockApp(time, timeOfDay, combat.clockEditing, force);
+      }
+      if (dirty) {
+        this.gpu.device.queue.copyExternalImageToTexture(
+          { source: combat.phoneScreen.canvas },
+          { texture: this.phoneAtlasTex },
+          [576, 512],
+        );
+      }
+    } else if (activeWeapon === 'phone' && combat && combat.phoneApp === 'reels') {
       const reel = combat.reelFeed.getOrCreateReel(combat.reelIndex, catalog, sim.worldSeed);
       phoneViewport = [reel.viewport.x, reel.viewport.y, reel.viewport.w, reel.viewport.h];
       const liked = combat.likedReels.has(combat.reelIndex);
@@ -1273,11 +1318,15 @@ export class WorldRenderer {
       inst.set(pm, 0);
       const pg = reel.genome;
       const gaitNum = pg.locomotion === 'slither' ? 0 : pg.locomotion === 'stride' ? 1 : pg.locomotion === 'hover' ? 2 : pg.locomotion === 'hop' ? 3 : 4;
+      const pLimbPose = pg.bodyPlan === 'jelly' ? -1 : pg.locomotion === 'hover' ? 1 : 0;
+      const pBodyKind = pg.bodyPlan === 'jelly' ? 1 : pg.bodyPlan === 'anomaly' ? 2 : 0;
       inst.set([pg.colorA[0], pg.colorA[1], pg.colorA[2], pg.patternType], 16);
       inst.set([pg.colorB[0], pg.colorB[1], pg.colorB[2], pg.patternScale], 20);
       inst.set([pg.glowColor[0], pg.glowColor[1], pg.glowColor[2], 0], 24);
       inst.set([time * pose.gaitSpeed, pose.gaitSpeed, gaitNum, pose.enraged], 28);
       inst.set([0, 0, pose.enraged, pose.iridescence], 32);
+      inst.set([0, 0, pLimbPose, 1], 36);
+      inst.set([0, 0, 2.0, pBodyKind], 40);
       this.gpu.device.queue.writeBuffer(this.phoneCreatureInstanceBuffer, 0, inst);
 
       if (reel.format === 'caught-3am' || reel.format === 'fact-cap' || reel.format === 'sigma-edit') {
@@ -1310,9 +1359,11 @@ export class WorldRenderer {
       pPass.drawIndexed(gpuEntry.indexCount, 1);
       pPass.end();
     }
+    if (combat) combat.phoneScreenForce = false;
 
     // 4. Held weapon viewmodel pass (clean depth so weapons never clip terrain)
-    const weaponMesh = this.weaponMeshes[activeWeapon];
+    const drawEscapePhone = escapeBlend > 0.005;
+    const weaponMesh = drawEscapePhone ? this.weaponMeshes['phone'] : this.weaponMeshes[activeWeapon];
     if (weaponMesh) {
       const vmProj = mat4.perspective((56 * Math.PI) / 180, aspect, 0.04, 8);
       const swing = combat?.swingAnim ?? 0;
@@ -1372,6 +1423,22 @@ export class WorldRenderer {
         rz = 0.04;
       }
 
+      if (drawEscapePhone) {
+        const e = escapeBlend * escapeBlend * (3 - 2 * escapeBlend);
+        const startX = activeWeapon === 'phone' ? tx : 0.04;
+        const startY = activeWeapon === 'phone' ? ty : -0.34;
+        const startZ = activeWeapon === 'phone' ? tz : -0.44;
+        const startRx = activeWeapon === 'phone' ? rx : 0.22;
+        const startRy = activeWeapon === 'phone' ? ry : 0.0;
+        const startRz = activeWeapon === 'phone' ? rz : 0.0;
+        tx = startX + (0 - startX) * e;
+        ty = startY + (0 - startY) * e;
+        tz = startZ + (-0.36 - startZ) * e;
+        rx = startRx * (1 - e);
+        ry = startRy * (1 - e);
+        rz = startRz * (1 - e);
+      }
+
       let vmModel = mat4.translation([tx, ty, tz]);
       vmModel = mat4.multiply(vmModel, mat4.rotationY(ry));
       vmModel = mat4.multiply(vmModel, mat4.rotationX(rx));
@@ -1382,7 +1449,7 @@ export class WorldRenderer {
       vmData.set(mvp, 0);
       vmData.set([0.4, 0.8, 0.3, camPos[1] < 0 ? 1 : 0], 16);
       vmData.set([1.0, 0.72, 0.3, recoil * 0.8], 20);
-      vmData.set([combat?.reelScroll ?? 1, phoneShakeX, phoneShakeY, time], 24);
+      vmData.set([phoneScrollOut, phoneShakeX, phoneShakeY, time], 24);
       vmData.set(phoneViewport, 28);
       this.gpu.device.queue.writeBuffer(this.viewmodelUniformBuffer, 0, vmData);
 
@@ -1513,7 +1580,7 @@ export class SpecimenPreviewRenderer {
     });
 
     this.instanceBuffer = gpu.device.createBuffer({
-      size: 144,
+      size: CREATURE_INSTANCE_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.instanceBindGroup = gpu.device.createBindGroup({
@@ -1690,7 +1757,7 @@ export class CreatureStudioRenderer {
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
       const instanceBuffer = device.createBuffer({
-        size: 144,
+        size: CREATURE_INSTANCE_BYTES,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
       return {
