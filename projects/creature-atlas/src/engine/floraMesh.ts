@@ -3,10 +3,32 @@ import { fbm2D } from '../procgen/noise';
 import { createRng, hash2D } from '../procgen/rng';
 import { createIndexBuffer, createVertexBuffer } from './gpu';
 import { CHUNK_SIZE } from './terrainMesh';
+import { buildTreeGeometries, type TreeKind } from './treeMeshes';
 
-export type FloraKind = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 // 0: mushroom, 1: crystal spire, 2: reed, 3: tall canopy tree, 4: sky-frond spire, 5: canyon pillar,
-// 6: coral cluster, 7: underwater kelp/sea plant
+// 6: coral cluster, 7: underwater kelp/sea plant,
+// 8..17: trees from treeMeshes.ts (willow, corkscrew pine, parasol acacia, bottle baobab, stilt mangrove,
+// antler tree, bellcap drifter, pagoda tree, halo tree, tree fern)
+export const ALL_FLORA_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17] as const;
+export type FloraKind = (typeof ALL_FLORA_KINDS)[number];
+
+export const LANTERN_WILLOW = 8;
+export const CORKSCREW_PINE = 9;
+export const PARASOL_ACACIA = 10;
+export const BOTTLE_BAOBAB = 11;
+export const STILT_MANGROVE = 12;
+export const ANTLER_TREE = 13;
+export const BELLCAP_DRIFTER = 14;
+export const PAGODA_TREE = 15;
+export const HALO_TREE = 16;
+export const TREE_FERN = 17;
+
+/** Build a record with one entry per flora kind. */
+export function floraRecord<T>(make: (kind: FloraKind) => T): Record<FloraKind, T> {
+  const out = {} as Record<FloraKind, T>;
+  for (const kind of ALL_FLORA_KINDS) out[kind] = make(kind);
+  return out;
+}
 
 export interface FloraMeshAsset {
   vertexBuffer: GPUBuffer;
@@ -184,6 +206,7 @@ export function createFloraMeshes(device: GPUDevice): Record<FloraKind, FloraMes
     indexCount: i.length,
   });
 
+  const trees = buildTreeGeometries();
   return {
     0: make(mushV, mushI),
     1: make(crysV, crysI),
@@ -193,19 +216,20 @@ export function createFloraMeshes(device: GPUDevice): Record<FloraKind, FloraMes
     5: make(cacV, cacI),
     6: make(coralV, coralI),
     7: make(kelpV, kelpI),
+    8: make(trees[8].vertices, trees[8].indices),
+    9: make(trees[9].vertices, trees[9].indices),
+    10: make(trees[10].vertices, trees[10].indices),
+    11: make(trees[11].vertices, trees[11].indices),
+    12: make(trees[12].vertices, trees[12].indices),
+    13: make(trees[13].vertices, trees[13].indices),
+    14: make(trees[14].vertices, trees[14].indices),
+    15: make(trees[15].vertices, trees[15].indices),
+    16: make(trees[16].vertices, trees[16].indices),
+    17: make(trees[17].vertices, trees[17].indices),
   };
 }
 
-export interface ChunkFloraBuckets {
-  0: Float32Array;
-  1: Float32Array;
-  2: Float32Array;
-  3: Float32Array;
-  4: Float32Array;
-  5: Float32Array;
-  6: Float32Array;
-  7: Float32Array;
-}
+export type ChunkFloraBuckets = Record<FloraKind, Float32Array>;
 
 function jitterColor(rng: () => number, base: [number, number, number], spread = 0.22): [number, number, number] {
   return [
@@ -215,10 +239,30 @@ function jitterColor(rng: () => number, base: [number, number, number], spread =
   ];
 }
 
+interface TreeStyle {
+  palette: Array<[number, number, number]>;
+  glow: number;
+  /** Uniform size range; each axis then varies a little on its own. */
+  size: [number, number];
+}
+
+const TREE_STYLES: Record<TreeKind, TreeStyle> = {
+  8: { palette: [[0.3, 0.9, 0.6], [0.45, 0.95, 0.78], [0.62, 0.86, 0.98]], glow: 0.8, size: [0.8, 1.2] },
+  9: { palette: [[0.2, 0.82, 0.62], [0.16, 0.7, 0.5], [0.3, 0.88, 0.8]], glow: 0.55, size: [0.8, 1.25] },
+  10: { palette: [[0.95, 0.62, 0.3], [0.86, 0.72, 0.32], [0.98, 0.5, 0.36]], glow: 0.45, size: [0.85, 1.25] },
+  11: { palette: [[0.98, 0.78, 0.36], [0.98, 0.6, 0.4], [0.92, 0.88, 0.5]], glow: 0.7, size: [0.8, 1.15] },
+  12: { palette: [[0.2, 0.74, 0.52], [0.18, 0.7, 0.66], [0.32, 0.82, 0.5]], glow: 0.6, size: [0.85, 1.2] },
+  13: { palette: [[0.42, 0.9, 1.0], [0.55, 0.7, 1.0], [0.36, 1.0, 0.86]], glow: 0.95, size: [0.85, 1.3] },
+  14: { palette: [[0.75, 0.52, 0.98], [0.96, 0.52, 0.82], [0.48, 0.72, 1.0]], glow: 0.85, size: [0.7, 1.15] },
+  15: { palette: [[0.3, 0.86, 0.56], [0.24, 0.78, 0.7], [0.5, 0.88, 0.4]], glow: 0.6, size: [0.8, 1.2] },
+  16: { palette: [[0.62, 0.54, 1.0], [0.42, 0.78, 1.0], [0.82, 0.5, 0.98]], glow: 0.95, size: [0.85, 1.25] },
+  17: { palette: [[0.42, 0.94, 0.5], [0.3, 0.86, 0.6], [0.56, 0.9, 0.38]], glow: 0.6, size: [0.8, 1.2] },
+};
+
 export function generateChunkFlora(cx: number, cz: number, worldSeed: number): ChunkFloraBuckets {
   const seed = Math.floor(hash2D(cx, cz, worldSeed + 4099) * 0xffffffff);
   const rng = createRng(seed);
-  const buckets: Record<FloraKind, number[]> = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
+  const buckets = floraRecord<number[]>(() => []);
 
   const originX = cx * CHUNK_SIZE;
   const originZ = cz * CHUNK_SIZE;
@@ -282,8 +326,15 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
     let scaleXZ = 0.65 + rng() * 0.85;
     let scaleY = 0.65 + rng() * 1.05;
 
+    const r = rng();
+    let tree: FloraKind | null = null;
+
     if (s.biome === 'tidal') {
-      if (rng() < 0.2) {
+      if (s.height < 1.1 && r < 0.3) {
+        tree = STILT_MANGROVE;
+      } else if (r < 0.42) {
+        tree = TREE_FERN;
+      } else if (r < 0.56) {
         kind = 4;
         baseColor = rng() < 0.5 ? [0.18, 0.85, 0.72] : [0.32, 0.76, 0.94];
         glow = 0.65;
@@ -295,7 +346,7 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
         glow = 0.45;
       }
     } else if (s.biome === 'forest') {
-      if (rng() < 0.56) {
+      if (r < 0.26) {
         kind = 3;
         const greens: Array<[number, number, number]> = [
           [0.16, 0.72, 0.44],
@@ -307,7 +358,15 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
         glow = 0.52;
         scaleXZ = 0.72 + rng() * 0.95;
         scaleY = 0.85 + rng() * 1.1;
-      } else if (rng() < 0.82) {
+      } else if (r < 0.38) {
+        tree = CORKSCREW_PINE;
+      } else if (r < 0.48) {
+        tree = PAGODA_TREE;
+      } else if (r < 0.58) {
+        tree = LANTERN_WILLOW;
+      } else if (r < 0.67) {
+        tree = TREE_FERN;
+      } else if (r < 0.82) {
         kind = 4;
         baseColor = rng() < 0.5 ? [0.28, 0.92, 0.66] : [0.25, 0.82, 0.94];
         glow = 0.75;
@@ -319,7 +378,11 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
         glow = 0.85;
       }
     } else if (s.biome === 'meadow') {
-      if (rng() < 0.18) {
+      if (r < 0.11) {
+        tree = BELLCAP_DRIFTER;
+      } else if (r < 0.17) {
+        tree = LANTERN_WILLOW;
+      } else if (r < 0.27) {
         kind = 3;
         baseColor = [0.26, 0.78, 0.52];
         glow = 0.6;
@@ -337,14 +400,17 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
         glow = 0.85;
       }
     } else if (s.biome === 'canyon') {
-      const r = rng();
-      if (r < 0.48) {
+      if (r < 0.3) {
         kind = 5;
         baseColor = rng() < 0.6 ? [0.45, 0.74, 0.36] : [0.68, 0.78, 0.34];
         glow = 0.25;
         scaleXZ = 0.65 + rng() * 0.75;
         scaleY = 0.68 + rng() * 0.95;
-      } else if (r < 0.85) {
+      } else if (r < 0.42) {
+        tree = PARASOL_ACACIA;
+      } else if (r < 0.52) {
+        tree = BOTTLE_BAOBAB;
+      } else if (r < 0.82) {
         kind = 1;
         baseColor = rng() < 0.5 ? [0.95, 0.58, 0.28] : [0.96, 0.38, 0.45];
         glow = 0.38;
@@ -354,11 +420,27 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
         glow = 0.2;
       }
     } else {
-      kind = 1;
-      baseColor = rng() < 0.5 ? [0.42, 0.58, 1.0] : [0.68, 0.44, 1.0];
-      glow = 0.95;
-      scaleXZ = 0.68 + rng() * 0.9;
-      scaleY = 0.8 + rng() * 1.35;
+      if (r < 0.18) {
+        tree = ANTLER_TREE;
+      } else if (r < 0.3) {
+        tree = HALO_TREE;
+      } else {
+        kind = 1;
+        baseColor = rng() < 0.5 ? [0.42, 0.58, 1.0] : [0.68, 0.44, 1.0];
+        glow = 0.95;
+        scaleXZ = 0.68 + rng() * 0.9;
+        scaleY = 0.8 + rng() * 1.35;
+      }
+    }
+
+    if (tree !== null) {
+      const style = TREE_STYLES[tree as TreeKind];
+      kind = tree;
+      baseColor = style.palette[Math.floor(rng() * style.palette.length)];
+      glow = style.glow;
+      const size = style.size[0] + rng() * (style.size[1] - style.size[0]);
+      scaleXZ = size * (0.9 + rng() * 0.2);
+      scaleY = size * (0.88 + rng() * 0.24);
     }
 
     const color = jitterColor(rng, baseColor, 0.22);
@@ -378,14 +460,5 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
     );
   }
 
-  return {
-    0: new Float32Array(buckets[0]),
-    1: new Float32Array(buckets[1]),
-    2: new Float32Array(buckets[2]),
-    3: new Float32Array(buckets[3]),
-    4: new Float32Array(buckets[4]),
-    5: new Float32Array(buckets[5]),
-    6: new Float32Array(buckets[6]),
-    7: new Float32Array(buckets[7]),
-  };
+  return floraRecord((kind) => new Float32Array(buckets[kind]));
 }

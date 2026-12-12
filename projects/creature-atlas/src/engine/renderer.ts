@@ -3,7 +3,14 @@ import type { CombatManager, WeaponId } from '../game/combat';
 import type { EcosystemSim } from '../game/ecosystem';
 import type { CreatureGenome } from '../procgen/genome';
 import type { ProceduralMesh } from '../procgen/meshBuilder';
-import { createFloraMeshes, type FloraKind, type FloraMeshAsset, generateChunkFlora } from './floraMesh';
+import {
+  ALL_FLORA_KINDS,
+  createFloraMeshes,
+  floraRecord,
+  type FloraKind,
+  type FloraMeshAsset,
+  generateChunkFlora,
+} from './floraMesh';
 import { createIndexBuffer, createVertexBuffer, type GpuContext } from './gpu';
 import creatureWgsl from './shaders/creature.wgsl?raw';
 import floraWgsl from './shaders/flora.wgsl?raw';
@@ -30,7 +37,6 @@ const SPORE_COUNT = 2048;
 const MAX_INSTANCES_PER_SPECIES = 48;
 const MAX_FX_INSTANCES = 256;
 const MAX_GIBS = 256;
-const ALL_FLORA_KINDS: readonly FloraKind[] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 function buildGibMesh(): { vertices: Float32Array; indices: Uint16Array; indexCount: number } {
   // Faceted irregular chunk polyhedron
@@ -172,9 +178,9 @@ export class WorldRenderer {
   private sporesRenderBindGroup: GPUBindGroup;
 
   private floraMeshes: Record<FloraKind, FloraMeshAsset>;
-  private floraInstanceBuffers: Record<FloraKind, GPUBuffer | null> = { 0: null, 1: null, 2: null, 3: null, 4: null, 5: null, 6: null, 7: null };
-  private floraBindGroups: Record<FloraKind, GPUBindGroup | null> = { 0: null, 1: null, 2: null, 3: null, 4: null, 5: null, 6: null, 7: null };
-  private floraCounts: Record<FloraKind, number> = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 };
+  private floraInstanceBuffers: Record<FloraKind, GPUBuffer | null> = floraRecord(() => null);
+  private floraBindGroups: Record<FloraKind, GPUBindGroup | null> = floraRecord(() => null);
+  private floraCounts: Record<FloraKind, number> = floraRecord(() => 0);
 
   private waterMesh: { vertexBuffer: GPUBuffer; indexBuffer: GPUBuffer; indexCount: number };
   private waterCenterKey = '';
@@ -657,7 +663,7 @@ export class WorldRenderer {
     }
 
     // Rebuild combined flora instance buffers for active 3x3 chunks
-    const merged: Record<FloraKind, number[]> = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
+    const merged = floraRecord<number[]>(() => []);
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const buckets = generateChunkFlora(cx + dx, cz + dz, this.worldSeed);
