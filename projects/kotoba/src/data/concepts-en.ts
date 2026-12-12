@@ -264,6 +264,145 @@ export const EN_CONCEPTS: ConceptItem[] = [
     blockedRoots: ['neon', 'static', 'buzz', 'electric'],
     category: 'sensory',
   },
+
+  /* ---------------- Expanded Modern Concepts (+18: 3 per category) ---------------- */
+  // Emotion (+3)
+  {
+    id: 'en_tiny_victory',
+    label: 'Tiny Victory',
+    description: 'The sudden, disproportionate lift of solving an annoying little problem or catching a green light right when you needed one.',
+    blockedRoots: ['tiny', 'victor', 'victory', 'win', 'triumph'],
+    category: 'emotion',
+  },
+  {
+    id: 'en_sharp_regret',
+    label: 'Sharp Regret',
+    description: 'A sudden wince over words spoken too fast or a chance missed cleanly, stinging long after the moment has passed.',
+    blockedRoots: ['sharp', 'regret', 'remorse', 'sting', 'wince'],
+    category: 'emotion',
+  },
+  {
+    id: 'en_stubborn_optimism',
+    label: 'Stubborn Optimism',
+    description: 'Refusing to grow cynical even after repeated setbacks, choosing to expect a better turn without ignoring reality.',
+    blockedRoots: ['stubborn', 'optimis', 'hopeful', 'hope', 'cheerful'],
+    category: 'emotion',
+  },
+
+  // Social (+3)
+  {
+    id: 'en_secondhand_embarrassment',
+    label: 'Secondhand Embarrassment',
+    description: 'Cringing inwardly on someone else’s behalf when they miss a social cue or stumble publicly in front of a room.',
+    blockedRoots: ['secondhand', 'embarrass', 'cringe', 'awkward', 'blush'],
+    category: 'social',
+  },
+  {
+    id: 'en_fierce_loyalty',
+    label: 'Fierce Loyalty',
+    description: 'Unwavering backing for your people when things turn rough, defending them plainly without waiting to see who wins.',
+    blockedRoots: ['fierce', 'loyal', 'loyalty', 'devot', 'allegian'],
+    category: 'social',
+  },
+  {
+    id: 'en_overdue_apology',
+    label: 'Overdue Apology',
+    description: 'Finally owning up to an old hurt after pride delayed it too long, offering honesty without asking for instant absolution.',
+    blockedRoots: ['overdue', 'apolog', 'sorry', 'forgiv', 'amends'],
+    category: 'social',
+  },
+
+  // Atmosphere (+3)
+  {
+    id: 'en_sunday_dread',
+    label: 'Sunday Dread',
+    description: 'That sinking late-afternoon heaviness as the weekend fades and Monday’s unfinished obligations creep back into mind.',
+    blockedRoots: ['sunday', 'dread', 'monday', 'weekend', 'loom'],
+    category: 'atmosphere',
+  },
+  {
+    id: 'en_airport_limbo',
+    label: 'Airport Limbo',
+    description: 'The timeless, fluorescent haze between departures where meals happen at odd hours and normal routines momentarily suspend.',
+    blockedRoots: ['airport', 'limbo', 'terminal', 'flight', 'boarding'],
+    category: 'atmosphere',
+  },
+  {
+    id: 'en_late_train_fatigue',
+    label: 'Late-Train Fatigue',
+    description: 'Hollow, swaying drowsiness riding home near midnight under pale cabin lights with tired strangers staring at their shoes.',
+    blockedRoots: ['late', 'train', 'fatigu', 'tired', 'commut'],
+    category: 'atmosphere',
+  },
+
+  // Aesthetic (+3)
+  {
+    id: 'en_flea_market_charm',
+    label: 'Flea-Market Charm',
+    description: 'Eclectic, secondhand character found in mismatched brass, chipped ceramics, and well-traveled pieces with unknown histories.',
+    blockedRoots: ['flea', 'market', 'charm', 'thrift', 'secondhand'],
+    category: 'aesthetic',
+  },
+  {
+    id: 'en_unplanned_detour',
+    label: 'Unplanned Detour',
+    description: 'The loose, serendipitous appeal of turning down an unfamiliar side street and letting curiosity redraw the afternoon.',
+    blockedRoots: ['unplanned', 'detour', 'wander', 'meander', 'side-street'],
+    category: 'aesthetic',
+  },
+  {
+    id: 'en_muted_pride',
+    label: 'Muted Pride',
+    description: 'Self-contained satisfaction in doing something well, shown through calm composure and restraint rather than bragging.',
+    blockedRoots: ['muted', 'pride', 'proud', 'boast', 'brag'],
+    category: 'aesthetic',
+  },
+
+  // Work & Life (+3)
+  {
+    id: 'en_quiet_competence',
+    label: 'Quiet Competence',
+    description: 'Steady, reliable skill that gets complex work done cleanly without fanfare, panic, or unnecessary meetings.',
+    blockedRoots: ['quiet', 'competen', 'capabl', 'skill', 'proficien'],
+    category: 'work',
+  },
+  {
+    id: 'en_inbox_zero',
+    label: 'Inbox Zero',
+    description: 'The crisp mental lightness of clearing every lingering message, loose task, and open tab down to a clean slate.',
+    blockedRoots: ['inbox', 'zero', 'email', 'unread', 'clear'],
+    category: 'work',
+  },
+  {
+    id: 'en_low_stakes_rivalry',
+    label: 'Low-Stakes Rivalry',
+    description: 'Friendly, sharp-edged competition over trivial scoreboards that keeps teammates energized without turning genuinely bitter.',
+    blockedRoots: ['low-stakes', 'rival', 'competit', 'contest', 'scoreboard'],
+    category: 'work',
+  },
+
+  // Sensory (+3)
+  {
+    id: 'en_warm_bread',
+    label: 'Warm Bread',
+    description: 'Crackling golden crust and yeasty steam fresh from the oven, filling a room with immediate, grounding comfort.',
+    blockedRoots: ['warm', 'bread', 'loaf', 'bake', 'crust'],
+    category: 'sensory',
+  },
+  {
+    id: 'en_cedar_smoke',
+    label: 'Cedar Smoke',
+    description: 'Dry, resinous woodsmoke curling from a stove or campfire into chilly evening air, clinging softly to wool sleeves.',
+    blockedRoots: ['cedar', 'smoke', 'woodsmoke', 'campfire', 'chimney'],
+    category: 'sensory',
+  },
+  {
+    id: 'en_fresh_cut_grass',
+    label: 'Fresh-Cut Grass',
+    description: 'Bright, green snap of newly mowed lawns hanging in warm afternoon air, sharp with chlorophyll and outdoor energy.',
+    blockedRoots: ['fresh', 'cut', 'grass', 'lawn', 'mow'],
+    category: 'sensory',
+  },
 ];
 
 export const EN_VERIFICATION_PHRASES: string[] = [
@@ -410,4 +549,46 @@ export const EN_VERIFICATION_PHRASES: string[] = [
   'a steady pulse before opening the envelope',
   'minimal steel framing an old brick archway',
   'gentle laughter softening a stiff dinner table',
+
+  // Expanded modern concepts & cross-category intersections (+40)
+  'catching the green light at last',
+  'closing the last tab before five',
+  'fixing a jammed latch without fuss',
+  'planting seedlings after a late frost',
+  'clearing sticky notes off the screen',
+  'finding exact change in your pocket',
+  'steering through chaos with steady hands',
+  'checking off the final overdue chore',
+  'wishing you could take back words',
+  'calling years later to own mistakes',
+  'looking away when a speech stalls',
+  'backing your friend against the room',
+  'replaying a careless remark walking home',
+  'bringing flowers to mend old rifts',
+  'staring down while a joke bombs',
+  'defending a teammate behind closed doors',
+  'ironing a shirt as dusk falls',
+  'eating pricey noodles at gate twelve',
+  'nodding off against a rattling windowpane',
+  'keeping score over office trivia night',
+  'packing your briefcase as evening fades',
+  'killing hours between delayed connecting gates',
+  'dozing under pale swaying carriage bulbs',
+  'grinning after a close trivia round',
+  'chipped enamel mugs on weathered pine',
+  'turning down an unfamiliar side alley',
+  'tucking the ribbon inside a drawer',
+  'mismatched brass candlesticks on a shelf',
+  'skipping the highway for winding lanes',
+  'letting clean work speak for itself',
+  'tearing hot brioche straight from foil',
+  'hearth embers scenting a wool scarf',
+  'green clippings sticking to damp sneakers',
+  'hot sourdough cooling on the counter',
+  'wood resin curling into cold twilight',
+  'sweet clover scent after evening sprinklers',
+  'sharing a hot baguette on steps',
+  'calmly salvaging a botched slide deck',
+  'browsing dusty crates down cobbled lanes',
+  'smiling softly while others take credit',
 ];

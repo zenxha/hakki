@@ -264,6 +264,145 @@ export const JA_CONCEPTS: ConceptItem[] = [
     blockedRoots: ['夜更け', 'よふけ', 'ネオン', 'ざわめき'],
     category: 'sensory',
   },
+
+  /* ---------------- 拡張コンセプト (+18: 各カテゴリ3件追加) ---------------- */
+  // Emotion (+3)
+  {
+    id: 'ja_chiisana_tasseikan',
+    label: '小さな達成感',
+    description: '後回しにしていた用事や細かい作業を片づけ終え、ふっと胸が軽くなるささやかな満足。',
+    blockedRoots: ['達成', 'たっせい', '小さな', 'やり遂げ'],
+    category: 'emotion',
+  },
+  {
+    id: 'ja_ganko_na_rakkan',
+    label: '頑固な楽観',
+    description: 'うまくいかない日が続いても腐らず、なんとかなると前を向き続ける粘り強い明るさ。',
+    blockedRoots: ['頑固', 'がんこ', '楽観', 'らっかん', '前向き'],
+    category: 'emotion',
+  },
+  {
+    id: 'ja_myou_na_anshinkan',
+    label: '妙な安心感',
+    description: '理屈では説明できないのに、慣れた気配や少し抜けた空気感に触れて肩の力が抜ける落ち着き。',
+    blockedRoots: ['妙な', 'みょうな', '安心', 'あんしん'],
+    category: 'emotion',
+  },
+
+  // Social (+3)
+  {
+    id: 'ja_iisobireta_orei',
+    label: '言いそびれたお礼',
+    description: '感謝を伝える機会を逃したまま時間が経ち、今さら口にするのが少し照れくさい心の引っかかり。',
+    blockedRoots: ['言いそびれ', 'いいそびれ', 'お礼', 'おれい', '感謝'],
+    category: 'social',
+  },
+  {
+    id: 'ja_miuchi_no_hiikime',
+    label: '身内のひいき目',
+    description: '理屈抜きで仲間や家族の味方をしてしまい、不器用な欠点さえ愛おしく見えてしまう温かい身内びいき。',
+    blockedRoots: ['身内', 'みうち', 'ひいき', '贔屓', '味方'],
+    category: 'social',
+  },
+  {
+    id: 'ja_hodoyoi_makezugirai',
+    label: 'ほどよい負けず嫌い',
+    description: '相手を蹴落とすほどではないけれど、ちょっとした勝負事には静かに火がつく健やかな競争心。',
+    blockedRoots: ['負けず嫌い', 'まけずぎらい', '勝負', '競争'],
+    category: 'social',
+  },
+
+  // Atmosphere (+3)
+  {
+    id: 'ja_nichiyou_yoru_yuutsu',
+    label: '日曜夜の憂鬱',
+    description: '休日の終わりのテレビの音や静かな部屋の中で、翌朝の予定が頭をよぎり気分が沈む夕暮れから夜。',
+    blockedRoots: ['日曜', 'にちよう', '憂鬱', 'ゆううつ'],
+    category: 'atmosphere',
+  },
+  {
+    id: 'ja_shuden_magiwa_hirou',
+    label: '終電間際の疲労',
+    description: '蛍光灯に照らされた遅い電車の揺れに身を任せ、言葉も出ないまま家路をたどるくたくたの夜。',
+    blockedRoots: ['終電', 'しゅうでん', '疲労', 'ひろう', '疲れ'],
+    category: 'atmosphere',
+  },
+  {
+    id: 'ja_furui_kissaten_kuki',
+    label: '古い喫茶店の空気',
+    description: '飴色の木壁と落ち着いた照明、かすかな食器の音に包まれ、外の慌ただしさが遠のく居心地。',
+    blockedRoots: ['喫茶店', 'きっさてん', 'カフェ', '古い'],
+    category: 'atmosphere',
+  },
+
+  // Aesthetic (+3)
+  {
+    id: 'ja_yorimichi_no_tanoshisa',
+    label: '寄り道の楽しさ',
+    description: '最短距離を外れて見知らぬ路地や小さな店に立ち寄り、予定外の景色を拾う気ままな味わい。',
+    blockedRoots: ['寄り道', 'よりみち', '道草', 'みちくさ'],
+    category: 'aesthetic',
+  },
+  {
+    id: 'ja_sarigenai_hokori',
+    label: 'さりげない誇り',
+    description: '大げさに自慢せず、自分が納得できる美意識や仕事を静かに胸に抱き続ける落ち着いた自負。',
+    blockedRoots: ['誇り', 'ほこり', '自慢', 'じまん', '自負'],
+    category: 'aesthetic',
+  },
+  {
+    id: 'ja_karimono_no_jikan',
+    label: '借り物の時間',
+    description: '旅先の宿や乗り換えの合間のように、日常から一時だけ切り離された儚く自由なひととき。',
+    blockedRoots: ['借り物', 'かりもの', '仮住まい', '一時的'],
+    category: 'aesthetic',
+  },
+
+  // Work & Life (+3)
+  {
+    id: 'ja_shizuka_na_tegiwayosa',
+    label: '静かな手際よさ',
+    description: '慌てず騒がず、無駄のない手順で複雑な段取りをすっと片づけてしまう頼もしい熟練ぶり。',
+    blockedRoots: ['手際', 'てぎわ', '段取り', '熟練', '要領'],
+    category: 'work',
+  },
+  {
+    id: 'ja_renkyu_ake_darusa',
+    label: '連休明けのだるさ',
+    description: '休みモードから頭が切り替わらず、机に向かってもエンジンがかかるまで妙に重い朝の立ち上がり。',
+    blockedRoots: ['連休', 'れんきゅう', 'だる', '怠', '休み明け'],
+    category: 'work',
+  },
+  {
+    id: 'ja_tossa_no_kiten',
+    label: 'とっさの機転',
+    description: '予想外のトラブルや気まずい場面でも一瞬で状況を飲み込み、軽やかに切り抜ける頭の柔らかさ。',
+    blockedRoots: ['とっさ', '咄嗟', '機転', 'きてん', '切り抜け'],
+    category: 'work',
+  },
+
+  // Sensory (+3)
+  {
+    id: 'ja_yakitate_no_pan',
+    label: '焼きたてのパン',
+    description: '香ばしい皮のパリッとした音と、割った瞬間に立ち上る小麦の甘い湯気が運ぶ素直な幸福感。',
+    blockedRoots: ['焼きたて', 'やきたて', 'パン', '小麦', 'ベーカリー'],
+    category: 'sensory',
+  },
+  {
+    id: 'ja_takibi_no_kemuri',
+    label: '焚き火の煙の匂い',
+    description: '冷えた夕方の空気に混じる薪のはぜる音と燻った木の香りが、身体の芯まで落ち着かせる感覚。',
+    blockedRoots: ['焚き火', 'たきび', '煙', 'けむり', '薪'],
+    category: 'sensory',
+  },
+  {
+    id: 'ja_shiokaze_no_nioi',
+    label: '潮風の匂い',
+    description: '海辺の湿り気とわずかな塩気を含んだ風が頬を撫で、遠くの水平線まで視界が開ける爽快さ。',
+    blockedRoots: ['潮風', 'しおかぜ', '海辺', '塩気', '磯'],
+    category: 'sensory',
+  },
 ];
 
 export const JA_VERIFICATION_PHRASES: string[] = [
@@ -406,4 +545,46 @@ export const JA_VERIFICATION_PHRASES: string[] = [
   '窓辺の日差しに目を細める休日の午後',
   '肩の力を抜いて挑む二度目の本番',
   '誰にも見せず磨き上げた小さな仕掛け',
+
+  // 拡張コンセプト・複合ニュアンス (+40)
+  '溜まった郵便を一気に片づける午後',
+  '慌てず手順通りに終える朝の支度',
+  '気まずい空気を冗談一つで和らげる',
+  '雨予報でも傘を持たずに出かける朝',
+  '後回しの用事を済ませて飲む水',
+  '十分で整う鮮やかな机の上',
+  '失敗を笑顔でかわす軽やかさ',
+  '転んでも翌朝は前を向く強さ',
+  '照れくさくて送れない短い手紙',
+  '不器用な仲間の背中を押す手',
+  '友人の記録を意識する休日の朝',
+  '少し古びた実家の匂いにほどける肩',
+  '昔助けてくれた先輩を思う帰路',
+  '家族の不格好な手料理を囲む夜',
+  '軽い賭けごとに思わず火がつく夜',
+  '見慣れた看板に緩む夜の歩幅',
+  '翌朝の服を出しながら沈む胸',
+  '遅い電車の窓に映るくたびれた顔',
+  '飴色の壁と低い音楽が包む午後の席',
+  '長い休みのあとで鍵を開ける重い朝',
+  '夕方の番組が終わる頃の重い部屋',
+  '揺れる車内で吊り革に凭れる帰路',
+  '分厚いメニューを開く静かな席',
+  '頭が起きない月曜の白い画面',
+  '一駅手前で降りて歩く初めての路地',
+  '誰にも言わず胸にしまう小さな勲章',
+  '旅先の宿で予定を忘れる午後',
+  '地図を閉じて曲がる未知の角',
+  '人知れず終えた仕事への満足',
+  '乗り換えの合間に過ごす日常の外側',
+  '紙袋から広がる熱いバターの湯気',
+  '夕暮れの河原で服に染みる燻香',
+  '防波堤から届く湿った海の風',
+  'ちぎった断面から昇る甘い湯気',
+  '爆ぜる火の粉を静かに眺める夜',
+  '砂浜で吸い込む少ししょっぱい風',
+  '角を曲がって見つける小さな店',
+  '慌てず次を整える落ち着いた背中',
+  '休日の終わりにスープを啜る台所',
+  '仲間をかばい話題を変える一言',
 ];

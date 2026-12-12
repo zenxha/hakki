@@ -184,13 +184,13 @@ async function buildCalibrationForLang(lang, concepts, phrases, embedder) {
 
   // Generate & auto-verify a pool of puzzles per difficulty
   const verifiedPuzzles = { easy: [], medium: [], hard: [] };
-  const targetPoolSize = 24;
+  const targetPoolSize = 80;
   const thresholds = { easy: { minSolutions: 4, minScore: 54 }, medium: { minSolutions: 3, minScore: 44 }, hard: { minSolutions: 2, minScore: 34 } };
 
   for (const difficulty of ['easy', 'medium', 'hard']) {
     const seen = new Set();
     let scanned = 0;
-    for (let k = 0; k < 280 && verifiedPuzzles[difficulty].length < targetPoolSize; k++) {
+    for (let k = 0; k < 900 && verifiedPuzzles[difficulty].length < targetPoolSize; k++) {
       scanned++;
       const seed = `pool-${lang}-${difficulty}-${k}`;
       const candidate = generateCentroidPuzzleFromVectors(lang, difficulty, seed, concepts, conceptMap);
