@@ -1,0 +1,495 @@
+/**
+ * Full-Viewport Interactive Tokyo Rail Map powered by real MLIT 国土数値情報 (N02-25)
+ * simplified railway geometry extracted from kaname (`./data/tokyo-rail.json`).
+ * Supports smooth drag-to-pan, wheel zoom around cursor, zoom buttons, and auto-fit
+ * accounting for the floating station panel (desktop left / mobile bottom).
+ */
+
+import { STATIONS, getStationEntryForEra } from './stations.js';
+import { MELODIES_BY_ID } from './melodies.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// Reference projection centered on Central Tokyo (Imperial Palace / Yamanote center)
+const REF_LNG = 139.742;
+const REF_LAT = 35.682;
+const COS_LAT = Math.cos((REF_LAT * Math.PI) / 180);
+const PROJ_SCALE = 5600; // world units per degree lat
+
+function project(lng, lat) {
+  return {
+    x: (lng - REF_LNG) * COS_LAT * PROJ_SCALE,
+    y: -(lat - REF_LAT) * PROJ_SCALE,
+  };
+}
+
+/**
+ * Decode a Google-encoded polyline string (precision 5) into [{lng, lat}].
+ */
+export function decodePolyline(str, precision = 5) {
+  const pts = [];
+  let idx = 0;
+  let lat = 0;
+  let lng = 0;
+  const scale = Math.pow(10, precision);
+  while (idx < str.length) {
+    for (let c = 0; c < 2; c++) {
+      let shift = 0;
+      let result = 0;
+      let b;
+      do {
+        b = str.charCodeAt(idx++) - 63;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      const d = result & 1 ? ~(result >> 1) : result >> 1;
+      if (c === 0) lat += d;
+      else lng += d;
+    }
+    pts.push([lng / scale, lat / scale]);
+  }
+  return pts;
+}
+
+function polylineToSvgPath(encoded, precision = 5) {
+  const pts = decodePolyline(encoded, precision);
+  if (pts.length < 2) return '';
+  let d = '';
+  for (let i = 0; i < pts.length; i++) {
+    const p = project(pts[i][0], pts[i][1]);
+    d += (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1);
+  }
+  return d;
+}
+
+function el(tag, attrs = {}, parent = null) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    node.setAttribute(k, String(v));
+  }
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+// Hand-tuned label directions for real geographic Tokyo Yamanote / Chuo station spacing
+const GEO_LABEL_DIR = {
+  tokyo: 'right',
+  kanda: 'right',
+  akihabara: 'top-right',
+  okachimachi: 'right',
+  ueno: 'right',
+  uguisudani: 'right',
+  nippori: 'right',
+  'nishi-nippori': 'right',
+  tabata: 'top',
+  komagome: 'top',
+  sugamo: 'top',
+  otsuka: 'left',
+  ikebukuro: 'left',
+  mejiro: 'left',
+  takadanobaba: 'left',
+  'shin-okubo': 'left',
+  shinjuku: 'left',
+  yoyogi: 'right',
+  harajuku: 'left',
+  shibuya: 'left',
+  ebisu: 'left',
+  meguro: 'left',
+  gotanda: 'bottom',
+  osaki: 'bottom',
+  shinagawa: 'right',
+  'takanawa-gateway': 'right',
+  tamachi: 'right',
+  hamamatsucho: 'right',
+  shimbashi: 'right',
+  yurakucho: 'left',
+  yotsuya: 'top',
+  ochanomizu: 'top',
+  asakusabashi: 'bottom',
+};
+
+export class TokyoRailMap {
+  constructor(container, { onSelectStation, onHoverStation }) {
+    this.container = container;
+    this.onSelectStation = onSelectStation;
+    this.onHoverStation = onHoverStation;
+    this.stationNodes = new Map();
+    this.stationWorldPos = new Map();
+    this.selectedId = 'shinjuku';
+    this.playingId = null;
+    this.eraId = '1998';
+    this.trainMarker = null;
+
+    // Camera state (world viewBox center & zoom factor)
+    this.cam = { cx: -60, cy: 10, zoom: 1.0 };
+    this.svg = null;
+    this.worldG = null;
+    this.dragging = false;
+    this.dragMoved = false;
+    this.dragStart = { x: 0, y: 0, cx: 0, cy: 0 };
+
+    this.initInteractions();
+  }
+
+  async load(railData) {
+    this.railData = railData;
+    this.render();
+    this.fitDefault();
+  }
+
+  render() {
+    this.container.innerHTML = '';
+    const svg = el('svg', {
+      class: 'tokyo-map-svg',
+      role: 'img',
+      'aria-label': 'Interactive Tokyo JR rail map with MLIT track geometry',
+    }, this.container);
+    this.svg = svg;
+
+    // World group transformed by camera
+    const worldG = el('g', { class: 'map-world' }, svg);
+    this.worldG = worldG;
+
+    const precision = this.railData?.precision ?? 5;
+
+    // Subtle Tokyo geographic coordinate crosshair grid
+    const gridG = el('g', { class: 'map-grid' }, worldG);
+    for (let x = -1200; x <= 1200; x += 160) {
+      el('line', { x1: x, y1: -1000, x2: x, y2: 1000, stroke: 'rgba(226,223,214,0.025)', 'stroke-width': 1 }, gridG);
+    }
+    for (let y = -1000; y <= 1000; y += 160) {
+      el('line', { x1: -1200, y1: y, x2: 1200, y2: y, stroke: 'rgba(226,223,214,0.025)', 'stroke-width': 1 }, gridG);
+    }
+
+    // 1. Background real MLIT Tokyo transit spiderweb (Metro, Toei, Private lines)
+    const contextG = el('g', { class: 'layer-context' }, worldG);
+    const contextPaths = (this.railData?.context || [])
+      .map((enc) => polylineToSvgPath(enc, precision))
+      .filter(Boolean)
+      .join(' ');
+    if (contextPaths) {
+      el('path', {
+        d: contextPaths,
+        fill: 'none',
+        stroke: 'rgba(226, 223, 214, 0.11)',
+        'stroke-width': 1.1,
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      }, contextG);
+    }
+
+    // 2. Secondary JR lines (Keihin-Tohoku JK, Chuo-Sobu JB, Chuo Rapid JC)
+    const primary = this.railData?.primary || {};
+    const jrSecondaryG = el('g', { class: 'layer-jr-secondary' }, worldG);
+    for (const [code, stroke, width] of [
+      ['JK', 'rgba(226, 223, 214, 0.24)', 1.6],
+      ['JB', 'rgba(226, 223, 214, 0.28)', 1.7],
+      ['JC', 'rgba(226, 223, 214, 0.36)', 2.0],
+    ]) {
+      const segs = primary[code] || [];
+      const d = segs.map((enc) => polylineToSvgPath(enc, precision)).filter(Boolean).join(' ');
+      if (d) {
+        el('path', {
+          d,
+          fill: 'none',
+          stroke,
+          'stroke-width': width,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        }, jrSecondaryG);
+      }
+    }
+
+    // 3. Hero Yamanote Loop (JY — exact real MLIT track geometry)
+    const jyG = el('g', { class: 'layer-yamanote' }, worldG);
+    const jyD = (primary.JY || []).map((enc) => polylineToSvgPath(enc, precision)).filter(Boolean).join(' ');
+    if (jyD) {
+      el('path', {
+        d: jyD,
+        fill: 'none',
+        stroke: 'rgba(226, 223, 214, 0.72)',
+        'stroke-width': 2.5,
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      }, jyG);
+    }
+
+    // Subtle Imperial Palace & Tokyo Bay labels in real geographic positions
+    const palacePos = project(139.7528, 35.6852);
+    const palaceTxt = el('text', {
+      x: palacePos.x,
+      y: palacePos.y,
+      fill: 'rgba(120, 117, 110, 0.42)',
+      'font-size': 10,
+      'font-family': 'var(--mono)',
+      'text-anchor': 'middle',
+      'letter-spacing': '0.18em',
+    }, worldG);
+    palaceTxt.textContent = '皇居';
+
+    const bayPos = project(139.776, 35.636);
+    const bayTxt = el('text', {
+      x: bayPos.x,
+      y: bayPos.y,
+      fill: 'rgba(120, 117, 110, 0.36)',
+      'font-size': 10,
+      'font-family': 'var(--mono)',
+      'text-anchor': 'middle',
+      'letter-spacing': '0.18em',
+    }, worldG);
+    bayTxt.textContent = 'tokyo bay';
+
+    // Tour ring marker
+    this.trainMarker = el('g', { class: 'tour-train-marker', opacity: '0' }, worldG);
+    el('circle', { r: 14, fill: 'none', stroke: '#c94436', 'stroke-width': 1.4 }, this.trainMarker);
+
+    // 4. Interactive Station Nodes at Exact Real Coordinates
+    const stationsG = el('g', { class: 'layer-stations' }, worldG);
+    this.stationNodes.clear();
+    this.stationWorldPos.clear();
+
+    const coordsMap = this.railData?.stations || {};
+
+    for (const s of STATIONS) {
+      const lngLat = coordsMap[s.id];
+      const pos = lngLat ? project(lngLat[0], lngLat[1]) : { x: (s.x - 450) * 0.9, y: (s.y - 370) * 0.9 };
+      this.stationWorldPos.set(s.id, pos);
+
+      const g = el('g', {
+        class: `station-node ${s.major ? 'is-major' : ''}`,
+        'data-station-id': s.id,
+        transform: `translate(${pos.x.toFixed(1)}, ${pos.y.toFixed(1)})`,
+        tabindex: '0',
+        role: 'button',
+        'aria-label': `${s.nameEn} ${s.nameJa} (${s.code})`,
+      }, stationsG);
+
+      const ringHalo = el('circle', {
+        r: s.major ? 12 : 9.5,
+        fill: 'none',
+        stroke: '#c94436',
+        'stroke-width': 1.4,
+        opacity: 0,
+        class: 'station-halo',
+      }, g);
+
+      el('circle', { r: 15, fill: 'transparent' }, g);
+
+      const outer = el('circle', {
+        r: s.major ? 5.6 : 3.9,
+        fill: '#0b0b0a',
+        stroke: s.major ? 'rgba(226, 223, 214, 0.82)' : 'rgba(226, 223, 214, 0.48)',
+        'stroke-width': s.major ? 1.8 : 1.3,
+        class: 'station-ring',
+      }, g);
+
+      const dot = el('circle', {
+        r: s.major ? 2.4 : 1.7,
+        fill: 'rgba(226, 223, 214, 0.55)',
+        class: 'station-dot',
+      }, g);
+
+      const dir = GEO_LABEL_DIR[s.id] || s.labelPos || 'right';
+      let dx = 10, dy = 4, anchor = 'start', enY = 15;
+      if (dir === 'left') { dx = -10; dy = 4; anchor = 'end'; enY = 15; }
+      else if (dir === 'top') { dx = 0; dy = -10; anchor = 'middle'; enY = -22; }
+      else if (dir === 'top-right') { dx = 9; dy = -8; anchor = 'start'; enY = -20; }
+      else if (dir === 'bottom') { dx = 0; dy = 17; anchor = 'middle'; enY = 28; }
+
+      const labelJa = el('text', {
+        x: dx,
+        y: dy,
+        'text-anchor': anchor,
+        class: `station-label-ja ${s.major ? 'major' : ''}`,
+      }, g);
+      labelJa.textContent = s.nameJa;
+
+      if (s.major) {
+        const labelEn = el('text', {
+          x: dx,
+          y: enY,
+          'text-anchor': anchor,
+          class: 'station-label-en',
+        }, g);
+        labelEn.textContent = s.nameEn.toLowerCase();
+      }
+
+      g.addEventListener('click', (ev) => {
+        if (this.dragMoved) return;
+        ev.stopPropagation();
+        this.onSelectStation(s.id, true);
+      });
+      g.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          this.onSelectStation(s.id, true);
+        }
+      });
+      g.addEventListener('mouseenter', () => {
+        if (this.onHoverStation) this.onHoverStation(s);
+      });
+      g.addEventListener('mouseleave', () => {
+        if (this.onHoverStation) this.onHoverStation(null);
+      });
+
+      this.stationNodes.set(s.id, { g, ringHalo, outer, dot, station: s });
+    }
+
+    this.updateVisualState();
+    this.updateCameraTransform();
+  }
+
+  /**
+   * Frame the full Yamanote loop cleanly in the open map space beside the floating panel.
+   */
+  fitDefault() {
+    const rect = this.container.getBoundingClientRect();
+    const w = Math.max(320, rect.width || window.innerWidth);
+    const h = Math.max(320, rect.height || window.innerHeight);
+    const isDesktop = w >= 840;
+
+    // Bounding span of Yamanote loop in world units (~470w x 680h)
+    const availW = isDesktop ? Math.max(360, w - 390) : w - 40;
+    const availH = isDesktop ? h - 100 : Math.max(260, h * 0.56);
+    const zoom = Math.min(availW / 540, availH / 760);
+
+    // Offset center left in world coords so the loop renders right-of-panel on desktop
+    const panelShiftWorldX = isDesktop ? -185 / zoom : 0;
+    const sheetShiftWorldY = isDesktop ? 0 : 120 / zoom;
+
+    this.cam = {
+      cx: 0 + panelShiftWorldX,
+      cy: -10 + sheetShiftWorldY,
+      zoom: Math.max(0.55, Math.min(2.2, zoom)),
+    };
+    this.updateCameraTransform();
+  }
+
+  zoomBy(factor, pivotClientX = null, pivotClientY = null) {
+    const rect = this.container.getBoundingClientRect();
+    const w = rect.width || window.innerWidth;
+    const h = rect.height || window.innerHeight;
+    const nextZoom = Math.max(0.45, Math.min(4.2, this.cam.zoom * factor));
+    const ratio = nextZoom / this.cam.zoom;
+
+    if (pivotClientX !== null && pivotClientY !== null) {
+      const px = pivotClientX - rect.left - w / 2;
+      const py = pivotClientY - rect.top - h / 2;
+      const wx = this.cam.cx + px / this.cam.zoom;
+      const wy = this.cam.cy + py / this.cam.zoom;
+      this.cam.cx = wx - px / nextZoom;
+      this.cam.cy = wy - py / nextZoom;
+    }
+    this.cam.zoom = ratio === 1 ? this.cam.zoom : nextZoom;
+    this.updateCameraTransform();
+  }
+
+  updateCameraTransform() {
+    if (!this.svg || !this.worldG) return;
+    const rect = this.container.getBoundingClientRect();
+    const w = Math.max(320, rect.width || window.innerWidth);
+    const h = Math.max(320, rect.height || window.innerHeight);
+    this.svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    const tx = w / 2 - this.cam.cx * this.cam.zoom;
+    const ty = h / 2 - this.cam.cy * this.cam.zoom;
+    this.worldG.setAttribute('transform', `translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${this.cam.zoom.toFixed(4)})`);
+  }
+
+  initInteractions() {
+    this.container.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      this.dragging = true;
+      this.dragMoved = false;
+      this.dragStart = { x: ev.clientX, y: ev.clientY, cx: this.cam.cx, cy: this.cam.cy };
+      this.container.classList.add('is-dragging');
+    });
+
+    window.addEventListener('pointermove', (ev) => {
+      if (!this.dragging) return;
+      const dx = ev.clientX - this.dragStart.x;
+      const dy = ev.clientY - this.dragStart.y;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) this.dragMoved = true;
+      this.cam.cx = this.dragStart.cx - dx / this.cam.zoom;
+      this.cam.cy = this.dragStart.cy - dy / this.cam.zoom;
+      this.updateCameraTransform();
+    });
+
+    window.addEventListener('pointerup', () => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      this.container.classList.remove('is-dragging');
+      setTimeout(() => { this.dragMoved = false; }, 30);
+    });
+
+    this.container.addEventListener('wheel', (ev) => {
+      ev.preventDefault();
+      const factor = ev.deltaY < 0 ? 1.14 : 1 / 1.14;
+      this.zoomBy(factor, ev.clientX, ev.clientY);
+    }, { passive: false });
+
+    window.addEventListener('resize', () => this.updateCameraTransform());
+  }
+
+  setEra(eraId) {
+    this.eraId = eraId;
+    this.updateVisualState();
+  }
+
+  setSelected(stationId) {
+    this.selectedId = stationId;
+    this.updateVisualState();
+  }
+
+  setPlaying(stationId) {
+    this.playingId = stationId;
+    this.updateVisualState();
+  }
+
+  setTourStation(stationId) {
+    if (!this.trainMarker) return;
+    if (!stationId) {
+      this.trainMarker.setAttribute('opacity', '0');
+      return;
+    }
+    const pos = this.stationWorldPos.get(stationId);
+    if (!pos) return;
+    this.trainMarker.setAttribute('opacity', '1');
+    this.trainMarker.setAttribute('transform', `translate(${pos.x.toFixed(1)}, ${pos.y.toFixed(1)})`);
+  }
+
+  updateVisualState() {
+    for (const [id, item] of this.stationNodes.entries()) {
+      const entry = getStationEntryForEra(item.station, this.eraId);
+      const isSelected = id === this.selectedId;
+      const isPlaying = id === this.playingId;
+
+      item.g.classList.toggle('is-selected', isSelected);
+      item.g.classList.toggle('is-playing', isPlaying);
+
+      if (isPlaying) {
+        item.dot.setAttribute('fill', '#c94436');
+        item.outer.setAttribute('stroke', '#e2dfd6');
+        item.ringHalo.setAttribute('stroke', '#c94436');
+        item.ringHalo.setAttribute('opacity', '0.95');
+      } else if (isSelected) {
+        item.dot.setAttribute('fill', '#e2dfd6');
+        item.outer.setAttribute('stroke', '#e2dfd6');
+        item.ringHalo.setAttribute('stroke', 'rgba(226, 223, 214, 0.5)');
+        item.ringHalo.setAttribute('opacity', '0.85');
+      } else {
+        const isLocalOrBell = entry?.status === 'local' || entry?.status === 'bell';
+        item.dot.setAttribute('fill', isLocalOrBell ? 'rgba(226, 223, 214, 0.78)' : 'rgba(120, 117, 110, 0.58)');
+        item.outer.setAttribute(
+          'stroke',
+          item.station.major ? 'rgba(226, 223, 214, 0.72)' : 'rgba(226, 223, 214, 0.42)'
+        );
+        item.ringHalo.setAttribute('opacity', '0');
+      }
+
+      const mel = entry ? MELODIES_BY_ID[entry.melodyId] : null;
+      if (mel) {
+        item.g.setAttribute('aria-label', `${item.station.nameEn} ${item.station.nameJa} — ${mel.titleJa}`);
+      }
+    }
+  }
+}
