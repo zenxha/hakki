@@ -1,0 +1,35 @@
+name: CI — Manifests, Binary Guard & Project Proofs
+
+on:
+  pull_request:
+    branches: ["develop"]
+  push:
+    branches: ["develop"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with history (for path-filtered diffs)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test monorepo discovery script
+        run: node --test scripts/discover.test.mjs
+
+      - name: Validate manifests, check <= 10 MiB binary guard & run affected project tests
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            node scripts/discover.mjs --validate --check-size --run-tests --install --changed "origin/${{ github.base_ref }}"
+          else
+            node scripts/discover.mjs --validate --check-size --run-tests --install
+          fi
+
+      - name: Verify full GitHub Pages portal + projects build
+        run: node scripts/build-pages.mjs --install

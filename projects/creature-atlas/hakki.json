@@ -1,0 +1,11 @@
+{
+  "title": "Creature Atlas",
+  "tagline": "Zero-asset WebGPU procedural world, fauna, and xenobiology field atlas.",
+  "kind": "web",
+  "status": "live",
+  "tags": ["webgpu", "procgen", "svelte", "3d"],
+  "install": "npm ci",
+  "test": "npm test",
+  "build": "npm run build",
+  "dist": "dist"
+}

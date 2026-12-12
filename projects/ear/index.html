@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HAKKI — ear</title>
+</head>
+<body>
+  <div class="shell">
+    <!-- Quiet Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <a class="brand-home" href="../">HAKKI</a>
+        <span class="slash">/</span>
+        <span class="brand-sub">ear</span>
+      </div>
+
+      <div class="input-bar">
+        <button id="btn-record" class="txt-btn txt-btn-rec" type="button">
+          <span class="led" id="rec-dot"></span>
+          <span id="rec-label">record</span>
+        </button>
+
+        <label class="txt-btn" for="file-input">
+          <span>upload</span>
+          <input id="file-input" type="file" accept="audio/*" hidden />
+        </label>
+
+        <span class="sep">·</span>
+
+        <div class="demo-links" aria-label="Built-in demos">
+          <button class="txt-btn" data-demo="piano-etude" type="button">piano</button>
+          <button class="txt-btn" data-demo="royal-road" type="button">royal road</button>
+          <button class="txt-btn" data-demo="jazz-eb" type="button">ii–V–I</button>
+        </div>
+
+        <canvas id="scope-canvas" class="scope" aria-label="Input waveform"></canvas>
+      </div>
+    </header>
+
+    <!-- Main Open Stage -->
+    <main class="stage">
+      <!-- Piano View -->
+      <section id="view-piano" class="mode-view hidden">
+        <div class="oled-frame piano-frame">
+          <canvas id="piano-roll" aria-label="Extracted MIDI piano roll"></canvas>
+        </div>
+
+        <div class="stage-meta">
+          <span id="piano-summary" class="mono-muted">0 notes</span>
+          <div class="meta-actions">
+            <button id="btn-play-midi" class="txt-btn txt-btn-bright" type="button">play midi</button>
+            <button id="btn-play-orig-p" class="txt-btn" type="button">original</button>
+            <button id="btn-stop-p" class="txt-btn" type="button">stop</button>
+            <span class="sep">·</span>
+            <button id="btn-download-mid" class="txt-btn txt-btn-underline" type="button">download .mid</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Chords View -->
+      <section id="view-chords" class="mode-view">
+        <div class="progression-hero" id="progression-hero">
+          <span class="placeholder">IV — V — iii — vi</span>
+        </div>
+
+        <div class="chord-timeline" id="chord-timeline" aria-label="Chord timeline"></div>
+
+        <div class="stage-meta">
+          <div class="tonic-control" title="Change I to transpose chords &amp; playback">
+            <span class="tonic-label">I =</span>
+            <button id="btn-transpose-down" class="step-btn" type="button" aria-label="Transpose down">−</button>
+            <select id="tonic-select" class="tonic-select" aria-label="Tonal center I">
+              <option value="0">C</option>
+              <option value="1">D♭</option>
+              <option value="2">D</option>
+              <option value="3">E♭</option>
+              <option value="4">E</option>
+              <option value="5">F</option>
+              <option value="6">G♭</option>
+              <option value="7">G</option>
+              <option value="8">A♭</option>
+              <option value="9">A</option>
+              <option value="10">B♭</option>
+              <option value="11">B</option>
+            </select>
+            <button id="btn-transpose-up" class="step-btn" type="button" aria-label="Transpose up">+</button>
+            <span id="transpose-offset" class="mono-muted hidden">0 st</span>
+            <button id="btn-reset-tonic" class="txt-btn hidden" type="button">reset</button>
+          </div>
+
+          <div class="meta-actions">
+            <button id="btn-play-chords" class="txt-btn txt-btn-bright" type="button">play</button>
+            <button id="btn-play-orig-c" class="txt-btn" type="button">original</button>
+            <button id="btn-stop-c" class="txt-btn" type="button">stop</button>
+            <span class="sep">·</span>
+            <button id="btn-copy-prog" class="txt-btn" type="button">copy</button>
+            <span class="sep">·</span>
+            <div class="inline-group" role="group" aria-label="Notation">
+              <button class="txt-btn active" data-notation="roman" type="button">roman</button>
+              <button class="txt-btn" data-notation="symbol" type="button">chords</button>
+              <button class="txt-btn" data-notation="nashville" type="button">1–7</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Whisper-Quiet Footer Bar -->
+    <footer class="footbar">
+      <div class="foot-left">
+        <span id="detected-badge" class="mono-muted">ready</span>
+        <span class="sep">·</span>
+        <div class="inline-group" role="group" aria-label="Mode">
+          <button class="txt-btn active" data-mode="auto" type="button">auto</button>
+          <button class="txt-btn" data-mode="piano" type="button">piano</button>
+          <button class="txt-btn" data-mode="chords" type="button">chords</button>
+        </div>
+      </div>
+
+      <button id="btn-details" class="txt-btn" type="button" aria-expanded="false">details +</button>
+    </footer>
+
+    <!-- Collapsible DSP & Chromagram Drawer (closed by default) -->
+    <section id="details-panel" class="details-panel hidden">
+      <div class="details-head">
+        <span id="telemetry-reason" class="mono-muted">—</span>
+        <span id="duration-label" class="mono-muted">0.00s · A4 = 440.0 Hz</span>
+      </div>
+      <div id="telemetry-metrics" class="telemetry-metrics"></div>
+      <div class="oled-frame chroma-frame">
+        <canvas id="chroma-canvas" aria-label="12-bin chromagram"></canvas>
+      </div>
+    </section>
+
+    <div id="drop-overlay" class="drop-overlay hidden">
+      <div class="drop-card">drop audio file (.wav · .mp3 · .m4a · .ogg)</div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
