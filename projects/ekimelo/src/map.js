@@ -350,12 +350,16 @@ export class TokyoRailMap {
 
     // Bounding span of Yamanote loop in world units (~470w x 680h)
     const availW = isDesktop ? Math.max(360, w - 390) : w - 40;
-    const availH = isDesktop ? h - 100 : Math.max(260, h * 0.56);
+    // Phone: visible map band sits between the stacked topbar (~120px) and the bottom sheet (46vh)
+    const topInset = 120;
+    const visibleH = isDesktop ? h - 100 : Math.max(200, h * 0.54 - topInset);
+    const availH = visibleH;
     const zoom = Math.min(availW / 540, availH / 760);
 
     // Offset center left in world coords so the loop renders right-of-panel on desktop
     const panelShiftWorldX = isDesktop ? -185 / zoom : 0;
-    const sheetShiftWorldY = isDesktop ? 0 : 120 / zoom;
+    const visibleCenterY = topInset + visibleH / 2;
+    const sheetShiftWorldY = isDesktop ? 0 : (h / 2 - visibleCenterY) / zoom;
 
     this.cam = {
       cx: 0 + panelShiftWorldX,
