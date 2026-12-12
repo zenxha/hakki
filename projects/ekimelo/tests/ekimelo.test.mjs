@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { encodeMidi, decodeMidi, midiToName, nameToMidi, midiToFreq } from '../src/midi.js';
+import { MELODIES_LIST, MELODIES_BY_ID } from '../src/melodies.js';
+import { STATIONS, STATIONS_BY_ID, ERAS, getStationEntryForEra } from '../src/stations.js';
+import { SYNTH_PRESETS, SYNTH_PRESETS_BY_ID } from '../src/synth.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MIDIS_DIR = path.resolve(__dirname, '..', 'midis');
+
+test('MIDI note helpers convert cleanly', () => {
+  assert.equal(nameToMidi('A4'), 69);
+  assert.equal(nameToMidi('C4'), 60);
+  assert.equal(nameToMidi('Bb5'), 82);
+  assert.equal(nameToMidi('F#5'), 78);
+  assert.equal(midiToName(60), 'C4');
+  assert.equal(midiToName(69), 'A4');
+  assert.ok(Math.abs(midiToFreq(69) - 440) < 1e-9);
+});
+
+test('All 44 real .mid files exist, decode cleanly, trim leading silence, and round-trip', () => {
+  const midiMelodies = MELODIES_LIST.filter((m) => m.midiFile !== null);
+  assert.equal(midiMelodies.length, 44, `Expected 44 real MIDI files, got ${midiMelodies.length}`);
+
+  for (const m of midiMelodies) {
+    assert.ok(SYNTH_PRESETS_BY_ID[m.defaultSynth], `${m.id} has unknown defaultSynth ${m.defaultSynth}`);
+
+    const filePath = path.join(MIDIS_DIR, m.midiFile);
+    assert.ok(fs.existsSync(filePath), `Missing MIDI file: ${filePath}`);
+
+    const bytes = new Uint8Array(fs.readFileSync(filePath));
+    assert.equal(String.fromCharCode(...bytes.slice(0, 4)), 'MThd', `${m.midiFile} invalid MThd`);
+
+    const decoded = decodeMidi(bytes, { trimLeadingSilence: true });
+    assert.ok(decoded.notes.length >= 10, `${m.midiFile} decoded too few notes (${decoded.notes.length})`);
+    assert.ok(decoded.durationSec > 1.5, `${m.midiFile} duration too short (${decoded.durationSec})`);
+    assert.ok(decoded.notes[0].startSec <= 0.16, `${m.midiFile} leading silence was not trimmed (${decoded.notes[0].startSec}s)`);
+
+    // Re-encode modified version & verify binary round-trip
+    const reencoded = encodeMidi(decoded.notes, {
+      bpm: decoded.bpm,
+      pitchShift: -1,
+      speedRatio: 1.05,
+      trackName: m.titleEn,
+    });
+    const redecoded = decodeMidi(reencoded, { trimLeadingSilence: false });
+    assert.equal(redecoded.notes.length, decoded.notes.length, `${m.midiFile} round-trip note count mismatch`);
+    assert.equal(redecoded.notes[0].midi, decoded.notes[0].midi - 1, `${m.midiFile} pitchShift mismatch`);
+  }
+});
+
+test('MIDI decoder handles SMF Format 1 multi-track files with running status', () => {
+  const mthd = [
+    0x4d, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06,
+    0x00, 0x01, // Format 1
+    0x00, 0x02, // 2 tracks
+    0x01, 0xe0, // 480 TPQ
+  ];
+  const trk1Data = [0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20, 0x00, 0xff, 0x2f, 0x00];
+  const trk1 = [0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, trk1Data.length, ...trk1Data];
+  const trk2Data = [
+    0x00, 0x90, 72, 100,
+    0x83, 0x60, 72, 0,
+    0x00, 76, 105,
+    0x83, 0x60, 76, 0,
+    0x00, 0xff, 0x2f, 0x00,
+  ];
+  const trk2 = [0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, trk2Data.length, ...trk2Data];
+
+  const parsed = decodeMidi(new Uint8Array([...mthd, ...trk1, ...trk2]), { trimLeadingSilence: false });
+  assert.equal(parsed.format, 1);
+  assert.equal(parsed.trackCount, 2);
+  assert.equal(parsed.bpm, 120);
+  assert.equal(parsed.notes.length, 2);
+  assert.equal(parsed.notes[0].name, 'C5');
+  assert.equal(parsed.notes[1].name, 'E5');
+  assert.ok(Math.abs(parsed.notes[0].durationSec - 0.5) < 0.01);
+});
+
+test('Tokyo station archive has all 30 Yamanote stations + valid melody/synth links', () => {
+  const yamanote = STATIONS.filter((s) => s.yamanoteIndex !== null);
+  assert.equal(yamanote.length, 30, 'Yamanote Line must have all 30 stations');
+
+  const indices = new Set(yamanote.map((s) => s.yamanoteIndex));
+  assert.equal(indices.size, 30, 'Yamanote indices must be unique 0..29');
+
+  for (const s of STATIONS) {
+    assert.ok(s.history.length > 0, `Station ${s.id} has empty history`);
+    for (const h of s.history) {
+      assert.ok(MELODIES_BY_ID[h.melodyId], `Station ${s.id} references unknown melody ${h.melodyId}`);
+      assert.ok(SYNTH_PRESETS_BY_ID[h.synth], `Station ${s.id} references unknown synth ${h.synth}`);
+    }
+    for (const era of ERAS) {
+      const entry = getStationEntryForEra(s, era.id);
+      assert.ok(entry, `Station ${s.id} returned null for era ${era.id}`);
+    }
+  }
+
+  assert.equal(getStationEntryForEra(STATIONS_BY_ID.shinjuku, '1989').melodyId, 'shinjuku-1989');
+  assert.equal(getStationEntryForEra(STATIONS_BY_ID.takadanobaba, '2008').melodyId, 'astro-boy-a');
+  assert.equal(getStationEntryForEra(STATIONS_BY_ID.ebisu, '2008').melodyId, 'third-man');
+  assert.equal(getStationEntryForEra(STATIONS_BY_ID.komagome, '2008').melodyId, 'sakura-sakura-a');
+});
+
+test('Synth preset catalog contains all 8 historic hardware variations', () => {
+  assert.equal(SYNTH_PRESETS.length, 8);
+});
+
+test('Real MLIT Tokyo rail geometry JSON covers all 33 stations and primary lines', () => {
+  const railPath = path.resolve(__dirname, '..', 'data', 'tokyo-rail.json');
+  assert.ok(fs.existsSync(railPath), 'Missing data/tokyo-rail.json');
+  const rail = JSON.parse(fs.readFileSync(railPath, 'utf8'));
+  for (const s of STATIONS) {
+    const coord = rail.stations[s.id];
+    assert.ok(Array.isArray(coord) && coord.length === 2, `Missing real coordinate for ${s.id}`);
+    assert.ok(coord[0] > 139.6 && coord[0] < 139.9, `Longitude out of Tokyo range for ${s.id}`);
+    assert.ok(coord[1] > 35.6 && coord[1] < 35.8, `Latitude out of Tokyo range for ${s.id}`);
+  }
+  assert.equal(rail.primary.JY.length, 30, 'Expected 30 Yamanote MLIT segments');
+  assert.ok(rail.context.length > 400, 'Expected Central Tokyo context rail web');
+});
