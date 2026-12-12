@@ -1,0 +1,23 @@
+name: breed
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  breed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Hatch the next generation
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 hakki.py --no-color breed --auto --commit
+          git push
+      - name: Show the fossil record
+        run: python3 hakki.py --no-color fossils
