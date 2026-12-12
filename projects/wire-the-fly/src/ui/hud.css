@@ -1,0 +1,60 @@
+/* Readout strip above the dish. */
+
+/* Readouts: one strip, cells divided by rules. */
+.hud {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1.2fr auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--r);
+  background: var(--panel);
+}
+
+.hud-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 5px 10px;
+  min-width: 0;
+  border-left: 1px solid var(--rule);
+}
+
+.hud-item:first-child {
+  border-left: 0;
+}
+
+.hud-label {
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.hud-val {
+  font-family: var(--mono);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.hud-val.over {
+  color: var(--alert);
+}
+
+.hud-stars {
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  font-size: 15px;
+  color: var(--ochre);
+  letter-spacing: 1px;
+}
+
+@media (max-width: 899px) {
+  .hud {
+    order: 1;
+    grid-template-columns: 1.4fr 1fr 1.3fr auto;
+  }
+}
+
+@media (max-width: 400px) {
+  .hud-val {
+    font-size: 13px;
+  }
+}
