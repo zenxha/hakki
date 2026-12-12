@@ -1,4 +1,4 @@
-name: Deploy HAKKI to GitHub Pages
+name: Deploy HAKKI Portal & Web Projects to GitHub Pages
 
 on:
   push:
@@ -28,16 +28,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Validate manifests & run project tests
+        run: node scripts/discover.mjs --validate --check-size --run-tests --install
 
-      - name: Verify tests before deploy
-        run: npm test
-
-      - name: Build static bundle
-        run: npm run build
+      - name: Build portal + all web projects into ./dist
+        run: node scripts/build-pages.mjs --install
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
