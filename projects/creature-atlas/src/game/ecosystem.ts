@@ -413,6 +413,40 @@ export class EcosystemSim {
     }
   }
 
+  /**
+   * Calms and draws nearby responsive creatures peacefully toward musical riffs without causing harm.
+   */
+  attractByMusic(px: number, pz: number, radius: number, time: number, chorusCount = 1): number {
+    let attracted = 0;
+    let sang = 0;
+    const r2 = radius * radius;
+    for (let i = 0; i < this.creatures.length; i++) {
+      const c = this.creatures[i];
+      if (c.dead || c.enragedTimer > 0) continue;
+      if (c.genome.temperament === '???') continue;
+      const dx = px - c.x;
+      const dz = pz - c.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > r2) continue;
+      const dist = Math.sqrt(d2);
+      if (dist > 4.5) {
+        c.behavior = 'investigating';
+        c.targetYaw = Math.atan2(dx, dz);
+        c.stateTimer = 3.4;
+      } else {
+        c.behavior = 'calling';
+        c.stateTimer = 1.8;
+      }
+      attracted++;
+      if (sang < chorusCount) {
+        c.callPulse = 1.0;
+        this.tryPlayAmbientCry(c, Math.max(4, dist), time, false);
+        sang++;
+      }
+    }
+    return attracted;
+  }
+
   update(
     dt: number,
     time: number,
