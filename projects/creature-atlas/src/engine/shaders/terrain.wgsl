@@ -1,0 +1,118 @@
+struct FrameUniforms {
+  viewProj: mat4x4<f32>,
+  invViewProj: mat4x4<f32>,
+  cameraPos: vec4<f32>,
+  sunDir: vec4<f32>,
+  fogColor: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+
+struct VertexIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) normal: vec3<f32>,
+  @location(2) info: vec4<f32>, // x: moisture, y: heat, z: biomeId (0..3), w: unused
+};
+
+struct VertexOut {
+  @builtin(position) clipPos: vec4<f32>,
+  @location(0) worldPos: vec3<f32>,
+  @location(1) normal: vec3<f32>,
+  @location(2) info: vec4<f32>,
+};
+
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+  var out: VertexOut;
+  out.clipPos = frame.viewProj * vec4<f32>(in.pos, 1.0);
+  out.worldPos = in.pos;
+  out.normal = in.normal;
+  out.info = in.info;
+  return out;
+}
+
+fn hash2(p: vec2<f32>) -> f32 {
+  return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+fn vnoise(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash2(i + vec2<f32>(0.0, 0.0)), hash2(i + vec2<f32>(1.0, 0.0)), u.x),
+    mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+  let n = normalize(in.normal);
+  let slope = 1.0 - clamp(n.y, 0.0, 1.0);
+  let moisture = in.info.x;
+  let heat = in.info.y;
+  let h = in.worldPos.y;
+  let t = frame.cameraPos.w;
+
+  // Procedural surface micro-detail
+  let grain = vnoise(in.worldPos.xz * 0.45) * 0.6 + vnoise(in.worldPos.xz * 1.9) * 0.4;
+  let strata = sin(h * 2.1 + vnoise(in.worldPos.xz * 0.18) * 3.5) * 0.5 + 0.5;
+  let sporeSpots = smoothstep(0.68, 0.85, vnoise(in.worldPos.xz * 0.35 + 4.2));
+
+  // Biome base palettes
+  let tidalCol = mix(vec3<f32>(0.13, 0.35, 0.38), vec3<f32>(0.48, 0.62, 0.54), grain);
+  let meadowCol = mix(vec3<f32>(0.11, 0.34, 0.24), vec3<f32>(0.24, 0.52, 0.34), grain);
+  let forestCol = mix(vec3<f32>(0.06, 0.22, 0.16), vec3<f32>(0.15, 0.38, 0.25), grain);
+  let canyonCol = mix(vec3<f32>(0.58, 0.27, 0.14), vec3<f32>(0.82, 0.52, 0.30), strata);
+  let basaltCol = mix(vec3<f32>(0.10, 0.11, 0.16), vec3<f32>(0.22, 0.24, 0.33), grain);
+
+  // Smooth biome blending based on elevation/moisture/heat
+  let wTidal = 1.0 - smoothstep(1.2, 3.8, h);
+  let wBasalt = smoothstep(17.5, 24.5, h);
+  let dryWeight = smoothstep(0.54, 0.32, moisture) + smoothstep(0.56, 0.72, heat) * 0.6;
+  let wCanyon = clamp(dryWeight, 0.0, 1.0) * (1.0 - wTidal) * (1.0 - wBasalt);
+  let lushRem = max(0.0, 1.0 - wTidal - wBasalt - wCanyon);
+  let wForest = lushRem * smoothstep(0.52, 0.66, moisture) * smoothstep(3.0, 6.0, h);
+  let wMeadow = max(0.0, lushRem - wForest);
+
+  var albedo = tidalCol * wTidal + meadowCol * wMeadow + forestCol * wForest + canyonCol * wCanyon + basaltCol * wBasalt;
+
+  // Steep cliff rock exposure
+  let cliffCol = mix(vec3<f32>(0.22, 0.20, 0.22), vec3<f32>(0.42, 0.31, 0.25), strata);
+  albedo = mix(albedo, cliffCol, smoothstep(0.28, 0.65, slope));
+
+  // Subtle bioluminescence in tidal shallows, spore meadow, and basalt veins
+  let vein = smoothstep(0.84, 0.94, 1.0 - abs(vnoise(in.worldPos.xz * 0.24) - 0.5) * 2.0);
+  let tidalGlow = vec3<f32>(0.12, 0.92, 0.85) * wTidal * smoothstep(1.5, -0.5, h) * (0.18 + 0.12 * sin(t * 1.4 + in.worldPos.x * 0.2));
+  let meadowGlow = vec3<f32>(0.35, 0.95, 0.52) * wMeadow * sporeSpots * 0.26;
+  let basaltGlow = vec3<f32>(0.38, 0.55, 1.0) * wBasalt * vein * 0.42;
+
+  // Lighting
+  let sun = normalize(frame.sunDir.xyz);
+  let dayFactor = smoothstep(-0.12, 0.28, sun.y);
+  let ndl = max(dot(n, sun), 0.0);
+  let hemi = 0.5 + 0.5 * n.y;
+  let ambient = mix(vec3<f32>(0.07, 0.10, 0.18), vec3<f32>(0.24, 0.32, 0.40), dayFactor) * hemi;
+  let sunLight = mix(vec3<f32>(0.18, 0.24, 0.42), vec3<f32>(1.0, 0.94, 0.82), dayFactor) * ndl;
+
+  let emissive = (tidalGlow + meadowGlow + basaltGlow) * (1.25 - dayFactor * 0.75);
+  var lit = albedo * (ambient + sunLight * 0.92) + emissive;
+
+  // Underwater caustics on submerged seabed
+  if (h < 0.0) {
+    let caustic = pow(0.5 + 0.5 * sin(in.worldPos.x * 1.3 + t * 2.1) * cos(in.worldPos.z * 1.3 - t * 1.7), 3.0);
+    let depthFade = exp(h * 0.08);
+    lit += vec3<f32>(0.12, 0.52, 0.58) * caustic * depthFade * 0.5;
+  }
+
+  // Atmospheric or underwater distance fog
+  let dist = length(in.worldPos - frame.cameraPos.xyz);
+  let underwaterCam = frame.cameraPos.y < 0.0;
+  let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
+  let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+  let fog = 1.0 - exp(-dist * fogDensity);
+  lit = mix(lit, fogCol, clamp(fog, 0.0, 1.0));
+
+  return vec4<f32>(lit, 1.0);
+}

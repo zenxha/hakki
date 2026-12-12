@@ -55,3 +55,4 @@ node scripts/build-pages.mjs
 | Project | Kind | Notes |
 | --- | --- | --- |
 | [`projects/ear`](./projects/ear) | `web` | Record or drop audio to get polyphonic `.mid` for solo piano, or chords relative to `I` (`IV — V — iii — vi`) with live transposition. |
+| [`projects/creature-atlas`](./projects/creature-atlas) | `web` | Zero-asset WebGPU procedural world and fauna explorer with synthesized bio-cries and a cataloguing field atlas. |

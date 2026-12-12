@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-ssr/
 coverage/
-.DS_Store
+*.local
 *.log
+.DS_Store
