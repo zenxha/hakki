@@ -112,7 +112,7 @@ export class WorldRenderer {
   private worldSeed: number;
 
   private speciesGpu = new Map<string, SpeciesGpuBuffers>();
-  private speciesScratch = new Float32Array(MAX_INSTANCES_PER_SPECIES * 40);
+  private speciesScratch = new Float32Array(MAX_INSTANCES_PER_SPECIES * 36);
 
   constructor(gpu: GpuContext, canvas: HTMLCanvasElement, worldSeed: number, sim: EcosystemSim) {
     this.gpu = gpu;
@@ -460,7 +460,7 @@ export class WorldRenderer {
     const { device } = this.gpu;
     for (const [id, mesh] of sim.speciesMeshes) {
       const instanceBuffer = device.createBuffer({
-        size: MAX_INSTANCES_PER_SPECIES * 160,
+        size: MAX_INSTANCES_PER_SPECIES * 144,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
       const bindGroup = device.createBindGroup({
@@ -666,7 +666,7 @@ export class WorldRenderer {
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
         const g = c.genome;
-        const base = i * 40;
+        const base = i * 36;
         const cy = Math.cos(c.yaw);
         const sy = Math.sin(c.yaw);
         const cp = Math.cos(c.pitch);
@@ -742,17 +742,13 @@ export class WorldRenderer {
         this.speciesScratch[base + 33] = injury;
         this.speciesScratch[base + 34] = enraged;
         this.speciesScratch[base + 35] = deadFade;
-        this.speciesScratch[base + 36] = 0;
-        this.speciesScratch[base + 37] = 0;
-        this.speciesScratch[base + 38] = 0;
-        this.speciesScratch[base + 39] = 0;
       }
       this.gpu.device.queue.writeBuffer(
         gpuEntry.instanceBuffer,
         0,
         this.speciesScratch.buffer,
         0,
-        list.length * 160,
+        list.length * 144,
       );
     }
 
@@ -916,10 +912,10 @@ export class WorldRenderer {
       let rz = 0;
 
       if (activeWeapon === 'sword') {
-        tx = 0.36 + swayX - swing * 0.32;
-        ty = -0.26 + swayY - swing * 0.08;
-        tz = -0.56 - swing * 0.14;
-        rx = -0.18 - swing * 1.15;
+        tx = 0.34 + swayX - swing * 0.32;
+        ty = -0.36 + swayY - swing * 0.08;
+        tz = -0.64 - swing * 0.14;
+        rx = -0.38 - swing * 1.15;
         ry = 0.25 + swing * 1.45;
         rz = 0.15 + swing * 0.85;
       } else if (activeWeapon === 'shotgun') {
@@ -1067,7 +1063,7 @@ export class SpecimenPreviewRenderer {
     });
 
     this.instanceBuffer = gpu.device.createBuffer({
-      size: 160,
+      size: 144,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.instanceBindGroup = gpu.device.createBindGroup({
@@ -1110,7 +1106,7 @@ export class SpecimenPreviewRenderer {
     this.gpu.device.queue.writeBuffer(this.frameUniformBuffer, 0, frameData);
 
     const g = this.genome;
-    const inst = new Float32Array(40);
+    const inst = new Float32Array(36);
     inst[0] = 1;
     inst[5] = 1;
     inst[10] = 1;

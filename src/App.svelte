@@ -468,7 +468,7 @@
     bioSynth.unlock();
     started = true;
     guideOpen = false;
-    canvasEl?.requestPointerLock?.();
+    Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
   }
 
   function toggleGuide(): void {
@@ -586,7 +586,7 @@
         draggingLook = true;
         dragLastX = e.clientX;
         dragLastY = e.clientY;
-        canvasEl?.requestPointerLock?.();
+        Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
       }
     } else if (e.button === 2) {
       mouseDownSecondary = true;
