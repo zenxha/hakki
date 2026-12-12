@@ -397,13 +397,22 @@ export function generateRegionalSpecies(
   const patternType = intRange(rng, 0, 3);
   const patternScale = range(rng, 2.0, 11.0);
 
-  // Flyers over water/land fly smoothly high enough to clear terrain and waves
-  const hoverHeight =
-    locomotion === 'hover'
-      ? isGargantuan
-        ? range(rng, 9.5, 15.5)
-        : range(rng, 2.4, 5.2)
-      : 0;
+  // Flyers span low skimmers, mid-sky cruisers, and high-altitude soarers
+  let hoverHeight = 0;
+  if (locomotion === 'hover') {
+    if (isGargantuan) {
+      hoverHeight = range(rng, 11.0, 20.0);
+    } else {
+      const tier = rng();
+      if (tier < 0.34) {
+        hoverHeight = range(rng, 2.2, 4.4);
+      } else if (tier < 0.72) {
+        hoverHeight = range(rng, 5.4, 10.5);
+      } else {
+        hoverHeight = range(rng, 11.5, 19.5);
+      }
+    }
+  }
 
   const baseSpeed = isGargantuan
     ? range(rng, 0.65, 1.2)

@@ -19,15 +19,21 @@ function getSurfaceTargetY(
   mesh: ProceduralMesh,
   terrainY: number,
   phase: number,
+  climbOffset = 0,
 ): number {
   if (g.locomotion === 'hover') {
     if (terrainY < WATER_LEVEL) {
-      if (!g.isGargantuan && (g.biome === 'tidal' || g.bodyPlan === 'glider' || g.bodyPlan === 'ray')) {
-        return WATER_LEVEL + 0.55 + Math.sin(phase * 1.2) * 0.14;
+      const isLowCoastalSkimmer =
+        !g.isGargantuan &&
+        (g.bodyPlan === 'glider' || g.bodyPlan === 'ray') &&
+        g.hoverHeight < 4.8 &&
+        climbOffset < 0.5;
+      if (isLowCoastalSkimmer) {
+        return WATER_LEVEL + mesh.groundOffset + 0.42 + Math.sin(phase * 1.2) * 0.14;
       }
-      return WATER_LEVEL + mesh.groundOffset + g.hoverHeight;
+      return WATER_LEVEL + mesh.groundOffset + g.hoverHeight + climbOffset;
     }
-    return terrainY + mesh.groundOffset + g.hoverHeight;
+    return terrainY + mesh.groundOffset + g.hoverHeight + climbOffset;
   }
   return Math.max(WATER_LEVEL - 0.55, terrainY) + mesh.groundOffset;
 }
@@ -811,17 +817,35 @@ export class EcosystemSim {
         } else {
           c.x = nx;
           c.z = nz;
-          const targetY = getSurfaceTargetY(g, mesh, nextSample.height, c.phase);
+          const climbOffset =
+            g.locomotion === 'hover'
+              ? c.behavior === 'fleeing'
+                ? (g.bodyPlan === 'glider' || g.bodyPlan === 'ray' ? 4.8 : 3.4) +
+                  (c.uid % 5) * 0.65 +
+                  Math.sin(c.phase * 0.5) * 0.8
+                : c.behavior === 'flocking'
+                  ? Math.sin(c.uid * 1.7 + c.phase * 0.35) * 0.9
+                  : 0
+              : 0;
+          const targetY = getSurfaceTargetY(g, mesh, nextSample.height, c.phase, climbOffset);
           const dy = targetY - c.y;
           if (c.knockVy === 0) {
-            c.y += dy * Math.min(1, dt * (g.locomotion === 'hover' ? 4.8 : 8.0));
+            const trackRate =
+              g.locomotion === 'hover'
+                ? c.behavior === 'fleeing'
+                  ? 3.6
+                  : g.hoverHeight > 9
+                    ? 2.2
+                    : 4.2
+                : 8.0;
+            c.y += dy * Math.min(1, dt * trackRate);
           }
           const limpRoll = injuryRatio > 0.25 ? Math.sin(c.phase * 1.1) * injuryRatio * 0.24 : 0;
           const bankRoll =
             g.locomotion === 'hover' ? Math.max(-0.46, Math.min(0.46, -diff * 0.45)) : 0;
           c.roll += (bankRoll + limpRoll - c.roll) * Math.min(1, dt * 5.0);
           const targetPitch =
-            g.locomotion === 'hover' ? Math.max(-0.32, Math.min(0.32, -dy * 0.16)) : 0;
+            g.locomotion === 'hover' ? Math.max(-0.42, Math.min(0.42, -dy * 0.16)) : 0;
           c.pitch += (targetPitch - c.pitch) * Math.min(1, dt * 5.0);
         }
       }

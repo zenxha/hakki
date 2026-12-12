@@ -170,16 +170,22 @@
         const sprint = canControl && (keys.has('ShiftLeft') || keys.has('ShiftRight')) && !isCrouching;
         isSprinting = sprint;
 
-        // Check water state at current position
+        // Check water state with depth hysteresis so shoreline crossings don't snap
         const terrainBefore = sampleTerrain(playerPos.x, playerPos.z, worldSeed);
         const feetY = playerPos.y - eyeHeight;
-        const currentlyInWater = feetY < WATER_LEVEL - 0.1 && terrainBefore.height < WATER_LEVEL - 0.35;
+        const waterDepth = WATER_LEVEL - terrainBefore.height;
+        const currentlyInWater = wasInWater
+          ? waterDepth > 0.72 && feetY < WATER_LEVEL - 0.15
+          : waterDepth > 0.92 && feetY < WATER_LEVEL - 0.55;
         const currentlySubmerged = playerPos.y < WATER_LEVEL;
         inWater = currentlyInWater;
         submerged = currentlySubmerged;
 
         if (currentlyInWater !== wasInWater) {
           bioSynth.playWaterSplash(currentlyInWater);
+          if (wasInWater && !currentlyInWater && canControl && keys.has('Space') && velY > 0.4) {
+            velY = Math.max(velY, 6.4);
+          }
           wasInWater = currentlyInWater;
         }
 
@@ -199,8 +205,8 @@
         let playerSpeed = 0;
 
         if (currentlyInWater) {
-          // Semi-realistic buoyancy + 3D swim propulsion + fluid drag
-          const swimSpeed = sprint ? 8.4 : 5.6;
+          // Unified momentum entry + 3D swim propulsion + realistic fluid drag
+          const swimSpeed = sprint ? 10.2 : 6.6;
           if (moveLen > 0) {
             const nf = moveForward / moveLen;
             const nr = moveRight / moveLen;
@@ -212,41 +218,59 @@
             const rx = -Math.cos(yaw);
             const rz = Math.sin(yaw);
 
-            velX += (fx * nf + rx * nr) * swimSpeed * 4.5 * dt;
-            velY += fy * nf * swimSpeed * 4.2 * dt;
-            velZ += (fz * nf + rz * nr) * swimSpeed * 4.5 * dt;
-            playerSpeed = swimSpeed;
+            velX += (fx * nf + rx * nr) * swimSpeed * 3.8 * dt;
+            velY += fy * nf * swimSpeed * 3.6 * dt;
+            velZ += (fz * nf + rz * nr) * swimSpeed * 3.8 * dt;
+            playerSpeed = Math.max(swimSpeed, Math.hypot(velX, velZ));
+          } else {
+            playerSpeed = Math.hypot(velX, velZ);
           }
 
           if (canControl && keys.has('Space')) {
-            velY += 15.0 * dt;
+            velY += 15.5 * dt;
           } else if (canControl && (keys.has('KeyC') || keys.has('ControlLeft'))) {
-            velY -= 14.0 * dt;
-          } else {
-            // Natural gentle positive buoyancy toward surface tread level
-            const targetSurfaceEye = WATER_LEVEL + 0.55;
-            const floatPull = (targetSurfaceEye - playerPos.y) * 3.8;
-            velY += Math.max(-2.5, Math.min(5.2, floatPull)) * dt;
+            velY -= 14.5 * dt;
+          } else if (velY > -5.5) {
+            // Soft buoyancy toward surface tread depth without abrupt upward pop on fast dives
+            const targetSurfaceEye = WATER_LEVEL + 0.42;
+            const floatPull = (targetSurfaceEye - playerPos.y) * 2.8;
+            const entryFade = Math.min(1, Math.max(0.15, (velY + 5.5) / 5.5));
+            velY += Math.max(-2.2, Math.min(4.2, floatPull)) * entryFade * dt;
           }
 
-          const waterDrag = Math.exp(-3.6 * dt);
-          velX *= waterDrag;
-          velY *= waterDrag;
-          velZ *= waterDrag;
+          const horizDrag = Math.exp(-(moveLen > 0 ? 1.55 : 2.1) * dt);
+          const vertDrag = Math.exp(-2.15 * dt);
+          velX *= horizDrag;
+          velY *= vertDrag;
+          velZ *= horizDrag;
         } else {
-          // Land movement
+          // Unified velocity land movement so sprint/rocket speed carries naturally into water
           const landSpeed = isCrouching ? 4.4 : sprint ? 14.5 : 8.4;
           if (moveLen > 0) {
             const nf = moveForward / moveLen;
             const nr = moveRight / moveLen;
-            const fx = Math.sin(yaw);
-            const fz = Math.cos(yaw);
-            const rx = -Math.cos(yaw);
-            const rz = Math.sin(yaw);
+            const dirX = Math.sin(yaw) * nf - Math.cos(yaw) * nr;
+            const dirZ = Math.cos(yaw) * nf + Math.sin(yaw) * nr;
+            const wishVx = dirX * landSpeed;
+            const wishVz = dirZ * landSpeed;
 
-            playerPos.x += (fx * nf + rx * nr) * landSpeed * dt;
-            playerPos.z += (fz * nf + rz * nr) * landSpeed * dt;
-            playerSpeed = landSpeed;
+            if (grounded) {
+              const blend = Math.min(1, dt * 14.0);
+              velX += (wishVx - velX) * blend;
+              velZ += (wishVz - velZ) * blend;
+            } else {
+              const along = velX * dirX + velZ * dirZ;
+              if (along < landSpeed) {
+                const add = Math.min(landSpeed - along, landSpeed * 4.0 * dt);
+                velX += dirX * add;
+                velZ += dirZ * add;
+              }
+            }
+            playerSpeed = Math.max(landSpeed, Math.hypot(velX, velZ));
+          } else if (grounded) {
+            const groundStop = Math.exp(-12.0 * dt);
+            velX *= groundStop;
+            velZ *= groundStop;
           }
 
           if (canControl && keys.has('Space') && grounded) {
@@ -255,9 +279,11 @@
           }
 
           // Light air drag preserves rocket-jump momentum while flying
-          const landDrag = grounded ? Math.exp(-6.5 * dt) : Math.exp(-0.75 * dt);
-          velX *= landDrag;
-          velZ *= landDrag;
+          if (!grounded) {
+            const airDrag = Math.exp(-0.75 * dt);
+            velX *= airDrag;
+            velZ *= airDrag;
+          }
           velY -= 22.0 * dt;
         }
 
@@ -266,11 +292,21 @@
         playerPos.z += velZ * dt;
 
         const terrain = sampleTerrain(playerPos.x, playerPos.z, worldSeed);
-        const minBedY = terrain.height + (currentlyInWater ? 1.1 : eyeHeight);
-        if (playerPos.y <= minBedY) {
-          playerPos.y = minBedY;
+        const hardFloor = terrain.height + 0.85;
+        const standTarget = terrain.height + (currentlyInWater ? 1.05 : eyeHeight);
+        if (playerPos.y <= hardFloor) {
+          playerPos.y = hardFloor;
           if (velY < 0) velY = 0;
-          grounded = true;
+          grounded = !currentlyInWater;
+        } else if (playerPos.y <= standTarget) {
+          if (currentlyInWater) {
+            playerPos.y = standTarget;
+            if (velY < 0) velY = 0;
+          } else {
+            playerPos.y += (standTarget - playerPos.y) * Math.min(1, dt * 11.5);
+            if (velY < 0) velY = 0;
+            grounded = true;
+          }
         } else if (!currentlyInWater) {
           grounded = false;
         }
