@@ -543,8 +543,21 @@ html, body {
 
 .radar-hint {
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--muted);
+}
+
+.radar-hint strong {
+  color: var(--text);
+}
+
+.radar-hint code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--teal);
+  background: rgba(78, 226, 192, 0.08);
+  padding: 1px 4px;
+  border-radius: 4px;
 }
 
 .candidates-box {

@@ -5,11 +5,11 @@
  */
 
 import './style.css';
-import type { AnalysisResult, KeyMode, ModeSelection, MonoAudio } from './types';
+import type { AnalysisResult, HarmonyResult, ModeSelection, MonoAudio } from './types';
 import { analyzeAudio, DEMO_TRACKS } from './analyze';
 import { decodeAudioFile, MicRecorder, StudioPlayer } from './audio/io';
 import { encodeMidi } from './piano/midi';
-import { prefersFlats, rekeyHarmony } from './harmony/roman';
+import { prefersFlats, recenterHarmony, transposeHarmony } from './harmony/roman';
 import {
   drawChromagram,
   drawHarmonicRadar,
@@ -20,15 +20,18 @@ import {
 } from './ui/visualizers';
 
 type NotationStyle = 'roman' | 'symbol' | 'nashville';
+type CompassMode = 'transpose' | 'recenter';
 
 const recorder = new MicRecorder();
 const player = new StudioPlayer();
 const waveBuf = new Uint8Array(new ArrayBuffer(512));
 
 let currentAudio: MonoAudio | null = null;
+let baseHarmony: HarmonyResult | null = null;
 let currentAnalysis: AnalysisResult | null = null;
 let modeSelection: ModeSelection = 'auto';
 let notationStyle: NotationStyle = 'roman';
+let compassMode: CompassMode = 'transpose';
 let selectedChordIdx = -1;
 let radarHits: RadarHitNode[] = [];
 let pianoHits: PianoRollHitNote[] = [];
@@ -65,8 +68,10 @@ const el = {
   durationLabel: document.getElementById('duration-label') as HTMLSpanElement,
   chromaCanvas: document.getElementById('chroma-canvas') as HTMLCanvasElement,
   radarCanvas: document.getElementById('radar-canvas') as HTMLCanvasElement,
-  btnKeyMaj: document.getElementById('btn-key-maj') as HTMLButtonElement,
-  btnKeyMin: document.getElementById('btn-key-min') as HTMLButtonElement,
+  radarHint: document.getElementById('radar-hint') as HTMLParagraphElement,
+  btnCompassTranspose: document.getElementById('btn-compass-transpose') as HTMLButtonElement,
+  btnCompassRecenter: document.getElementById('btn-compass-recenter') as HTMLButtonElement,
+  btnResetTonic: document.getElementById('btn-reset-tonic') as HTMLButtonElement,
   candidatesList: document.getElementById('candidates-list') as HTMLDivElement,
   dropOverlay: document.getElementById('drop-overlay') as HTMLDivElement,
   toast: document.getElementById('toast') as HTMLDivElement,
@@ -99,13 +104,14 @@ function runAnalysis(audio: MonoAudio, sourceLabel: string): void {
   selectedChordIdx = -1;
   const t0 = performance.now();
   currentAnalysis = analyzeAudio(audio, modeSelection);
+  baseHarmony = currentAnalysis.harmony;
   const elapsedMs = Math.round(performance.now() - t0);
 
   renderAll();
   const modeText =
     getEffectiveMode() === 'piano'
       ? `Piano MIDI (${currentAnalysis.notes.length} notes)`
-      : `${currentAnalysis.harmony.key.label} · ${currentAnalysis.harmony.progression || 'no chords'}`;
+      : `Tonic ${currentAnalysis.harmony.key.label} · ${currentAnalysis.harmony.progression || 'no chords'}`;
   showToast(`${sourceLabel} analyzed in ${elapsedMs}ms → ${modeText}`);
 }
 
@@ -145,12 +151,23 @@ function renderAll(): void {
 
   // Chords summary
   const { key, chords } = a.harmony;
-  el.keyHeading.textContent = `${key.label} · ${chords.length} chord${chords.length === 1 ? '' : 's'}`;
+  const isShifted = baseHarmony !== null && key.tonic !== baseHarmony.key.tonic;
+  const shiftTag = isShifted
+    ? compassMode === 'transpose'
+      ? ` (transposed from ${baseHarmony!.key.label})`
+      : ` (re-centered from ${baseHarmony!.key.label})`
+    : '';
+  el.keyHeading.textContent = `1 = ${key.label}${shiftTag} · ${chords.length} chord${chords.length === 1 ? '' : 's'}`;
   el.chordsEyebrow.textContent = `TONIC-RELATIVE HARMONY · CONFIDENCE ${Math.round(key.confidence * 100)}%`;
 
-  // Key mode mini toggle
-  el.btnKeyMaj.classList.toggle('active', key.mode === 'major');
-  el.btnKeyMin.classList.toggle('active', key.mode === 'minor');
+  // Compass mode toggle & reset pill
+  el.btnCompassTranspose.classList.toggle('active', compassMode === 'transpose');
+  el.btnCompassRecenter.classList.toggle('active', compassMode === 'recenter');
+  el.btnResetTonic.classList.toggle('hidden', !isShifted);
+  el.radarHint.innerHTML =
+    compassMode === 'transpose'
+      ? '<strong>Transpose:</strong> Roman numerals stay fixed — click any tonal center on the ring to move the chords (e.g. <code>ii7 V7 Imaj7</code> in E♭ → C becomes <code>Dm7 G7 Cmaj7</code>).'
+      : '<strong>Re-center:</strong> Original recording chords stay fixed — click any pitch on the ring to redefine tonal center <code>1</code> and re-index Roman numerals.';
 
   // Duration + estimated tuning
   const a4Hz = 440 * Math.pow(2, a.pitchgram.tuningCents / 1200);
@@ -222,22 +239,32 @@ function renderCandidatesDom(): void {
   for (const cand of key.candidates) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    const isCurrent = cand.tonic === key.tonic && cand.mode === key.mode;
+    const isCurrent = cand.tonic === key.tonic;
     btn.className = `cand-pill${isCurrent ? ' active' : ''}`;
-    btn.textContent = cand.label;
-    btn.addEventListener('click', () => overrideTonic(cand.tonic, cand.mode));
+    btn.textContent = `1 = ${cand.label}`;
+    btn.addEventListener('click', () => applyTonalCenter(cand.tonic));
     el.candidatesList.appendChild(btn);
   }
 }
 
-function overrideTonic(tonic: number, mode: KeyMode): void {
-  if (!currentAnalysis) return;
+function applyTonalCenter(newTonic: number): void {
+  if (!currentAnalysis || !baseHarmony) return;
+  const nextHarmony =
+    compassMode === 'transpose'
+      ? transposeHarmony(currentAnalysis.harmony, newTonic)
+      : recenterHarmony(baseHarmony, newTonic);
+
   currentAnalysis = {
     ...currentAnalysis,
-    harmony: rekeyHarmony(currentAnalysis.harmony, tonic, mode),
+    harmony: nextHarmony,
   };
   renderAll();
-  showToast(`Tonic set to ${currentAnalysis.harmony.key.label} → ${currentAnalysis.harmony.progression}`);
+  const symbols = nextHarmony.chords.map((c) => c.symbol).join(' → ');
+  showToast(
+    compassMode === 'transpose'
+      ? `Transposed to 1 = ${nextHarmony.key.label}: ${symbols} (${nextHarmony.progression})`
+      : `Re-centered 1 = ${nextHarmony.key.label}: ${nextHarmony.progression}`
+  );
 }
 
 function highlightActiveChord(idx: number): void {
@@ -282,7 +309,7 @@ function redrawCanvases(playheadSec: number): void {
     el.chromaCanvas,
     a.chromagram,
     key.tonic,
-    prefersFlats(key.tonic, key.mode),
+    prefersFlats(key.tonic),
     a.durationSec,
     playheadSec
   );
@@ -421,7 +448,7 @@ el.btnDownloadMid.addEventListener('click', () => {
 el.btnCopyProg.addEventListener('click', async () => {
   if (!currentAnalysis) return;
   const { key, chords } = currentAnalysis.harmony;
-  const line = `${key.label}: ${chords.map((c) => formatChordLabel(c).main).join(' → ')}`;
+  const line = `1 = ${key.label}: ${chords.map((c) => formatChordLabel(c).main).join(' → ')}`;
   try {
     await navigator.clipboard.writeText(line);
     showToast(`Copied: ${line}`);
@@ -430,7 +457,7 @@ el.btnCopyProg.addEventListener('click', async () => {
   }
 });
 
-// Interactive Harmonic Radar click-to-rekey
+// Interactive Harmonic Compass click-to-transpose / re-center
 el.radarCanvas.addEventListener('click', (ev) => {
   if (!currentAnalysis) return;
   const rect = el.radarCanvas.getBoundingClientRect();
@@ -438,17 +465,34 @@ el.radarCanvas.addEventListener('click', (ev) => {
   const y = ev.clientY - rect.top;
   for (const node of radarHits) {
     if (Math.hypot(x - node.x, y - node.y) <= node.radius) {
-      overrideTonic(node.pc, currentAnalysis.harmony.key.mode);
+      applyTonalCenter(node.pc);
       return;
     }
   }
 });
 
-el.btnKeyMaj.addEventListener('click', () => {
-  if (currentAnalysis) overrideTonic(currentAnalysis.harmony.key.tonic, 'major');
+el.btnCompassTranspose.addEventListener('click', () => {
+  compassMode = 'transpose';
+  renderAll();
 });
-el.btnKeyMin.addEventListener('click', () => {
-  if (currentAnalysis) overrideTonic(currentAnalysis.harmony.key.tonic, 'minor');
+
+el.btnCompassRecenter.addEventListener('click', () => {
+  compassMode = 'recenter';
+  if (currentAnalysis && baseHarmony) {
+    // Re-express original recording chords around current tonal center
+    currentAnalysis = {
+      ...currentAnalysis,
+      harmony: recenterHarmony(baseHarmony, currentAnalysis.harmony.key.tonic),
+    };
+  }
+  renderAll();
+});
+
+el.btnResetTonic.addEventListener('click', () => {
+  if (!currentAnalysis || !baseHarmony) return;
+  currentAnalysis = { ...currentAnalysis, harmony: baseHarmony };
+  renderAll();
+  showToast(`Reset to detected tonal center 1 = ${baseHarmony.key.label}`);
 });
 
 // Click any piano roll note to audition

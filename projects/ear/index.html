@@ -126,29 +126,32 @@
         </div>
       </section>
 
-      <!-- Right Harmonic Radar Panel -->
+      <!-- Right Harmonic Compass Panel -->
       <aside class="panel radar-panel">
         <div class="panel-head">
           <div>
-            <div class="eyebrow">HARMONIC COMPASS · CIRCLE OF FIFTHS</div>
-            <h2 class="panel-title">Tonic &amp; Voicing Radar</h2>
+            <div class="eyebrow">HARMONIC COMPASS · TONAL CENTER (1)</div>
+            <h2 class="panel-title">Transpose &amp; Voicing</h2>
           </div>
-          <div class="mode-toggle-mini">
-            <button id="btn-key-maj" class="seg seg-sm active" type="button">MAJ</button>
-            <button id="btn-key-min" class="seg seg-sm" type="button">MIN</button>
+          <div class="mode-toggle-mini" role="group" aria-label="Compass mode">
+            <button id="btn-compass-transpose" class="seg seg-sm active" type="button" title="Keep Roman numerals fixed and transpose chords to clicked tonal center">TRANSPOSE</button>
+            <button id="btn-compass-recenter" class="seg seg-sm" type="button" title="Keep original recording chords fixed and redefine tonal center 1">RE-CENTER</button>
           </div>
         </div>
 
         <div class="radar-frame">
-          <canvas id="radar-canvas" aria-label="Interactive Circle of Fifths harmonic radar"></canvas>
+          <canvas id="radar-canvas" aria-label="Interactive Circle of Fifths harmonic compass"></canvas>
         </div>
 
-        <p class="radar-hint">
-          Click any pitch on the ring to manually override the tonic and re-index every Roman numeral live.
+        <p class="radar-hint" id="radar-hint">
+          <strong>Transpose:</strong> Roman numerals stay fixed — click any tonal center on the ring to move the chords (e.g. <code>ii7 V7 Imaj7</code> in E♭ → C becomes <code>Dm7 G7 Cmaj7</code>).
         </p>
 
         <div class="candidates-box">
-          <div class="eyebrow">TOP KEY CANDIDATES</div>
+          <div class="chroma-head">
+            <div class="eyebrow">DETECTED TONAL CENTERS</div>
+            <button id="btn-reset-tonic" class="seg seg-sm hidden" type="button">RESET</button>
+          </div>
           <div class="candidates-list" id="candidates-list"></div>
         </div>
       </aside>

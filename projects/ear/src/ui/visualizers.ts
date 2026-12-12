@@ -56,7 +56,7 @@ export function drawHarmonicRadar(
   const cy = h * 0.5;
   const ringR = Math.min(w, h) * 0.37;
   const nodeR = Math.max(15, Math.min(21, ringR * 0.2));
-  const useFlats = prefersFlats(key.tonic, key.mode);
+  const useFlats = prefersFlats(key.tonic);
 
   // Outer brass orbital reticle
   ctx.save();
@@ -133,10 +133,8 @@ export function drawHarmonicRadar(
     ctx.restore();
   }
 
-  // Diatonic scale set for visual framing
-  const diatonicOffsets =
-    key.mode === 'major' ? [0, 2, 4, 5, 7, 9, 11] : [0, 2, 3, 5, 7, 8, 10];
-  const diatonicSet = new Set(diatonicOffsets.map((o) => (key.tonic + o) % 12));
+  // Active chord pitch classes & roots present in progression (no major/minor mode assumption!)
+  const progRoots = new Set(chords.map((c) => c.root));
   const activeSet = new Set(polyPcs);
 
   // Draw the 12 pitch-class nodes
@@ -144,7 +142,7 @@ export function drawHarmonicRadar(
     const isTonic = node.pc === key.tonic;
     const isActive = activeSet.has(node.pc);
     const isChordRoot = activeChord ? node.pc === activeChord.root : false;
-    const isDiatonic = diatonicSet.has(node.pc);
+    const inProgression = progRoots.has(node.pc);
 
     ctx.save();
     ctx.beginPath();
@@ -164,13 +162,13 @@ export function drawHarmonicRadar(
       ctx.fillStyle = 'rgba(78, 226, 192, 0.14)';
       ctx.strokeStyle = 'rgba(78, 226, 192, 0.72)';
       ctx.lineWidth = 1.5;
-    } else if (isDiatonic) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-      ctx.lineWidth = 1.1;
+    } else if (inProgression) {
+      ctx.fillStyle = 'rgba(244, 185, 66, 0.08)';
+      ctx.strokeStyle = 'rgba(244, 185, 66, 0.34)';
+      ctx.lineWidth = 1.2;
     } else {
       ctx.fillStyle = 'rgba(12, 14, 19, 0.85)';
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
       ctx.lineWidth = 1;
     }
     ctx.fill();
@@ -185,9 +183,9 @@ export function drawHarmonicRadar(
       ? '#ffd880'
       : isActive
         ? '#c7fff2'
-        : isDiatonic
-          ? '#d2dbe8'
-          : '#596578';
+        : inProgression
+          ? '#e2d7be'
+          : '#728096';
     ctx.fillText(pitchClassName(node.pc, useFlats), node.x, node.y + 0.5);
     ctx.restore();
   }
@@ -198,11 +196,11 @@ export function drawHarmonicRadar(
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#f4b942';
   ctx.font = '700 22px ui-monospace, "SF Mono", monospace';
-  ctx.fillText(activeChord ? activeChord.roman : key.mode === 'major' ? 'I' : 'i', cx, cy - 8);
+  ctx.fillText(activeChord ? activeChord.roman : '1', cx, cy - 8);
 
   ctx.fillStyle = '#8b97aa';
   ctx.font = '500 11px ui-monospace, "SF Mono", monospace';
-  ctx.fillText(activeChord ? activeChord.symbol : key.label, cx, cy + 14);
+  ctx.fillText(activeChord ? `${activeChord.symbol} · 1=${key.label}` : `1 = ${key.label}`, cx, cy + 14);
   ctx.restore();
 
   return hitNodes;
