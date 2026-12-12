@@ -261,10 +261,10 @@ export function mountKotobaApp(root: HTMLElement): void {
       <pre class="share-pre">${escapeHtml(cardText)}</pre>
       <div class="share-actions">
         <button type="button" class="txt-btn txt-btn-accent" data-action="copy-card">
-          ${ja ? '結果をコピー' : 'copy result'}
+          ${ja ? 'シェアをコピー' : 'share'}
         </button>
         <button type="button" class="txt-btn" data-action="copy-link">
-          ${ja ? 'リンクをコピー' : 'copy link'}
+          ${ja ? 'リンク' : 'copy link'}
         </button>
       </div>
     `;
@@ -517,6 +517,8 @@ export function mountKotobaApp(root: HTMLElement): void {
               dialsDrafts.length,
               dialsPuzzle.maxDrafts,
               getBaseUrl(),
+              dialsDrafts,
+              dialsPuzzle.toleranceRadius,
             );
           } catch (err) {
             if (epoch !== runEpoch) return;
@@ -692,7 +694,15 @@ export function mountKotobaApp(root: HTMLElement): void {
               null,
             ) ?? (dialsDrafts.length > 0 ? dialsDrafts[dialsDrafts.length - 1] : null);
         sharePayload = best
-          ? buildDialsShareCard(params, best, dialsDrafts.length, dialsPuzzle.maxDrafts, getBaseUrl())
+          ? buildDialsShareCard(
+              params,
+              best,
+              dialsDrafts.length,
+              dialsPuzzle.maxDrafts,
+              getBaseUrl(),
+              dialsDrafts,
+              dialsPuzzle.toleranceRadius,
+            )
           : null;
       } else {
         sharePayload = qdResult

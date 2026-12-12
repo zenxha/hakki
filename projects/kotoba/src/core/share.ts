@@ -1,26 +1,25 @@
 import type {
   CentroidScoreResult,
+  ChallengeParams,
   DialsDraftResult,
   QuickDrawSubmissionResult,
   ShareCardPayload,
-  ChallengeParams,
 } from '../types.ts';
 import { buildChallengeUrl, isDailySeed } from './prng.ts';
 
-function meterBar(score: number, blocks = 5): string {
-  const filled = Math.max(0, Math.min(blocks, Math.round((score / 100) * blocks)));
-  return '█'.repeat(filled) + '░'.repeat(blocks - filled);
+function modeTag(mode: ChallengeParams['mode'], lang: ChallengeParams['lang']): string {
+  if (lang === 'ja') {
+    if (mode === 'centroid') return '重心';
+    if (mode === 'dials') return '語調';
+    return '瞬発';
+  }
+  if (mode === 'centroid') return 'centroid';
+  if (mode === 'dials') return 'dials';
+  return 'quick-draw';
 }
 
-function modeLabel(mode: ChallengeParams['mode'], lang: ChallengeParams['lang']): string {
-  if (lang === 'ja') {
-    if (mode === 'centroid') return '重心＋罠';
-    if (mode === 'dials') return '語調ダイヤル';
-    return '瞬発ニュアンス';
-  }
-  if (mode === 'centroid') return 'Centroid+Traps';
-  if (mode === 'dials') return 'Pragmatic Dials';
-  return 'Quick-Draw Nuance';
+function seedTag(seed: string): string {
+  return isDailySeed(seed) ? seed : `#${seed}`;
 }
 
 export function buildCentroidShareCard(
@@ -28,17 +27,14 @@ export function buildCentroidShareCard(
   result: CentroidScoreResult,
   baseUrl: string,
 ): ShareCardPayload {
-  const targetGlyphs = result.targetDetails
-    .map((t) => (t.calibrated >= 78 ? '●' : t.calibrated >= 58 ? '◐' : '○'))
+  const targets = result.targetDetails
+    .map((t) => (t.calibrated >= 70 ? '🟩' : t.calibrated >= 48 ? '🟨' : '⬛'))
     .join('');
-  const trapGlyphs = result.trapDetails
-    .map((t) => (t.calibrated <= 35 ? '◇' : '◆'))
+  const traps = result.trapDetails
+    .map((t) => (t.calibrated <= 25 ? '⬜' : t.calibrated <= 55 ? '🟧' : '🟥'))
     .join('');
-  const bars = `[${meterBar(result.score)}] T:${targetGlyphs} X:${trapGlyphs}`;
-  const summaryLine =
-    params.lang === 'ja'
-      ? `スコア ${result.score}/100 · 最弱目標 ${Math.round(result.weakestTarget)} · 罠 ${Math.round(result.closestTrap)}`
-      : `Score ${result.score}/100 · Weakest ${Math.round(result.weakestTarget)} · Trap ${Math.round(result.closestTrap)}`;
+
+  const bars = `${targets} ${traps} ${result.score}/100`;
 
   return {
     mode: params.mode,
@@ -46,10 +42,23 @@ export function buildCentroidShareCard(
     difficulty: params.difficulty,
     seed: params.seed,
     score: result.score,
-    summaryLine,
+    summaryLine: '',
     bars,
     url: buildChallengeUrl(baseUrl, params),
   };
+}
+
+function formatDialDraftRow(draft: DialsDraftResult, toleranceRadius?: number): string {
+  if (!draft.valid) {
+    return draft.readings.map(() => '🟥').join('');
+  }
+  return draft.readings
+    .map((r) => {
+      if (r.withinTolerance) return '🟩';
+      const near = toleranceRadius !== undefined ? toleranceRadius + 12 : 25;
+      return Math.abs(r.delta) <= near ? '🟨' : '⬛';
+    })
+    .join('');
 }
 
 export function buildDialsShareCard(
@@ -58,15 +67,12 @@ export function buildDialsShareCard(
   draftsUsed: number,
   maxDrafts: number,
   baseUrl: string,
+  allDrafts?: readonly DialsDraftResult[],
+  toleranceRadius?: number,
 ): ShareCardPayload {
-  const dialGlyphs = bestDraft.readings
-    .map((r) => (r.withinTolerance ? '●' : Math.abs(r.delta) <= 22 ? '◐' : '○'))
-    .join('');
-  const bars = `[${meterBar(bestDraft.totalScore)}] ${dialGlyphs} (${draftsUsed}/${maxDrafts})`;
-  const summaryLine =
-    params.lang === 'ja'
-      ? `スコア ${bestDraft.totalScore}/100 · 精度 ${Math.round(bestDraft.accuracyScore)} · 下書き ${draftsUsed}/${maxDrafts}`
-      : `Score ${bestDraft.totalScore}/100 · Accuracy ${Math.round(bestDraft.accuracyScore)} · Drafts ${draftsUsed}/${maxDrafts}`;
+  const history = allDrafts && allDrafts.length > 0 ? allDrafts : [bestDraft];
+  const rows = history.map((d) => formatDialDraftRow(d, toleranceRadius));
+  rows[rows.length - 1] = `${rows[rows.length - 1]} ${bestDraft.totalScore}/100`;
 
   return {
     mode: params.mode,
@@ -74,8 +80,8 @@ export function buildDialsShareCard(
     difficulty: params.difficulty,
     seed: params.seed,
     score: bestDraft.totalScore,
-    summaryLine,
-    bars,
+    summaryLine: `${draftsUsed}/${maxDrafts}`,
+    bars: rows.join('\n'),
     url: buildChallengeUrl(baseUrl, params),
   };
 }
@@ -86,19 +92,16 @@ export function buildQuickDrawShareCard(
   baseUrl: string,
 ): ShareCardPayload {
   const sec = (result.elapsedMs / 1000).toFixed(1);
-  const tierGlyph =
+  const glyph =
     result.tier === 'bullseye'
-      ? '◎'
+      ? '🎯'
       : result.tier === 'close'
-        ? '●'
+        ? '🟩'
         : result.tier === 'partial'
-          ? '◐'
-          : '×';
-  const bars = `[${meterBar(result.totalScore)}] ${tierGlyph} ${sec}s/${result.timerSeconds}s`;
-  const summaryLine =
-    params.lang === 'ja'
-      ? `スコア ${result.totalScore}/100 · ${result.tier.toUpperCase()} · ${sec}秒`
-      : `Score ${result.totalScore}/100 · ${result.tier.toUpperCase()} · ${sec}s`;
+          ? '🟨'
+          : '⬛';
+  const bolt = result.speedBonus >= 10 ? '⚡' : '';
+  const bars = `${glyph}${bolt} ${sec}s ${result.totalScore}/100`;
 
   return {
     mode: params.mode,
@@ -106,14 +109,14 @@ export function buildQuickDrawShareCard(
     difficulty: params.difficulty,
     seed: params.seed,
     score: result.totalScore,
-    summaryLine,
+    summaryLine: '',
     bars,
     url: buildChallengeUrl(baseUrl, params),
   };
 }
 
 export function formatShareCardText(card: ShareCardPayload): string {
-  const tag = isDailySeed(card.seed) ? `Daily ${card.seed}` : `#${card.seed}`;
-  const header = `KOTOBA · ${modeLabel(card.mode, card.lang)} [${card.lang.toUpperCase()}/${card.difficulty}] ${tag}`;
-  return [header, card.bars, card.summaryLine, card.url].join('\n');
+  const headerParts = ['kotoba', modeTag(card.mode, card.lang), seedTag(card.seed)];
+  if (card.summaryLine) headerParts.push(card.summaryLine);
+  return `${headerParts.join(' ')}\n${card.bars}`;
 }

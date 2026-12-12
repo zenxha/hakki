@@ -239,11 +239,13 @@ describe('Cross-mode determinism for URL seeds, daily seeds, scoring, and share 
         conceptVecs,
       );
       expect(cRes1).toEqual(cRes2);
-      const cShare1 = formatShareCardText(buildCentroidShareCard(cParams, cRes1, baseUrl));
+      const cPayload1 = buildCentroidShareCard(cParams, cRes1, baseUrl);
+      const cShare1 = formatShareCardText(cPayload1);
       const cShare2 = formatShareCardText(buildCentroidShareCard(cParams, cRes2, baseUrl));
       expect(cShare1).toBe(cShare2);
-      expect(cShare1).toContain('Daily 2026-12-12');
-      expect(cShare1).toContain(`mode=centroid&lang=${lang}&difficulty=medium&seed=2026-12-12`);
+      expect(cShare1).toContain('2026-12-12');
+      expect(cShare1).not.toContain('http');
+      expect(cPayload1.url).toContain(`mode=centroid&lang=${lang}&difficulty=medium&seed=2026-12-12`);
 
       // 2. Dials
       const dParams: ChallengeParams = {
@@ -264,15 +266,15 @@ describe('Cross-mode determinism for URL seeds, daily seeds, scoring, and share 
       const dRes1 = await scoreDialsDraft(dPuzzle, draft, 1, dEmbedder, probes);
       const dRes2 = await scoreDialsDraft(dPuzzle, draft, 1, dEmbedder, probes);
       expect(dRes1).toEqual(dRes2);
-      const dShare1 = formatShareCardText(
-        buildDialsShareCard(dParams, dRes1, 1, dPuzzle.maxDrafts, baseUrl),
-      );
+      const dPayload1 = buildDialsShareCard(dParams, dRes1, 1, dPuzzle.maxDrafts, baseUrl, [dRes1], dPuzzle.toleranceRadius);
+      const dShare1 = formatShareCardText(dPayload1);
       const dShare2 = formatShareCardText(
-        buildDialsShareCard(dParams, dRes2, 1, dPuzzle.maxDrafts, baseUrl),
+        buildDialsShareCard(dParams, dRes2, 1, dPuzzle.maxDrafts, baseUrl, [dRes2], dPuzzle.toleranceRadius),
       );
       expect(dShare1).toBe(dShare2);
       expect(dShare1).toContain('#custom77');
-      expect(dShare1).toContain(`mode=dials&lang=${lang}&difficulty=easy&seed=custom77`);
+      expect(dShare1).not.toContain('http');
+      expect(dPayload1.url).toContain(`mode=dials&lang=${lang}&difficulty=easy&seed=custom77`);
 
       // 3. Quick-Draw
       const qParams: ChallengeParams = {
@@ -301,11 +303,13 @@ describe('Cross-mode determinism for URL seeds, daily seeds, scoring, and share 
         quickdrawEmb,
       );
       expect(qRes1).toEqual(qRes2);
-      const qShare1 = formatShareCardText(buildQuickDrawShareCard(qParams, qRes1, baseUrl));
+      const qPayload1 = buildQuickDrawShareCard(qParams, qRes1, baseUrl);
+      const qShare1 = formatShareCardText(qPayload1);
       const qShare2 = formatShareCardText(buildQuickDrawShareCard(qParams, qRes2, baseUrl));
       expect(qShare1).toBe(qShare2);
-      expect(qShare1).toContain('◎');
-      expect(qShare1).toContain(`mode=quickdraw&lang=${lang}&difficulty=medium&seed=2026-12-12`);
+      expect(qShare1).toContain('🎯');
+      expect(qShare1).not.toContain('http');
+      expect(qPayload1.url).toContain(`mode=quickdraw&lang=${lang}&difficulty=medium&seed=2026-12-12`);
     }
   });
 });
