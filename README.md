@@ -1,4 +1,4 @@
-# 発揮 HAKKI
+# HAKKI
 
 **An open, polyglot group lab for independent projects, creative-tech PoCs, custom-trained ML, audio tools, and interactive art.**
 
