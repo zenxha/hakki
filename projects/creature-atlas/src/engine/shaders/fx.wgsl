@@ -33,7 +33,23 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   var lp = in.pos * fx.posScale.w;
   var ln = in.normal;
 
-  if (fx.rotShape.z > 0.5) {
+  if (fx.rotShape.z > 1.5) {
+    // Tether cable aligned from midpoint along (+Z rotated by -pitch then +yaw)
+    lp = vec3<f32>(in.pos.x * fx.posScale.w, in.pos.y * fx.posScale.w, in.pos.z * fx.rotShape.w);
+    let cp = cos(-fx.rotShape.y);
+    let sp = sin(-fx.rotShape.y);
+    let py = lp.y * cp - lp.z * sp;
+    let pz = lp.y * sp + lp.z * cp;
+    lp.y = py;
+    lp.z = pz;
+
+    let cy = cos(fx.rotShape.x);
+    let sy = sin(fx.rotShape.x);
+    let rx = lp.x * cy + lp.z * sy;
+    let rz = -lp.x * sy + lp.z * cy;
+    lp.x = rx;
+    lp.z = rz;
+  } else if (fx.rotShape.z > 0.5) {
     // Crescent sword slash arc
     lp.x *= 1.55;
     lp.y *= 0.11;

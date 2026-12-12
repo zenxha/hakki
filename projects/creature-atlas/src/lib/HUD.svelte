@@ -21,9 +21,12 @@
     scanProgress: number;
     activeWeapon: WeaponId;
     weaponCooldownFrac: number;
+    guitarNote: string;
+    reelIndex: number;
     isZooming: boolean;
     isCrouching: boolean;
     isSprinting: boolean;
+    isSwinging: boolean;
     inWater: boolean;
     submerged: boolean;
     damageFlash: number;
@@ -49,9 +52,12 @@
     scanProgress,
     activeWeapon,
     weaponCooldownFrac,
+    guitarNote,
+    reelIndex,
     isZooming,
     isCrouching,
     isSprinting,
+    isSwinging,
     inWater,
     submerged,
     damageFlash,
@@ -120,6 +126,7 @@
       </button>
       <button class="glass action-btn" onclick={onShareCoords}>Copy Coords</button>
       <button class="glass action-btn" onclick={onRandomSeed}>New Seed</button>
+      <a class="glass action-btn" href="?viewer=1" title="Open Creature Randomizer Studio">Studio</a>
       <button class="glass action-btn" onclick={onToggleMute} title="Toggle audio (M)">
         {muted ? 'Audio Off' : 'Audio On'}
       </button>
@@ -157,7 +164,7 @@
       {@const hpPct = Math.max(0, Math.min(100, (target.creature.hp / target.creature.maxHp) * 100))}
       <div class="glass target-tag" class:enraged={target.creature.behavior === 'enraged'}>
         <div class="target-title">
-          <span>{known ? targetEntry?.customName || g.commonName : '??? Uncatalogued Specimen'}</span>
+          <span>{g.unindexable ? '??? Signal Interference' : known ? targetEntry?.customName || g.commonName : '??? Uncatalogued Specimen'}</span>
           <span class="mono dist">{target.distance.toFixed(1)}m</span>
         </div>
         <div class="hp-bar">
@@ -170,7 +177,9 @@
           {#if g.isGargantuan}
             <span class="beh-pill">· gargantuan</span>
           {/if}
-          {#if !known}
+          {#if g.unindexable}
+            <span class="prompt">· UNINDEXABLE</span>
+          {:else if !known}
             <span class="prompt">· [E] Identify</span>
           {/if}
         </div>
@@ -189,7 +198,13 @@
     </div>
 
     <div class="controls-bar mono">
-      {#if submerged}
+      {#if isSwinging}
+        <span class="stance sprint">GRAPPLED · M2 / Shift Reel · Space Detach</span>
+      {:else if activeWeapon === 'guitar'}
+        <span class="stance sprint">GUITAR · Aim Pitch = Fret · M1 Strum · M2 Riff · Shift Power{guitarNote ? ` · [${guitarNote}]` : ''}</span>
+      {:else if activeWeapon === 'phone'}
+        <span class="stance sprint">REELS · M1 Next Reel · M2 Like ♥ · Reel #{reelIndex}</span>
+      {:else if submerged}
         <span class="stance swim">SUBMERGED · SPACE Ascend · C Dive</span>
       {:else if inWater}
         <span class="stance swim">SWIMMING</span>
@@ -199,11 +214,11 @@
         <span class="stance sprint">SPRINTING</span>
       {/if}
       {#if !pointerLocked}
-        <span class="click-hint">Click world to engage · 1-4 tools · E scan · Tab Atlas</span>
+        <span class="click-hint">Click world to engage · 1-7 tools · E scan · Tab Atlas</span>
       {/if}
     </div>
 
-    <!-- 4-Slot Hotbar -->
+    <!-- 7-Slot Hotbar -->
     <div class="hotbar">
       {#each WEAPONS as weapon}
         {@const active = activeWeapon === weapon.id}
@@ -339,6 +354,8 @@
     display: flex;
     align-items: center;
     gap: 7px;
+    text-decoration: none;
+    color: inherit;
   }
 
   .action-btn:hover {

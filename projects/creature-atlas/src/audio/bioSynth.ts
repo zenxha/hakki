@@ -3,6 +3,7 @@ import type { VocalProfile } from '../procgen/genome';
 class BioSynthEngine {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private guitarCurve: Float32Array<ArrayBuffer> | null = null;
   private muted = false;
 
   unlock(): void {
@@ -309,6 +310,226 @@ class BioSynthEngine {
     n.connect(filter).connect(ng).connect(ctx.destination);
     n.start(now);
     n.stop(now + 0.3);
+  }
+
+  playGrappleFire(latched: boolean): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(latched ? 860 : 180, now + 0.08);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
+
+    if (latched) {
+      const snap = ctx.createOscillator();
+      const sGain = ctx.createGain();
+      snap.type = 'square';
+      snap.frequency.setValueAtTime(620, now + 0.055);
+      snap.frequency.exponentialRampToValueAtTime(240, now + 0.13);
+      sGain.gain.setValueAtTime(0.12, now + 0.055);
+      sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+      snap.connect(sGain).connect(ctx.destination);
+      snap.start(now + 0.055);
+      snap.stop(now + 0.15);
+    }
+  }
+
+  playGrappleRelease(): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.09);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
+
+  private getGuitarCurve(): Float32Array<ArrayBuffer> {
+    if (!this.guitarCurve) {
+      const n = 512;
+      const curve = new Float32Array(new ArrayBuffer(n * 4));
+      for (let i = 0; i < n; i++) {
+        const x = (i * 2) / (n - 1) - 1;
+        // Asymmetric warm tube overdrive saturation
+        curve[i] = Math.tanh(x * 5.2 + x * x * 0.65);
+      }
+      this.guitarCurve = curve;
+    }
+    return this.guitarCurve;
+  }
+
+  playGuitarNote(
+    freq: number,
+    options?: { powerChord?: boolean; duration?: number; delay?: number; bendFrom?: number; volume?: number },
+  ): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    const delay = options?.delay ?? 0;
+    const dur = options?.duration ?? 0.55;
+    const power = options?.powerChord ?? false;
+    const vol = options?.volume ?? (power ? 0.14 : 0.13);
+    const start = ctx.currentTime + delay;
+    const end = start + dur;
+
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = this.getGuitarCurve();
+    shaper.oversample = '2x';
+
+    const cab = ctx.createBiquadFilter();
+    cab.type = 'lowpass';
+    cab.frequency.setValueAtTime(power ? 2400 : 3200, start);
+    cab.frequency.exponentialRampToValueAtTime(1100, end);
+    cab.Q.setValueAtTime(1.8, start);
+
+    const amp = ctx.createGain();
+    amp.gain.setValueAtTime(0.0001, start);
+    amp.gain.linearRampToValueAtTime(vol, start + 0.008);
+    amp.gain.exponentialRampToValueAtTime(vol * 0.42, start + 0.11);
+    amp.gain.exponentialRampToValueAtTime(0.0001, end);
+
+    shaper.connect(cab).connect(amp).connect(ctx.destination);
+
+    const harmonics = power ? [1, 1.498, 2.0] : [1, 1.0035];
+    for (let h = 0; h < harmonics.length; h++) {
+      const f = Math.max(40, freq * harmonics[h]);
+      const osc = ctx.createOscillator();
+      osc.type = h === 0 ? 'sawtooth' : power ? 'sawtooth' : 'triangle';
+      if (options?.bendFrom && h === 0) {
+        osc.frequency.setValueAtTime(Math.max(40, options.bendFrom), start);
+        osc.frequency.exponentialRampToValueAtTime(f, start + 0.065);
+      } else {
+        osc.frequency.setValueAtTime(f, start);
+      }
+
+      const voiceGain = ctx.createGain();
+      voiceGain.gain.setValueAtTime(power ? (h === 0 ? 0.65 : h === 1 ? 0.52 : 0.35) : 0.55, start);
+      osc.connect(voiceGain).connect(shaper);
+      osc.start(start);
+      osc.stop(end + 0.02);
+    }
+
+    // Subtle pick transient snap
+    if (this.noiseBuffer) {
+      const pick = ctx.createBufferSource();
+      pick.buffer = this.noiseBuffer;
+      const pf = ctx.createBiquadFilter();
+      pf.type = 'bandpass';
+      pf.frequency.setValueAtTime(2200, start);
+      const pg = ctx.createGain();
+      pg.gain.setValueAtTime(0.06, start);
+      pg.gain.exponentialRampToValueAtTime(0.0001, start + 0.028);
+      pick.connect(pf).connect(pg).connect(shaper);
+      pick.start(start);
+      pick.stop(start + 0.032);
+    }
+  }
+
+  playPhoneSwipe(reelSeed: number, vocal?: VocalProfile, format?: string): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Soft thumb flick click
+    if (this.noiseBuffer) {
+      const n = ctx.createBufferSource();
+      n.buffer = this.noiseBuffer;
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(1600, now);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.06, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+      n.connect(f).connect(g).connect(ctx.destination);
+      n.start(now);
+      n.stop(now + 0.05);
+    }
+
+    // Vine Boom sub hit on dramatic brainrot formats!
+    if (format === 'caught-3am' || format === 'fact-cap' || format === 'hydraulic-press' || format === 'tier-list') {
+      const boom = ctx.createOscillator();
+      const bg = ctx.createGain();
+      boom.type = 'sine';
+      boom.frequency.setValueAtTime(115, now + 0.03);
+      boom.frequency.exponentialRampToValueAtTime(34, now + 0.48);
+      bg.gain.setValueAtTime(0.28, now + 0.03);
+      bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
+      boom.connect(bg).connect(ctx.destination);
+      boom.start(now + 0.03);
+      boom.stop(now + 0.54);
+    }
+
+    // Sped-up / stuttered brainrot remix of the featured creature's procedural voice!
+    if (vocal && (format === 'italian-brainrot' || format === 'subway-split' || format === 'soundboard-jam' || format === 'caught-3am')) {
+      const pitchBoost = format === 'italian-brainrot' ? 1.55 : format === 'subway-split' ? 1.32 : 0.85;
+      const chopped: VocalProfile = {
+        ...vocal,
+        baseFreq: Math.min(1200, Math.max(85, vocal.baseFreq * pitchBoost)),
+        endFreq: Math.min(1400, Math.max(85, vocal.endFreq * pitchBoost)),
+        chirpDuration: 0.075,
+        chirps: 3,
+      };
+      setTimeout(() => this.playCreatureCry(chopped, 0.11), 90);
+      return;
+    }
+
+    // Sigma phonk cowbell / bass riff fallback
+    const baseScale = format === 'sigma-edit' ? [196, 233.08, 261.63, 293.66, 311.13, 392] : [261.63, 293.66, 329.63, 392.0, 440.0, 523.25];
+    const startIdx = Math.abs(Math.floor(reelSeed * 7)) % baseScale.length;
+    for (let i = 0; i < 4; i++) {
+      const freq = baseScale[(startIdx + i * 2) % baseScale.length] * (format === 'sigma-edit' ? 1.5 : 1);
+      const t0 = now + 0.05 + i * 0.11;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = format === 'sigma-edit' ? 'square' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.055, t0 + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.2);
+    }
+  }
+
+  playPhoneLike(): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(587.33, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.08);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.12);
   }
 }
 

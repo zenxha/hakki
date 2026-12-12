@@ -1,6 +1,7 @@
 import { mat4 } from 'wgpu-matrix';
 import type { CombatManager, WeaponId } from '../game/combat';
 import type { EcosystemSim } from '../game/ecosystem';
+import type { CatalogEntry } from '../game/storage';
 import type { CreatureGenome } from '../procgen/genome';
 import type { ProceduralMesh } from '../procgen/meshBuilder';
 import {
@@ -37,6 +38,64 @@ const SPORE_COUNT = 2048;
 const MAX_INSTANCES_PER_SPECIES = 48;
 const MAX_FX_INSTANCES = 256;
 const MAX_GIBS = 256;
+
+function createCreatureRenderPipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  layout: GPUPipelineLayout,
+): GPURenderPipeline {
+  const creatureModule = device.createShaderModule({ code: creatureWgsl });
+  return device.createRenderPipeline({
+    layout,
+    vertex: {
+      module: creatureModule,
+      entryPoint: 'vs_main',
+      buffers: [
+        {
+          arrayStride: 48,
+          attributes: [
+            { shaderLocation: 0, offset: 0, format: 'float32x3' },
+            { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            { shaderLocation: 2, offset: 24, format: 'float32x2' },
+            { shaderLocation: 3, offset: 32, format: 'float32x4' },
+          ],
+        },
+      ],
+    },
+    fragment: { module: creatureModule, entryPoint: 'fs_main', targets: [{ format }] },
+    primitive: { topology: 'triangle-list', cullMode: 'back' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+  });
+}
+
+function packPreviewInstance(
+  g: CreatureGenome,
+  phase: number,
+  speed: number,
+  callPulse: number,
+): Float32Array<ArrayBuffer> {
+  const inst = new Float32Array(36);
+  inst[0] = 1;
+  inst[5] = 1;
+  inst[10] = 1;
+  inst[15] = 1;
+  inst.set([g.colorA[0], g.colorA[1], g.colorA[2], g.patternType], 16);
+  inst.set([g.colorB[0], g.colorB[1], g.colorB[2], g.patternScale], 20);
+  inst.set([g.glowColor[0], g.glowColor[1], g.glowColor[2], 0], 24);
+  const gaitNum =
+    g.locomotion === 'slither'
+      ? 0
+      : g.locomotion === 'stride'
+        ? 1
+        : g.locomotion === 'hover'
+          ? 2
+          : g.locomotion === 'hop'
+            ? 3
+            : 4;
+  inst.set([phase, speed, gaitNum, callPulse], 28);
+  inst.set([0, 0, 0, g.iridescence], 32);
+  return inst;
+}
 
 function buildGibMesh(): { vertices: Float32Array; indices: Uint16Array; indexCount: number } {
   // Faceted irregular chunk polyhedron
@@ -157,6 +216,16 @@ export class WorldRenderer {
   private viewmodelUniformBuffer: GPUBuffer;
   private viewmodelBindGroup: GPUBindGroup;
   private weaponMeshes: Partial<Record<WeaponId, WeaponGpuMesh>>;
+
+  private phoneSampler: GPUSampler;
+  private phoneAtlasTex: GPUTexture;
+  private phoneCreatureTex: GPUTexture;
+  private phoneCreatureDepthTex: GPUTexture;
+  private phoneCreatureFrameBuffer: GPUBuffer;
+  private phoneCreatureFrameBindGroup: GPUBindGroup;
+  private phoneCreatureInstanceBuffer: GPUBuffer;
+  private phoneCreatureInstanceBindGroup: GPUBindGroup;
+  private phoneCreaturePosScratch = new Float32Array(36);
 
   private fxVertexBuffer: GPUBuffer;
   private fxIndexBuffer: GPUBuffer;
@@ -345,27 +414,7 @@ export class WorldRenderer {
     });
 
     // Creature pipeline
-    const creatureModule = device.createShaderModule({ code: creatureWgsl });
-    this.creaturePipeline = device.createRenderPipeline({
-      layout: framePlusStorageLayout,
-      vertex: {
-        module: creatureModule,
-        entryPoint: 'vs_main',
-        buffers: [
-          {
-            arrayStride: 32,
-            attributes: [
-              { shaderLocation: 0, offset: 0, format: 'float32x3' },
-              { shaderLocation: 1, offset: 12, format: 'float32x3' },
-              { shaderLocation: 2, offset: 24, format: 'float32x2' },
-            ],
-          },
-        ],
-      },
-      fragment: { module: creatureModule, entryPoint: 'fs_main', targets: [{ format }] },
-      primitive: { topology: 'triangle-list', cullMode: 'back' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-    });
+    this.creaturePipeline = createCreatureRenderPipeline(device, format, framePlusStorageLayout);
 
     // FX & Projectiles pipeline
     const fxModule = device.createShaderModule({ code: fxWgsl });
@@ -519,13 +568,66 @@ export class WorldRenderer {
     this.floraMeshes = createFloraMeshes(device);
     this.waterMesh = buildWaterPlane(device, worldSeed, WATER_HALF_SPAN, WATER_SUBDIVS);
 
-    // Held weapon viewmodel pipeline
+    // Held weapon viewmodel pipeline + offscreen smartphone Reels compositing targets
+    this.phoneSampler = device.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
+    this.phoneAtlasTex = device.createTexture({
+      size: [576, 512],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.phoneCreatureTex = device.createTexture({
+      size: [256, 256],
+      format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.phoneCreatureDepthTex = device.createTexture({
+      size: [256, 256],
+      format: 'depth24plus',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.phoneCreatureFrameBuffer = device.createBuffer({
+      size: 192,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.phoneCreatureFrameBindGroup = device.createBindGroup({
+      layout: this.frameLayout,
+      entries: [{ binding: 0, resource: { buffer: this.phoneCreatureFrameBuffer } }],
+    });
+    this.phoneCreatureInstanceBuffer = device.createBuffer({
+      size: 144,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.phoneCreatureInstanceBindGroup = device.createBindGroup({
+      layout: this.storageReadLayout,
+      entries: [{ binding: 0, resource: { buffer: this.phoneCreatureInstanceBuffer } }],
+    });
+
     const vmLayout = device.createBindGroupLayout({
       entries: [
         {
           binding: 0,
           visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
           buffer: { type: 'uniform' },
+        },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.FRAGMENT,
+          sampler: { type: 'filtering' },
+        },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float' },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float' },
         },
       ],
     });
@@ -552,12 +654,17 @@ export class WorldRenderer {
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     });
     this.viewmodelUniformBuffer = device.createBuffer({
-      size: 96,
+      size: 128,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.viewmodelBindGroup = device.createBindGroup({
       layout: vmLayout,
-      entries: [{ binding: 0, resource: { buffer: this.viewmodelUniformBuffer } }],
+      entries: [
+        { binding: 0, resource: { buffer: this.viewmodelUniformBuffer } },
+        { binding: 1, resource: this.phoneSampler },
+        { binding: 2, resource: this.phoneAtlasTex.createView() },
+        { binding: 3, resource: this.phoneCreatureTex.createView() },
+      ],
     });
     this.weaponMeshes = createWeaponMeshes(device);
 
@@ -638,10 +745,10 @@ export class WorldRenderer {
     const cx = Math.floor(px / CHUNK_SIZE);
     const cz = Math.floor(pz / CHUNK_SIZE);
     const key = `${cx},${cz}`;
-    if (key === this.lastChunkKey) return;
-    this.lastChunkKey = key;
+    const chunkMoved = key !== this.lastChunkKey;
 
     const needed = new Set<string>();
+    const missing: Array<{ kx: number; kz: number; k: string; d2: number }> = [];
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const kx = cx + dx;
@@ -649,10 +756,26 @@ export class WorldRenderer {
         const k = `${kx},${kz}`;
         needed.add(k);
         if (!this.chunks.has(k)) {
-          this.chunks.set(k, buildTerrainChunk(this.gpu.device, kx, kz, this.worldSeed));
+          const mx = (kx + 0.5) * CHUNK_SIZE - px;
+          const mz = (kz + 0.5) * CHUNK_SIZE - pz;
+          missing.push({ kx, kz, k, d2: mx * mx + mz * mz });
         }
       }
     }
+
+    if (!chunkMoved && missing.length === 0) return;
+
+    const buildBudget = this.chunks.size === 0 ? missing.length : 1;
+    if (missing.length > 0) {
+      missing.sort((a, b) => a.d2 - b.d2);
+      for (let i = 0; i < Math.min(buildBudget, missing.length); i++) {
+        const m = missing[i];
+        this.chunks.set(m.k, buildTerrainChunk(this.gpu.device, m.kx, m.kz, this.worldSeed));
+      }
+    }
+
+    if (!chunkMoved) return;
+    this.lastChunkKey = key;
 
     for (const [k, chunk] of this.chunks) {
       if (!needed.has(k)) {
@@ -721,6 +844,7 @@ export class WorldRenderer {
     combat?: CombatManager,
     activeWeapon: WeaponId = 'magnifier',
     moveBob = 0,
+    catalog: Record<string, CatalogEntry> = {},
   ): void {
     this.ensureChunksAround(camPos[0], camPos[2]);
 
@@ -922,6 +1046,54 @@ export class WorldRenderer {
         this.fxScratch[b + 11] = 0;
         fxCount++;
       }
+      if (combat.grappleHook?.active && fxCount + 2 <= MAX_FX_INSTANCES) {
+        const anchor = combat.grappleHook.tip;
+        const cpCam = Math.cos(pitch);
+        const spCam = Math.sin(pitch);
+        const syCam = Math.sin(yaw);
+        const cyCam = Math.cos(yaw);
+        // Tether starts cleanly near the held grapple launcher barrel
+        const startX = camPos[0] + syCam * cpCam * 0.55 - cyCam * 0.28;
+        const startY = camPos[1] + spCam * 0.55 - 0.22;
+        const startZ = camPos[2] + cyCam * cpCam * 0.55 + syCam * 0.28;
+        const dxR = anchor[0] - startX;
+        const dyR = anchor[1] - startY;
+        const dzR = anchor[2] - startZ;
+        const ropeLen = Math.hypot(dxR, dyR, dzR) || 0.01;
+        const ropeYaw = Math.atan2(dxR, dzR);
+        const ropePitch = Math.asin(Math.max(-1, Math.min(1, dyR / ropeLen)));
+
+        const bc = fxCount * 12;
+        this.fxScratch[bc + 0] = (startX + anchor[0]) * 0.5;
+        this.fxScratch[bc + 1] = (startY + anchor[1]) * 0.5;
+        this.fxScratch[bc + 2] = (startZ + anchor[2]) * 0.5;
+        this.fxScratch[bc + 3] = 0.036;
+        this.fxScratch[bc + 4] = 0.18;
+        this.fxScratch[bc + 5] = 0.96;
+        this.fxScratch[bc + 6] = 0.86;
+        this.fxScratch[bc + 7] = 0.96;
+        this.fxScratch[bc + 8] = ropeYaw;
+        this.fxScratch[bc + 9] = ropePitch;
+        this.fxScratch[bc + 10] = 2.0;
+        this.fxScratch[bc + 11] = ropeLen * 0.5;
+        fxCount++;
+
+        const ba = fxCount * 12;
+        this.fxScratch[ba + 0] = anchor[0];
+        this.fxScratch[ba + 1] = anchor[1];
+        this.fxScratch[ba + 2] = anchor[2];
+        this.fxScratch[ba + 3] = 0.22;
+        this.fxScratch[ba + 4] = 0.24;
+        this.fxScratch[ba + 5] = 1.0;
+        this.fxScratch[ba + 6] = 0.9;
+        this.fxScratch[ba + 7] = 0.98;
+        this.fxScratch[ba + 8] = 0;
+        this.fxScratch[ba + 9] = 0;
+        this.fxScratch[ba + 10] = 0;
+        this.fxScratch[ba + 11] = 0;
+        fxCount++;
+      }
+
       if (fxCount > 0) {
         this.gpu.device.queue.writeBuffer(this.fxInstanceBuffer, 0, this.fxScratch.buffer, 0, fxCount * 48);
       }
@@ -1058,7 +1230,88 @@ export class WorldRenderer {
 
     rPass.end();
 
-    // 3. Held weapon viewmodel pass (clean depth so weapons never clip terrain)
+    // 3. Offscreen Brainrot Reels feed update + featured 3D creature texture when Phone is equipped
+    let phoneViewport: [number, number, number, number] = [0.04, 0.14, 0.82, 0.68];
+    let phoneShakeX = 0;
+    let phoneShakeY = 0;
+    if (activeWeapon === 'phone' && combat) {
+      const reel = combat.reelFeed.getOrCreateReel(combat.reelIndex, catalog, sim.worldSeed);
+      phoneViewport = [reel.viewport.x, reel.viewport.y, reel.viewport.w, reel.viewport.h];
+      const liked = combat.likedReels.has(combat.reelIndex);
+      if (combat.reelFeed.drawAtlas(reel, time, liked, combat.likeBurst)) {
+        this.gpu.device.queue.copyExternalImageToTexture(
+          { source: combat.reelFeed.canvas },
+          { texture: this.phoneAtlasTex },
+          [576, 512],
+        );
+      }
+
+      const gpuEntry = this.ensureSpeciesGpu(reel.genome, sim);
+      const mesh = sim.getMesh(reel.genome);
+      const pose = combat.reelFeed.getCreaturePose(reel, time);
+      const safeRadius = Number.isFinite(mesh.radius) && mesh.radius > 0.05 ? mesh.radius : 1.2;
+      const targetY = Number.isFinite(mesh.centerY) ? mesh.centerY : 0.4;
+      const camD = Math.max(2.1, safeRadius * 2.15);
+      const pView = mat4.lookAt([0, targetY + safeRadius * 0.28, camD], [0, targetY, 0], [0, 1, 0]);
+      const pProj = mat4.perspective((42 * Math.PI) / 180, 1, 0.1, 80);
+      const pVp = mat4.multiply(pProj, pView);
+
+      const pfData = new Float32Array(48);
+      pfData.set(pVp, 0);
+      pfData.set(mat4.inverse(pVp), 16);
+      pfData.set([0, targetY + safeRadius * 0.28, camD, time], 32);
+      pfData.set([0.45, 0.82, 0.38, 0.0], 36);
+      pfData.set([0, 0, 0, 0], 40);
+      this.gpu.device.queue.writeBuffer(this.phoneCreatureFrameBuffer, 0, pfData);
+
+      let pm = mat4.rotationY(pose.yaw);
+      pm = mat4.multiply(pm, mat4.rotationX(pose.pitch));
+      pm = mat4.multiply(pm, mat4.rotationZ(pose.roll));
+      pm = mat4.multiply(pm, mat4.scaling([pose.scaleX, pose.scaleY, pose.scaleZ]));
+      const inst = this.phoneCreaturePosScratch;
+      inst.fill(0);
+      inst.set(pm, 0);
+      const pg = reel.genome;
+      const gaitNum = pg.locomotion === 'slither' ? 0 : pg.locomotion === 'stride' ? 1 : pg.locomotion === 'hover' ? 2 : pg.locomotion === 'hop' ? 3 : 4;
+      inst.set([pg.colorA[0], pg.colorA[1], pg.colorA[2], pg.patternType], 16);
+      inst.set([pg.colorB[0], pg.colorB[1], pg.colorB[2], pg.patternScale], 20);
+      inst.set([pg.glowColor[0], pg.glowColor[1], pg.glowColor[2], 0], 24);
+      inst.set([time * pose.gaitSpeed, pose.gaitSpeed, gaitNum, pose.enraged], 28);
+      inst.set([0, 0, pose.enraged, pose.iridescence], 32);
+      this.gpu.device.queue.writeBuffer(this.phoneCreatureInstanceBuffer, 0, inst);
+
+      if (reel.format === 'caught-3am' || reel.format === 'fact-cap' || reel.format === 'sigma-edit') {
+        const beatShake = Math.pow(0.5 + 0.5 * Math.sin(time * 7.5 + reel.seed), 4);
+        phoneShakeX = Math.sin(time * 43) * 0.015 * beatShake;
+        phoneShakeY = Math.cos(time * 37) * 0.015 * beatShake;
+      }
+
+      const pPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.phoneCreatureTex.createView(),
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+        depthStencilAttachment: {
+          view: this.phoneCreatureDepthTex.createView(),
+          depthClearValue: 1.0,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'discard',
+        },
+      });
+      pPass.setPipeline(this.creaturePipeline);
+      pPass.setBindGroup(0, this.phoneCreatureFrameBindGroup);
+      pPass.setBindGroup(1, this.phoneCreatureInstanceBindGroup);
+      pPass.setVertexBuffer(0, gpuEntry.vertexBuffer);
+      pPass.setIndexBuffer(gpuEntry.indexBuffer, 'uint16');
+      pPass.drawIndexed(gpuEntry.indexCount, 1);
+      pPass.end();
+    }
+
+    // 4. Held weapon viewmodel pass (clean depth so weapons never clip terrain)
     const weaponMesh = this.weaponMeshes[activeWeapon];
     if (weaponMesh) {
       const vmProj = mat4.perspective((56 * Math.PI) / 180, aspect, 0.04, 8);
@@ -1093,6 +1346,30 @@ export class WorldRenderer {
         tz = -0.34 + recoil * 0.18;
         rx = recoil * 0.24;
         ry = 0.05;
+      } else if (activeWeapon === 'grapple') {
+        const latchedPull = combat?.grappleHook?.phase === 'latched' ? 0.04 : 0;
+        tx = 0.28 + swayX;
+        ty = -0.22 + swayY + recoil * 0.03;
+        tz = -0.44 + recoil * 0.12 - latchedPull;
+        rx = recoil * 0.18;
+        ry = 0.04;
+      } else if (activeWeapon === 'guitar') {
+        const strum = combat?.strumAnim ?? 0;
+        const neckTilt = Math.max(-0.22, Math.min(0.28, pitch * 0.25));
+        tx = 0.20 + swayX;
+        ty = -0.17 + swayY + Math.sin(strum * Math.PI * 3) * strum * 0.025;
+        tz = -0.35;
+        rx = 0.14 + neckTilt + strum * 0.12;
+        ry = 0.52 - strum * 0.08;
+        rz = -0.32 - Math.sin(strum * Math.PI * 2) * strum * 0.14;
+      } else if (activeWeapon === 'phone') {
+        const scrollBump = Math.sin((combat?.reelScroll ?? 1) * Math.PI);
+        tx = 0.165 + swayX * 0.45;
+        ty = -0.035 + swayY * 0.45 - scrollBump * 0.014;
+        tz = -0.40;
+        rx = -0.08 + scrollBump * 0.05;
+        ry = -0.18;
+        rz = 0.04;
       }
 
       let vmModel = mat4.translation([tx, ty, tz]);
@@ -1101,10 +1378,12 @@ export class WorldRenderer {
       vmModel = mat4.multiply(vmModel, mat4.rotationZ(rz));
       const mvp = mat4.multiply(vmProj, vmModel);
 
-      const vmData = new Float32Array(24);
+      const vmData = new Float32Array(32);
       vmData.set(mvp, 0);
       vmData.set([0.4, 0.8, 0.3, camPos[1] < 0 ? 1 : 0], 16);
       vmData.set([1.0, 0.72, 0.3, recoil * 0.8], 20);
+      vmData.set([combat?.reelScroll ?? 1, phoneShakeX, phoneShakeY, time], 24);
+      vmData.set(phoneViewport, 28);
       this.gpu.device.queue.writeBuffer(this.viewmodelUniformBuffer, 0, vmData);
 
       const vmPass = encoder.beginRenderPass({
@@ -1146,6 +1425,11 @@ export class WorldRenderer {
 
   destroy(): void {
     this.depthTexture?.destroy();
+    this.phoneAtlasTex.destroy();
+    this.phoneCreatureTex.destroy();
+    this.phoneCreatureDepthTex.destroy();
+    this.phoneCreatureFrameBuffer.destroy();
+    this.phoneCreatureInstanceBuffer.destroy();
     this.frameUniformBuffer.destroy();
     this.viewmodelUniformBuffer.destroy();
     for (const w of Object.values(this.weaponMeshes)) {
@@ -1272,26 +1556,7 @@ export class SpecimenPreviewRenderer {
     this.gpu.device.queue.writeBuffer(this.frameUniformBuffer, 0, frameData);
 
     const g = this.genome;
-    const inst = new Float32Array(36);
-    inst[0] = 1;
-    inst[5] = 1;
-    inst[10] = 1;
-    inst[15] = 1;
-    inst.set([g.colorA[0], g.colorA[1], g.colorA[2], g.patternType], 16);
-    inst.set([g.colorB[0], g.colorB[1], g.colorB[2], g.patternScale], 20);
-    inst.set([g.glowColor[0], g.glowColor[1], g.glowColor[2], 0], 24);
-    const gaitNum =
-      g.locomotion === 'slither'
-        ? 0
-        : g.locomotion === 'stride'
-          ? 1
-          : g.locomotion === 'hover'
-            ? 2
-            : g.locomotion === 'hop'
-              ? 3
-              : 4;
-    inst.set([time * 3.2, 2.5, gaitNum, callPulse], 28);
-    inst.set([0, 0, 0, g.iridescence], 32);
+    const inst = packPreviewInstance(g, time * 3.2, 2.5, callPulse);
     this.gpu.device.queue.writeBuffer(this.instanceBuffer, 0, inst);
 
     const encoder = this.gpu.device.createCommandEncoder();
@@ -1327,5 +1592,205 @@ export class SpecimenPreviewRenderer {
     this.instanceBuffer.destroy();
     this.vertexBuffer?.destroy();
     this.indexBuffer?.destroy();
+  }
+}
+
+interface StudioCellGpu {
+  genome: CreatureGenome;
+  radius: number;
+  centerY: number;
+  vertexBuffer: GPUBuffer;
+  indexBuffer: GPUBuffer;
+  indexCount: number;
+  frameUniformBuffer: GPUBuffer;
+  frameBindGroup: GPUBindGroup;
+  instanceBuffer: GPUBuffer;
+  instanceBindGroup: GPUBindGroup;
+}
+
+/** Multi-viewport WebGPU turntable grid for side-by-side procedural creature inspection. */
+export class CreatureStudioRenderer {
+  private gpu: GpuContext;
+  private canvas: HTMLCanvasElement;
+  private context: GPUCanvasContext;
+  private frameLayout: GPUBindGroupLayout;
+  private storageReadLayout: GPUBindGroupLayout;
+  private pipeline: GPURenderPipeline;
+  private depthTexture!: GPUTexture;
+  private width = 1;
+  private height = 1;
+  private cells: StudioCellGpu[] = [];
+
+  constructor(gpu: GpuContext, canvas: HTMLCanvasElement) {
+    this.gpu = gpu;
+    this.canvas = canvas;
+    const ctx = canvas.getContext('webgpu');
+    if (!ctx) throw new Error('Could not initialize studio WebGPU context.');
+    this.context = ctx;
+    this.context.configure({
+      device: gpu.device,
+      format: gpu.format,
+      alphaMode: 'premultiplied',
+    });
+
+    const { device, format } = gpu;
+    this.frameLayout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    });
+    this.storageReadLayout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'read-only-storage' },
+        },
+      ],
+    });
+    const layout = device.createPipelineLayout({
+      bindGroupLayouts: [this.frameLayout, this.storageReadLayout],
+    });
+    this.pipeline = createCreatureRenderPipeline(device, format, layout);
+    this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
+  }
+
+  resize(clientWidth: number, clientHeight: number): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.floor(clientWidth * dpr));
+    const h = Math.max(1, Math.floor(clientHeight * dpr));
+    if (w === this.width && h === this.height && this.depthTexture) return;
+    this.width = w;
+    this.height = h;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.depthTexture?.destroy();
+    this.depthTexture = this.gpu.device.createTexture({
+      size: [w, h],
+      format: 'depth24plus',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+  }
+
+  setSpecimens(items: Array<{ genome: CreatureGenome; mesh: ProceduralMesh }>): void {
+    for (const c of this.cells) {
+      c.vertexBuffer.destroy();
+      c.indexBuffer.destroy();
+      c.frameUniformBuffer.destroy();
+      c.instanceBuffer.destroy();
+    }
+    const { device } = this.gpu;
+    this.cells = items.map(({ genome, mesh }) => {
+      const frameUniformBuffer = device.createBuffer({
+        size: 176,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      const instanceBuffer = device.createBuffer({
+        size: 144,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      return {
+        genome,
+        radius: mesh.radius,
+        centerY: mesh.centerY,
+        vertexBuffer: createVertexBuffer(device, mesh.vertices),
+        indexBuffer: createIndexBuffer(device, mesh.indices),
+        indexCount: mesh.indexCount,
+        frameUniformBuffer,
+        frameBindGroup: device.createBindGroup({
+          layout: this.frameLayout,
+          entries: [{ binding: 0, resource: { buffer: frameUniformBuffer } }],
+        }),
+        instanceBuffer,
+        instanceBindGroup: device.createBindGroup({
+          layout: this.storageReadLayout,
+          entries: [{ binding: 0, resource: { buffer: instanceBuffer } }],
+        }),
+      };
+    });
+  }
+
+  renderGrid(cols: number, rows: number, orbitYaw: number, orbitPitch: number, time: number, animSpeed: number): void {
+    if (this.cells.length === 0) return;
+    const cellW = Math.floor(this.width / cols);
+    const cellH = Math.floor(this.height / rows);
+    if (cellW < 2 || cellH < 2) return;
+    const aspect = cellW / cellH;
+
+    for (let idx = 0; idx < this.cells.length && idx < cols * rows; idx++) {
+      const cell = this.cells[idx];
+      const yaw = orbitYaw + (idx % 2 === 0 ? 0.35 : -0.35);
+      const dist = Math.max(2.5, cell.radius * 3.15);
+      const camX = Math.sin(yaw) * Math.cos(orbitPitch) * dist;
+      const camY = cell.centerY + Math.sin(orbitPitch) * dist + 0.12;
+      const camZ = Math.cos(yaw) * Math.cos(orbitPitch) * dist;
+
+      const proj = mat4.perspective((40 * Math.PI) / 180, aspect, 0.1, 55);
+      const view = mat4.lookAt([camX, camY, camZ], [0, cell.centerY, 0], [0, 1, 0]);
+      const viewProj = mat4.multiply(proj, view);
+      const invViewProj = mat4.inverse(viewProj);
+
+      const frameData = new Float32Array(44);
+      frameData.set(viewProj, 0);
+      frameData.set(invViewProj, 16);
+      frameData.set([camX, camY, camZ, time], 32);
+      frameData.set([0.55, 0.72, 0.42, 0.25], 36);
+      frameData.set([0.05, 0.08, 0.12, 0.0], 40);
+      this.gpu.device.queue.writeBuffer(cell.frameUniformBuffer, 0, frameData);
+
+      const inst = packPreviewInstance(cell.genome, time * (1.8 + animSpeed * 1.1) + idx * 0.7, animSpeed, 0);
+      this.gpu.device.queue.writeBuffer(cell.instanceBuffer, 0, inst);
+    }
+
+    const encoder = this.gpu.device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: this.context.getCurrentTexture().createView(),
+          clearValue: { r: 0.05, g: 0.08, b: 0.12, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+      depthStencilAttachment: {
+        view: this.depthTexture.createView(),
+        depthClearValue: 1.0,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+      },
+    });
+    pass.setPipeline(this.pipeline);
+
+    for (let idx = 0; idx < this.cells.length && idx < cols * rows; idx++) {
+      const cell = this.cells[idx];
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x = col * cellW;
+      const y = row * cellH;
+      pass.setViewport(x, y, cellW, cellH, 0, 1);
+      pass.setScissorRect(x, y, cellW, cellH);
+      pass.setBindGroup(0, cell.frameBindGroup);
+      pass.setBindGroup(1, cell.instanceBindGroup);
+      pass.setVertexBuffer(0, cell.vertexBuffer);
+      pass.setIndexBuffer(cell.indexBuffer, 'uint16');
+      pass.drawIndexed(cell.indexCount, 1);
+    }
+
+    pass.end();
+    this.gpu.device.queue.submit([encoder.finish()]);
+  }
+
+  destroy(): void {
+    for (const c of this.cells) {
+      c.vertexBuffer.destroy();
+      c.indexBuffer.destroy();
+      c.frameUniformBuffer.destroy();
+      c.instanceBuffer.destroy();
+    }
+    this.depthTexture?.destroy();
   }
 }
