@@ -85,9 +85,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let caveStone = mix(vec3<f32>(0.10, 0.12, 0.16), vec3<f32>(0.24, 0.26, 0.33), strata);
   albedo = mix(albedo, caveStone, caveFactor * 0.9);
 
-  // Subtle bioluminescence in tidal shallows, spore meadow, basalt veins, and cave walls
+  // Subtle bioluminescence in tidal shallows, deepening abyssal trenches, hadal vents, spore meadow, basalt veins, and cave walls
   let vein = smoothstep(0.84, 0.94, 1.0 - abs(vnoise(in.worldPos.xz * 0.24 + in.worldPos.y * 0.14) - 0.5) * 2.0);
-  let tidalGlow = vec3<f32>(0.12, 0.92, 0.85) * wTidal * smoothstep(1.5, -0.5, h) * (0.18 + 0.12 * sin(t * 1.4 + in.worldPos.x * 0.2));
+  let abyssMask = smoothstep(-8.0, -26.0, h);
+  let hadalMask = smoothstep(-24.0, -60.0, h);
+  let ventSpots = smoothstep(0.68, 0.88, vnoise(in.worldPos.xz * 0.19 - vec2<f32>(0.0, t * 0.04)));
+  albedo = mix(albedo, mix(vec3<f32>(0.025, 0.045, 0.095), vec3<f32>(0.07, 0.11, 0.19), grain), abyssMask * 0.88);
+  albedo = mix(albedo, vec3<f32>(0.012, 0.018, 0.042), hadalMask * 0.72);
+  let tidalGlow = vec3<f32>(0.12, 0.92, 0.85) * wTidal * smoothstep(1.5, -0.5, h) * (1.0 - abyssMask * 0.85) * (0.18 + 0.12 * sin(t * 1.4 + in.worldPos.x * 0.2));
+  let abyssPulse = 0.65 + 0.35 * sin(t * 1.3 + in.worldPos.z * 0.14 + in.worldPos.x * 0.11);
+  let abyssGlow = vec3<f32>(0.08, 0.72, 1.0) * abyssMask * vein * abyssPulse;
+  let hadalGlow = (vec3<f32>(0.24, 0.96, 0.86) * vein + vec3<f32>(0.48, 0.28, 1.0) * ventSpots * 0.65) * hadalMask * (0.75 + 0.45 * abyssPulse);
   let meadowGlow = vec3<f32>(0.35, 0.95, 0.52) * wMeadow * sporeSpots * 0.26;
   let basaltGlow = vec3<f32>(0.38, 0.55, 1.0) * wBasalt * vein * 0.42;
   let caveGlow = vec3<f32>(0.16, 0.82, 0.94) * caveFactor * vein * 0.68;
@@ -95,13 +103,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   // Lighting (caves block direct sun while keeping crisp rock shape readability)
   let sun = normalize(frame.sunDir.xyz);
   let dayFactor = smoothstep(-0.12, 0.28, sun.y);
-  let ndl = max(dot(n, sun), 0.0) * (1.0 - caveFactor * 0.88);
+  let waterLightAtten = clamp(exp(min(0.0, h) * 0.045), 0.10, 1.0);
+  let ndl = max(dot(n, sun), 0.0) * (1.0 - caveFactor * 0.88) * waterLightAtten;
   let hemi = 0.5 + 0.5 * n.y;
   let caveAmbient = vec3<f32>(0.10, 0.14, 0.22) * caveFactor * (0.45 + 0.55 * abs(n.y));
-  let ambient = mix(vec3<f32>(0.07, 0.10, 0.18), vec3<f32>(0.24, 0.32, 0.40), dayFactor) * hemi + caveAmbient;
+  let ambient = mix(vec3<f32>(0.07, 0.10, 0.18), vec3<f32>(0.24, 0.32, 0.40), dayFactor) * hemi * mix(1.0, 0.32, hadalMask * 0.65 + abyssMask * 0.35) + caveAmbient;
   let sunLight = mix(vec3<f32>(0.18, 0.24, 0.42), vec3<f32>(1.0, 0.94, 0.82), dayFactor) * ndl;
 
-  let emissive = (tidalGlow + meadowGlow + basaltGlow) * (1.25 - dayFactor * 0.75) + caveGlow;
+  let emissive = (tidalGlow + meadowGlow + basaltGlow) * (1.25 - dayFactor * 0.75) + abyssGlow + hadalGlow + caveGlow;
   var lit = albedo * (ambient + sunLight * 0.92) + emissive;
 
   // Underwater caustics on exposed seabed (faded inside roofed underwater caves)
@@ -114,8 +123,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   // Atmospheric or underwater distance fog
   let dist = length(in.worldPos - frame.cameraPos.xyz);
   let underwaterCam = frame.cameraPos.y < 0.0;
-  let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
-  let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+  let abyssDepth = clamp(-frame.cameraPos.y / 36.0, 0.0, 1.0);
+  let hadalDepth = clamp((-frame.cameraPos.y - 26.0) / 36.0, 0.0, 1.0);
+  let uwFogCol = mix(mix(vec3<f32>(0.03, 0.23, 0.31), vec3<f32>(0.008, 0.055, 0.12), abyssDepth), vec3<f32>(0.004, 0.015, 0.048), hadalDepth);
+  let fogCol = select(frame.fogColor.rgb, uwFogCol, underwaterCam);
+  let fogDensity = select(frame.fogColor.w, mix(0.027, 0.022, hadalDepth), underwaterCam);
   let fog = 1.0 - exp(-dist * fogDensity);
   lit = mix(lit, fogCol, clamp(fog, 0.0, 1.0));
 

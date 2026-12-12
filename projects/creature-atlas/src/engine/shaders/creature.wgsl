@@ -337,17 +337,20 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     specBoost = 0.22;
     emissive = activeGlow * (enraged * 0.25);
   } else if (pType == 3) {
-    emissive = activeGlow * patternMask * (0.28 + 0.38 * (1.0 - dayFactor) + inst.animParams.w * 0.35);
+    let deepBio = smoothstep(-6.0, -48.0, in.worldPos.y);
+    emissive = activeGlow * patternMask * (0.28 + 0.38 * (1.0 - dayFactor) + inst.animParams.w * 0.35 + deepBio * 0.95);
   } else {
-    emissive = activeGlow * (inst.animParams.w * 0.12 + enraged * 0.16);
+    let deepBio = smoothstep(-6.0, -48.0, in.worldPos.y);
+    emissive = activeGlow * (inst.animParams.w * 0.12 + enraged * 0.16 + patternMask * deepBio * 0.78);
   }
 
   // Wrap-diffuse lighting softens harsh polygon facets for fur & organic hide
   let rawNdl = dot(n, sun);
   let wrapNdl = max(0.0, (rawNdl + 0.25) / 1.25);
   let hemi = 0.5 + 0.5 * n.y;
-  let ambient = mix(vec3<f32>(0.14, 0.18, 0.27), vec3<f32>(0.36, 0.41, 0.48), dayFactor) * hemi;
-  let sunLight = mix(vec3<f32>(0.25, 0.34, 0.55), vec3<f32>(1.0, 0.95, 0.88), dayFactor) * wrapNdl;
+  let waterLightAtten = clamp(exp(min(0.0, in.worldPos.y) * 0.038), 0.14, 1.0);
+  let ambient = mix(vec3<f32>(0.14, 0.18, 0.27), vec3<f32>(0.36, 0.41, 0.48), dayFactor) * hemi * waterLightAtten;
+  let sunLight = mix(vec3<f32>(0.25, 0.34, 0.55), vec3<f32>(1.0, 0.95, 0.88), dayFactor) * wrapNdl * waterLightAtten;
   let rim = pow(max(0.0001, 1.0 - max(dot(viewDir, n), 0.0)), 3.0);
 
   // Specular highlights (strong glossy catchlight on wet eyes/noses, gentle velvet fur sheen on mammals)
@@ -361,7 +364,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     albedo * (ambient + sunLight + furSheen) +
     vec3<f32>(1.0, 0.98, 0.95) * spec +
     emissive +
-    activeGlow * rim * (0.14 + enraged * 0.42) +
+    activeGlow * rim * (0.14 + enraged * 0.42 + smoothstep(-8.0, -52.0, in.worldPos.y) * 0.65) +
     iridShift * rim * iridescence * 0.48;
 
   // Underwater caustics on submerged creatures
@@ -383,8 +386,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   if (frame.fogColor.w > 0.0) {
     let dist = length(in.worldPos - frame.cameraPos.xyz);
     let underwaterCam = frame.cameraPos.y < 0.0;
-    let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
-    let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+    let abyssDepth = clamp(-frame.cameraPos.y / 36.0, 0.0, 1.0);
+    let hadalDepth = clamp((-frame.cameraPos.y - 26.0) / 36.0, 0.0, 1.0);
+    let uwFogCol = mix(mix(vec3<f32>(0.03, 0.23, 0.31), vec3<f32>(0.008, 0.055, 0.12), abyssDepth), vec3<f32>(0.004, 0.015, 0.048), hadalDepth);
+    let fogCol = select(frame.fogColor.rgb, uwFogCol, underwaterCam);
+    let fogDensity = select(frame.fogColor.w, mix(0.027, 0.022, hadalDepth), underwaterCam);
     let fog = 1.0 - exp(-dist * fogDensity);
     col = mix(col, fogCol, clamp(fog, 0.0, 1.0));
   }

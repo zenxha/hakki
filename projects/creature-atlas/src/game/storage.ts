@@ -33,8 +33,8 @@ export function rehydrateCreatureGenome(
     raw?.habitat === 'aquatic' ||
     raw?.bodyPlan === 'jelly' ||
     raw?.bodyPlan === 'ray' ||
-    raw?.bodyPlan === 'leviathan';
-
+    raw?.bodyPlan === 'leviathan' ||
+    raw?.bodyPlan === 'benthic';
   const base = generateSpeciesFromSeed(seed, biome, aquatic, Boolean(raw?.isGargantuan), raw?.bodyPlan === 'anomaly');
   if (!raw || typeof raw !== 'object') return base;
 

@@ -65,9 +65,8 @@ export function buildTerrainChunk(
     }
   }
 
-
-  // Extend Y floor deep enough beneath deep ocean beds for underwater sea caves
-  const minBand = minH < WATER_LEVEL - 3.5 ? Math.max(-36, minH - 18) : Math.min(minH, WATER_LEVEL - 4) - 4;
+  // Extend Y floor deep enough beneath extreme hadal trenches for underwater sea caves
+  const minBand = minH < WATER_LEVEL - 3.5 ? Math.max(-116, minH - 18) : Math.min(minH, WATER_LEVEL - 4) - 4;
   const yFloor = Math.floor(minBand / cellY) * cellY;
   const yCeil = Math.ceil((maxH + 4) / cellY) * cellY;
   const nyCorners = Math.max(4, Math.round((yCeil - yFloor) / cellY) + 1);

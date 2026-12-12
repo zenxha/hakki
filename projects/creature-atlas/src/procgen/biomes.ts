@@ -87,9 +87,20 @@ export function sampleTerrain(x: number, z: number, seed: number): TerrainSample
     height = height * (1 - blend * 0.65) + terrace * (blend * 0.65);
   }
 
-  // Deepen sea basins for rich underwater reefs & trenches
+  // Deepen sea basins into coastal shelves -> deep reefs -> abyssal basins -> extreme hadal chasms
   if (height < 0) {
     height *= 1.85;
+    if (height < -3.5) {
+      const deepFactor = smoothstep01(-3.5, -14.5, height);
+      const abyssNoise = ridged2D(x * 0.0018 - 6.4, z * 0.0018 + 3.9, seed + 509, 3);
+      const trench = Math.pow(Math.max(0, 1.0 - abyssNoise), 2.0);
+      height -= deepFactor * (11.0 + trench * 19.0);
+
+      // Select hadal sinkholes and deep ocean chasms plunging down to ~-75m..-88m
+      const hadalRegion = smoothstep01(0.14, 0.52, fbm2D(x * 0.0009 + 9.1, z * 0.0009 - 4.7, seed + 613, 2));
+      const hadalCleft = Math.pow(Math.max(0, 1.0 - ridged2D(x * 0.0023 + 2.3, z * 0.0023 - 8.1, seed + 739, 3)), 2.2);
+      height -= deepFactor * hadalRegion * (14.0 + hadalCleft * 34.0);
+    }
   }
 
   let biome: BiomeId = 'meadow';
@@ -131,10 +142,10 @@ export function sampleTerrainDensityFromHeight(
 
   // --- Underwater sea caves & grottoes in deeper ocean regions ---
   if (surfaceH < WATER_LEVEL - 3.5) {
-    if (y > surfaceH + 0.5 || y < surfaceH - 20.0 || y < -34.0) return base;
+    if (y > surfaceH + 0.5 || y < surfaceH - 20.0) return base;
     const seaDepthMask = smoothstep01(WATER_LEVEL - 3.5, WATER_LEVEL - 7.5, surfaceH);
-    const bedFloorSeal = smoothstep01(Math.max(-34.0, surfaceH - 18.5), Math.max(-29.0, surfaceH - 13.5), y);
-    if (bedFloorSeal <= 0) return Math.max(base, Math.max(-33.5, surfaceH - 17.5) - y);
+    const bedFloorSeal = smoothstep01(surfaceH - 18.5, surfaceH - 13.5, y);
+    if (bedFloorSeal <= 0) return Math.max(base, surfaceH - 17.5 - y);
 
     const roofDepth = surfaceH - y;
     const seaMouthN = precomputedMouth ?? fbm2D(x * 0.017, z * 0.017, seed + 2503, 2);

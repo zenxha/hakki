@@ -83,10 +83,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   // Beer-Lambert shallow-to-deep absorption
   let shallowCol = vec3<f32>(0.11, 0.58, 0.60);
-  let midCol = vec3<f32>(0.04, 0.29, 0.40);
-  let deepCol = vec3<f32>(0.015, 0.09, 0.17);
-  let depthFac = clamp(in.depth / 8.5, 0.0, 1.0);
-  let baseWater = mix(shallowCol, mix(midCol, deepCol, smoothstep(0.25, 1.0, depthFac)), smoothstep(0.0, 0.45, depthFac));
+  let midCol = vec3<f32>(0.035, 0.27, 0.39);
+  let deepCol = vec3<f32>(0.005, 0.025, 0.075);
+  let depthFac = clamp(in.depth / 34.0, 0.0, 1.0);
+  let baseWater = mix(shallowCol, mix(midCol, deepCol, smoothstep(0.22, 1.0, depthFac)), smoothstep(0.0, 0.42, depthFac));
 
   // Subsurface sun scatter through wave crests
   let sss = pow(max(0.0001, dot(-viewDir, sun + vec3<f32>(0.0, 0.25, 0.0))), 3.5) * in.waveCrest * dayFactor;
@@ -110,8 +110,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   var col = mix(baseWater * (0.42 + 0.58 * dayFactor) + sssCol, skyRefl, fresnel * 0.78) + sunCol * spec * 1.35;
   col = mix(col, foamCol, clamp(foamMask * 0.82, 0.0, 1.0));
 
-  let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
-  let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+  let abyssDepth = clamp(-frame.cameraPos.y / 36.0, 0.0, 1.0);
+  let hadalDepth = clamp((-frame.cameraPos.y - 26.0) / 36.0, 0.0, 1.0);
+  let uwFogCol = mix(mix(vec3<f32>(0.03, 0.23, 0.31), vec3<f32>(0.008, 0.055, 0.12), abyssDepth), vec3<f32>(0.004, 0.015, 0.048), hadalDepth);
+  let fogCol = select(frame.fogColor.rgb, uwFogCol, underwaterCam);
+  let fogDensity = select(frame.fogColor.w, mix(0.027, 0.022, hadalDepth), underwaterCam);
   let fog = 1.0 - exp(-dist * fogDensity);
   col = mix(col, fogCol, clamp(fog, 0.0, 1.0));
 

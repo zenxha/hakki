@@ -11,7 +11,8 @@ export type BodyPlan =
   | 'leviathan'
   | 'ray'
   | 'jelly'
-  | 'colossus';
+  | 'colossus'
+  | 'benthic';
 
 export type Locomotion = 'slither' | 'stride' | 'hover' | 'hop' | 'swim';
 export type Temperament = 'skittish' | 'curious' | 'territorial' | 'serene' | '???';
@@ -152,6 +153,7 @@ const SUFFIXES: Record<BodyPlan, string[]> = {
   ray: ['ray', 'skate', 'mantle', 'fluke', 'ribbon', 'wing'],
   jelly: ['medusa', 'bell', 'drifter', 'lantern', 'plume', 'bloom'],
   colossus: ['goliath', 'sauropod', 'titan', 'boulder', 'walker', 'bastion'],
+  benthic: ['crawler', 'crab', 'isopod', 'skuttler', 'trilobe', 'urchin', 'lurker'],
 };
 
 const LATIN_ROOTS = [
@@ -276,11 +278,12 @@ export function generateRegionalSpecies(
   regionX: number,
   regionZ: number,
   slot: number,
-  options: { aquatic?: boolean; gargantuan?: boolean; anomaly?: boolean } = {},
+  options: { aquatic?: boolean; gargantuan?: boolean; anomaly?: boolean; abyssTier?: 0 | 1 | 2 } = {},
 ): CreatureGenome {
   const aquatic = Boolean(options.aquatic);
   const isGargantuan = Boolean(options.gargantuan);
   const isAnomaly = Boolean(options.anomaly);
+  const abyssTier = options.abyssTier ?? 0;
   const biomeSalt =
     biome === 'tidal' ? 101 : biome === 'meadow' ? 202 : biome === 'forest' ? 303 : biome === 'canyon' ? 404 : 505;
   const rx = Math.imul(regionX | 0, 73856093);
@@ -293,10 +296,11 @@ export function generateRegionalSpecies(
       Math.imul(slot + 1, 97531) ^
       (aquatic ? 0x55aa55aa : 0) ^
       (isGargantuan ? 0xdeadbeef : 0) ^
-      (isAnomaly ? 0x7a11f00d : 0)) >>>
+      (isAnomaly ? 0x7a11f00d : 0) ^
+      Math.imul(abyssTier, 0x3c6ef372)) >>>
     0;
 
-  return generateSpeciesFromSeed(seed, biome, aquatic, isGargantuan, isAnomaly);
+  return generateSpeciesFromSeed(seed, biome, aquatic, isGargantuan, isAnomaly, abyssTier);
 }
 
 /** Generate a completely self-contained species directly from an arbitrary seed. */
@@ -306,6 +310,7 @@ export function generateSpeciesFromSeed(
   aquatic = false,
   isGargantuan = false,
   forceAnomaly = false,
+  abyssTier: 0 | 1 | 2 = 0,
 ): CreatureGenome {
   const rng = createRng(seed >>> 0);
   const habitat: Habitat = aquatic ? 'aquatic' : biome === 'tidal' ? 'amphibious' : 'terrestrial';
@@ -315,21 +320,24 @@ export function generateSpeciesFromSeed(
     ? 'anomaly'
     : isGargantuan
       ? aquatic
-        ? pick(rng, ['leviathan', 'jelly', 'ray'] as const)
+        ? pick(rng, ['leviathan', 'jelly', 'ray', 'serpent'] as const)
         : pick(rng, ['colossus', 'glider', 'serpent'] as const)
       : aquatic
-        ? pick(rng, ['leviathan', 'ray', 'serpent', 'jelly'] as const)
+        ? pick(rng, ['leviathan', 'ray', 'serpent', 'jelly', 'benthic', 'benthic', 'walker', 'bounder', 'glider'] as const)
         : pick(rng, ['walker', 'walker', 'walker', 'bounder', 'glider', 'serpent', 'jelly', 'colossus', 'humanoid'] as const);
   const isHumanoid = bodyPlan === 'humanoid';
 
   const isCrawlerType = bodyPlan === 'walker' || bodyPlan === 'bounder' || bodyPlan === 'colossus';
+  const isBenthic = aquatic && !isGargantuan && (bodyPlan === 'benthic' || bodyPlan === 'walker' || bodyPlan === 'bounder');
 
   const coatType: CoatType = isAnomaly
     ? 'hide'
     : pick(
         rng,
         aquatic
-          ? (['scales', 'hide', 'chitin'] as const)
+          ? isBenthic
+            ? (['chitin', 'chitin', 'scales', 'hide'] as const)
+            : (['scales', 'hide', 'chitin'] as const)
           : bodyPlan === 'jelly'
             ? (['hide'] as const)
             : (['fur', 'hide', 'scales', 'chitin'] as const),
@@ -339,7 +347,9 @@ export function generateSpeciesFromSeed(
     isAnomaly || isHumanoid
       ? 'stride'
       : aquatic
-        ? 'swim'
+        ? isBenthic
+          ? pick(rng, coatType === 'chitin' ? (['stride', 'stride', 'hop'] as const) : (['stride', 'hop', 'slither'] as const))
+          : 'swim'
         : bodyPlan === 'serpent'
           ? 'slither'
           : bodyPlan === 'glider' || bodyPlan === 'jelly'
@@ -372,7 +382,13 @@ export function generateSpeciesFromSeed(
     : isHumanoid
       ? range(rng, 1.35, 2.15)
       : isGargantuan
-        ? range(rng, 4.8, 7.6)
+        ? aquatic
+          ? abyssTier >= 2
+            ? range(rng, 8.6, 13.8)
+            : abyssTier === 1
+              ? range(rng, 6.4, 9.8)
+              : range(rng, 5.4, 8.2)
+          : range(rng, 4.8, 7.6)
         : range(rng, 0.45, 2.25);
   const maxHp = isAnomaly
     ? Math.round(240 + size * 80)
@@ -395,7 +411,9 @@ export function generateSpeciesFromSeed(
         ? range(rng, 1.75, 2.95)
         : bodyPlan === 'jelly'
           ? range(rng, 0.65, 1.1)
-          : range(rng, 0.72, 1.78);
+          : isBenthic
+            ? range(rng, 0.68, 1.38)
+            : range(rng, 0.72, 1.78);
 
   const widthRatio = isAnomaly
     ? range(rng, 0.44, 0.58)
@@ -405,7 +423,9 @@ export function generateSpeciesFromSeed(
         ? range(rng, 0.9, 1.85)
         : bodyPlan === 'serpent' || bodyPlan === 'leviathan'
           ? range(rng, 0.26, 0.62)
-          : range(rng, 0.34, 1.25);
+          : isBenthic
+            ? range(rng, 0.72, 1.55)
+            : range(rng, 0.34, 1.25);
 
   const heightRatio = isAnomaly
     ? range(rng, 0.58, 0.72)
@@ -413,7 +433,9 @@ export function generateSpeciesFromSeed(
       ? range(rng, 0.48, 0.72)
       : bodyPlan === 'ray'
         ? range(rng, 0.2, 0.44)
-        : range(rng, 0.28, 1.15);
+        : isBenthic
+          ? range(rng, 0.24, 0.64)
+          : range(rng, 0.28, 1.15);
 
   const rearMass = isAnomaly
     ? range(rng, 0.48, 0.62)
@@ -439,6 +461,8 @@ export function generateSpeciesFromSeed(
     limbPairs = pick(rng, [1, 1, 2]);
   } else if (bodyPlan === 'jelly') {
     limbPairs = intRange(rng, 3, 5);
+  } else if (isBenthic) {
+    limbPairs = locomotion === 'slither' ? 0 : pick(rng, [2, 3, 3, 4]);
   } else if (aquatic || bodyPlan === 'serpent') {
     limbPairs = 0;
   } else if (bodyPlan === 'glider') {
@@ -466,7 +490,7 @@ export function generateSpeciesFromSeed(
     : isHumanoid
       ? range(rng, 0.12, 0.24)
       : bodyPlan === 'serpent' || aquatic
-        ? range(rng, 0.04, 0.12)
+        ? range(rng, 0.04, 0.24)
         : range(rng, 0.06, 0.28);
   const neckRise = isAnomaly
     ? 0.22
@@ -507,7 +531,9 @@ export function generateSpeciesFromSeed(
     ? 'column'
     : isHumanoid
       ? pick(rng, ['hock', 'column'] as const)
-      : pick(rng, ['hock', 'column', 'splayed', 'curved']);
+      : isBenthic
+        ? pick(rng, ['splayed', 'curved', 'splayed', 'hock'] as const)
+        : pick(rng, ['hock', 'column', 'splayed', 'curved']);
   const limbLength =
     limbPairs === 0
       ? 0
@@ -539,15 +565,19 @@ export function generateSpeciesFromSeed(
           ? range(rng, 0.15, 0.24)
           : range(rng, 0.055, 0.17)) * legMultiTrim;
   const foreHindScale = limbPairs > 1 ? range(rng, 0.58, 1.32) : 1.0;
-  const hasArms = isAnomaly || isHumanoid;
-  const armLength = isAnomaly ? range(rng, 0.84, 1.08) : isHumanoid ? range(rng, 0.78, 1.18) : 0;
+  const hasArms = isAnomaly || isHumanoid || (isBenthic && rng() < 0.42);
+  const armLength = isAnomaly ? range(rng, 0.84, 1.08) : isHumanoid ? range(rng, 0.78, 1.18) : hasArms ? range(rng, 0.62, 1.05) : 0;
 
   const finWingSize =
     isAnomaly
       ? 0
       : bodyPlan === 'glider' || bodyPlan === 'ray'
         ? range(rng, 0.95, 1.85)
-        : aquatic && bodyPlan !== 'jelly'
+        : isBenthic
+          ? rng() < 0.25
+            ? range(rng, 0.25, 0.58)
+            : 0
+          : aquatic && bodyPlan !== 'jelly'
           ? range(rng, 0.45, 1.2)
           : bodyPlan !== 'jelly' && !isHumanoid && rng() < 0.24
             ? range(rng, 0.35, 1.05)
@@ -565,7 +595,7 @@ export function generateSpeciesFromSeed(
   const crestCount = crestSize > 0 ? intRange(rng, 2, 7) : 0;
   const crestTilt = range(rng, -0.35, 0.32);
 
-  const hornCount = !isAnomaly && !aquatic && rng() < 0.42 ? intRange(rng, 1, 3) : 0;
+  const hornCount = !isAnomaly && bodyPlan !== 'jelly' && rng() < (aquatic ? 0.34 : 0.42) ? intRange(rng, 1, 3) : 0;
   const hornLength = range(rng, 0.24, 0.92);
   const hornForwardSweep = range(rng, -0.38, 0.45);
   const hornSpread = range(rng, 0.55, 1.85);
@@ -584,7 +614,7 @@ export function generateSpeciesFromSeed(
           : range(rng, 0.2, 0.48);
   const pinnaSweep = range(rng, -0.58, 0.12);
 
-  const tailLength = !isAnomaly && !isHumanoid && isCrawlerType && rng() < 0.78 ? range(rng, 0.18, 0.98) : 0;
+  const tailLength = !isAnomaly && !isHumanoid && (isCrawlerType || isBenthic) && locomotion !== 'swim' && rng() < 0.72 ? range(rng, 0.18, 0.98) : 0;
   const tailBushiness = range(rng, 0.15, 0.92);
   const tailArch = range(rng, -0.22, 0.32);
   const tailTaper = range(rng, 0.08, 0.45);
@@ -650,7 +680,11 @@ export function generateSpeciesFromSeed(
         : coatType === 'chitin' || coatType === 'scales' || aquatic
           ? range(rng, 0.22, 0.92)
           : range(rng, 0.04, 0.5);
-  const patternType = isAnomaly ? 2 : intRange(rng, 0, 3);
+  const patternType = isAnomaly
+    ? 2
+    : aquatic && (abyssTier >= 2 || (abyssTier === 1 && rng() < 0.72) || (isGargantuan && rng() < 0.8))
+      ? 3
+      : intRange(rng, 0, 3);
   const patternScale = range(rng, 2.0, 11.5);
 
   let hoverHeight = 0;

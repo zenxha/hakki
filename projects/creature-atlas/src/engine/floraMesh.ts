@@ -14,8 +14,10 @@ import { buildTreeGeometries } from './treeMeshes';
 // 6: coral cluster, 7: underwater kelp/sea plant,
 // 8..17: trees from treeMeshes.ts (willow, corkscrew pine, parasol acacia, bottle baobab, stilt mangrove,
 // antler tree, bellcap drifter, pagoda tree, halo tree, tree fern)
-export const ALL_FLORA_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17] as const;
+// 18: sea anemone / tube-sponge colony, 19: lacy sea fan / deep crinoid plume
+export const ALL_FLORA_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] as const;
 export type FloraKind = (typeof ALL_FLORA_KINDS)[number];
+export type LandFloraKind = Exclude<FloraKind, 6 | 7 | 18 | 19>;
 
 export const LANTERN_WILLOW = 8;
 export const CORKSCREW_PINE = 9;
@@ -205,6 +207,50 @@ export function createFloraMeshes(device: GPUDevice): Record<FloraKind, FloraMes
     buildBranchSegment(kelpV, kelpI, -ox * 0.6, 2.2 * hScale, oz * 1.8, 0.11, ox * 0.8, 3.2 * hScale, -oz * 0.5, 0.02, 4, 0.7, 1.0);
   }
 
+  // 18: Tube-Sponge / Sea Anemone Colony (flared fluted tubes + bioluminescent polyp rims)
+  const spongeV: number[] = [];
+  const spongeI: number[] = [];
+  const tubeCount = 6;
+  for (let t = 0; t < tubeCount; t++) {
+    const ang = (t / tubeCount) * Math.PI * 2 + 0.25;
+    const isCenter = t === 0;
+    const ox = isCenter ? 0 : Math.cos(ang) * 0.28;
+    const oz = isCenter ? 0 : Math.sin(ang) * 0.28;
+    const hTube = isCenter ? 1.85 : 1.05 + (t % 3) * 0.28;
+    const midX = ox * 1.45;
+    const midZ = oz * 1.45;
+    buildBranchSegment(spongeV, spongeI, ox * 0.5, 0, oz * 0.5, 0.14, midX, hTube * 0.58, midZ, 0.21, 6, 0.12, 0.58);
+    buildBranchSegment(spongeV, spongeI, midX, hTube * 0.58, midZ, 0.21, ox * 1.65, hTube, oz * 1.65, 0.25, 6, 0.58, 1.05);
+  }
+
+  // 19: Lacy Sea Fan / Deep Crinoid Plume (wide fan of branching feathery plumes)
+  const fanV: number[] = [];
+  const fanI: number[] = [];
+  buildBranchSegment(fanV, fanI, 0, 0, 0, 0.14, 0, 0.65, 0, 0.1, 5, 0.08, 0.42);
+  const fanRibs = [-1.0, -0.5, 0.0, 0.5, 1.0];
+  for (const rib of fanRibs) {
+    const mx = rib * 0.68;
+    const my = 1.48 - Math.abs(rib) * 0.24;
+    const mz = Math.abs(rib) * 0.14;
+    buildBranchSegment(fanV, fanI, 0, 0.6, 0, 0.09, mx, my, mz, 0.06, 5, 0.42, 0.78);
+    buildBranchSegment(fanV, fanI, mx, my, mz, 0.06, mx * 1.42, my + 0.68, mz * 1.3, 0.025, 4, 0.78, 1.1);
+    buildBranchSegment(
+      fanV,
+      fanI,
+      mx * 0.85,
+      my - 0.12,
+      mz,
+      0.05,
+      mx * 1.2 + (rib >= 0 ? 0.18 : -0.18),
+      my + 0.42,
+      mz - 0.12,
+      0.02,
+      4,
+      0.65,
+      1.05,
+    );
+  }
+
   const make = (v: number[], i: number[]): FloraMeshAsset => ({
     vertexBuffer: createVertexBuffer(device, new Float32Array(v)),
     indexBuffer: createIndexBuffer(device, new Uint16Array(i)),
@@ -231,6 +277,8 @@ export function createFloraMeshes(device: GPUDevice): Record<FloraKind, FloraMes
     15: make(trees[15].vertices, trees[15].indices),
     16: make(trees[16].vertices, trees[16].indices),
     17: make(trees[17].vertices, trees[17].indices),
+    18: make(spongeV, spongeI),
+    19: make(fanV, fanI),
   };
 }
 
@@ -251,7 +299,7 @@ interface FloraStyle {
   sizeY: [number, number];
 }
 
-const FLORA_STYLES: Record<Exclude<FloraKind, 6 | 7>, FloraStyle> = {
+const FLORA_STYLES: Record<LandFloraKind, FloraStyle> = {
   0: {
     palette: [[0.32, 0.92, 0.62], [0.76, 0.45, 0.96], [0.96, 0.58, 0.48], [0.36, 0.84, 0.96]],
     glow: 0.85,
@@ -301,7 +349,7 @@ const FLORA_STYLES: Record<Exclude<FloraKind, 6 | 7>, FloraStyle> = {
 };
 
 interface FloraNiche {
-  kind: Exclude<FloraKind, 6 | 7>;
+  kind: LandFloraKind;
   /** Home biome affinities plus subtle neighboring biome spillover for ecotone diversity. */
   biomes: Partial<Record<BiomeId, number>>;
   idealMoisture: number;
@@ -486,12 +534,12 @@ function selectNicheFlora(
   s: { height: number; moisture: number; heat: number; biome: BiomeId },
   standField: number,
   canopyDensity: number,
-): Exclude<FloraKind, 6 | 7> {
+): LandFloraKind {
   // Smooth Gaussian grove density shifts between open groundcover glades and forested canopy stands
   const canopyBoost = Math.max(0.18, Math.min(1.65, 0.85 + canopyDensity * 0.95));
   const wantsCanopy = rng() < Math.min(0.88, BIOME_CANOPY_RATE[s.biome] * canopyBoost);
 
-  const candidates: Array<{ kind: Exclude<FloraKind, 6 | 7>; weight: number }> = [];
+  const candidates: Array<{ kind: LandFloraKind; weight: number }> = [];
   let total = 0;
 
   for (const niche of FLORA_NICHES) {
@@ -529,6 +577,98 @@ function selectNicheFlora(
   return candidates[candidates.length - 1].kind;
 }
 
+type UnderwaterFloraKind = 6 | 7 | 18 | 19;
+
+const UNDERWATER_PALETTES: Record<UnderwaterFloraKind, Array<[number, number, number]>> = {
+  6: [
+    [0.95, 0.36, 0.56],
+    [0.98, 0.62, 0.25],
+    [0.64, 0.42, 0.96],
+    [0.24, 0.88, 0.84],
+    [0.95, 0.82, 0.34],
+  ],
+  7: [
+    [0.14, 0.78, 0.58],
+    [0.18, 0.86, 0.76],
+    [0.32, 0.68, 0.96],
+    [0.28, 0.88, 0.44],
+  ],
+  18: [
+    [0.32, 0.92, 0.96],
+    [0.96, 0.48, 0.76],
+    [0.58, 0.52, 1.0],
+    [0.28, 0.96, 0.68],
+  ],
+  19: [
+    [0.96, 0.52, 0.44],
+    [0.44, 0.78, 1.0],
+    [0.88, 0.56, 0.98],
+    [0.26, 0.92, 0.82],
+  ],
+};
+
+function placeUnderwaterFlora(
+  buckets: Record<FloraKind, number[]>,
+  rng: () => number,
+  wx: number,
+  wz: number,
+  height: number,
+  worldSeed: number,
+): void {
+  const patch = fbm2D(wx * 0.024, wz * 0.024, worldSeed + 881, 2);
+  if (patch < -0.34) return;
+  if (sampleTerrainDensityFromHeight(wx, height - 0.5, wz, height, worldSeed) <= 0) return;
+
+  const waterDepth = WATER_LEVEL - height;
+  const zoneWave = fbm2D(wx * 0.036 + 2.1, wz * 0.036 - 1.7, worldSeed + 1451, 2);
+  const r = rng();
+
+  let kind: UnderwaterFloraKind = 6;
+  if (waterDepth > 2.4 && zoneWave > -0.05 && waterDepth < 26.0 && r < 0.56) {
+    kind = 7;
+  } else if (waterDepth > 14.0) {
+    kind = r < 0.44 ? 18 : r < 0.78 ? 19 : 6;
+  } else if (r < 0.36) {
+    kind = 6;
+  } else if (r < 0.66) {
+    kind = 19;
+  } else if (r < 0.86) {
+    kind = 18;
+  } else if (waterDepth > 2.0) {
+    kind = 7;
+  }
+
+  const maxKelpScaleY = Math.max(0.55, Math.min(3.15, (waterDepth - 0.45) / 2.8));
+  const hadalScaleBoost = waterDepth > 32.0 ? 1.0 + Math.min(0.65, (waterDepth - 32.0) * 0.018) : 1.0;
+  const scaleXZ =
+    (kind === 19 ? 0.72 + rng() * 0.95 : kind === 18 ? 0.62 + rng() * 0.88 : 0.68 + rng() * 0.92) * hadalScaleBoost;
+  const scaleY =
+    kind === 7
+      ? (0.68 + rng() * 0.88) * maxKelpScaleY
+      : (kind === 18 || kind === 19 ? 0.72 + rng() * 1.15 : 0.65 + rng() * 1.25) * hadalScaleBoost;
+
+  const palette = UNDERWATER_PALETTES[kind];
+  const baseCol = palette[Math.floor(rng() * palette.length)];
+  const color = jitterColor(rng, baseCol, 0.24);
+  const deepGlowBoost = Math.min(1.45, Math.max(0, (waterDepth - 10.0) * 0.028));
+  const glow = (kind === 7 ? 0.55 : kind === 18 ? 0.92 : kind === 19 ? 0.78 : 0.72) + deepGlowBoost;
+
+  buckets[kind].push(
+    wx,
+    height - 0.14,
+    wz,
+    scaleXZ,
+    color[0],
+    color[1],
+    color[2],
+    glow,
+    rng() * Math.PI * 2,
+    rng() * 10,
+    kind,
+    scaleY,
+  );
+}
+
 export function generateChunkFlora(cx: number, cz: number, worldSeed: number): ChunkFloraBuckets {
   const seed = Math.floor(hash2D(cx, cz, worldSeed + 4099) * 0xffffffff);
   const rng = createRng(seed);
@@ -537,63 +677,32 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
   const originX = cx * CHUNK_SIZE;
   const originZ = cz * CHUNK_SIZE;
 
+  let anyUnderwater = false;
+  for (let gz = 0; gz <= 2 && !anyUnderwater; gz++) {
+    for (let gx = 0; gx <= 2 && !anyUnderwater; gx++) {
+      if (sampleTerrain(originX + (gx * CHUNK_SIZE) / 2, originZ + (gz * CHUNK_SIZE) / 2, worldSeed).height < WATER_LEVEL - 0.4) {
+        anyUnderwater = true;
+      }
+    }
+  }
+
   for (let i = 0; i < 110; i++) {
     const wx = originX + rng() * CHUNK_SIZE;
     const wz = originZ + rng() * CHUNK_SIZE;
     const s = sampleTerrain(wx, wz, worldSeed);
 
-    if (s.height < WATER_LEVEL - 0.55) {
-      const patch = fbm2D(wx * 0.022, wz * 0.022, worldSeed + 881, 2);
-      if (patch < 0.02) continue;
-      if (sampleTerrainDensityFromHeight(wx, s.height - 0.5, wz, s.height, worldSeed) <= 0) continue;
-
-      const waterDepth = WATER_LEVEL - s.height;
-      const isKelp = waterDepth > 2.0 && rng() < 0.58;
-      const kind: FloraKind = isKelp ? 7 : 6;
-      const maxKelpScaleY = Math.max(0.55, Math.min(1.85, (waterDepth - 0.45) / 3.1));
-      const scaleXZ = 0.65 + rng() * 0.85;
-      const scaleY = isKelp ? (0.65 + rng() * 0.85) * maxKelpScaleY : 0.6 + rng() * 1.1;
-
-      const coralPalette: Array<[number, number, number]> = [
-        [0.95, 0.36, 0.56],
-        [0.98, 0.62, 0.25],
-        [0.64, 0.42, 0.96],
-        [0.24, 0.88, 0.84],
-        [0.95, 0.82, 0.34],
-      ];
-      const kelpPalette: Array<[number, number, number]> = [
-        [0.14, 0.78, 0.58],
-        [0.18, 0.86, 0.76],
-        [0.32, 0.68, 0.96],
-        [0.28, 0.88, 0.44],
-      ];
-      const baseCol = isKelp
-        ? kelpPalette[Math.floor(rng() * kelpPalette.length)]
-        : coralPalette[Math.floor(rng() * coralPalette.length)];
-      const color = jitterColor(rng, baseCol, 0.26);
-      const glow = isKelp ? 0.55 : 0.72;
-
-      buckets[kind].push(
-        wx,
-        s.height - 0.12,
-        wz,
-        scaleXZ,
-        color[0],
-        color[1],
-        color[2],
-        glow,
-        rng() * Math.PI * 2,
-        rng() * 10,
-        kind,
-        scaleY,
-      );
+    if (s.height < WATER_LEVEL - 0.45) {
+      anyUnderwater = true;
+      placeUnderwaterFlora(buckets, rng, wx, wz, s.height, worldSeed);
       continue;
     }
 
+    // Skip open cave mouths so trees & plants stay rooted on solid terrain
     if (sampleTerrainDensityFromHeight(wx, s.height - 0.65, wz, s.height, worldSeed) <= 0) {
       continue;
     }
 
+    // Spatial stand field (~170m groves) + clearing density mask + harmonized stand tint
     const standField = Math.max(-1, Math.min(1, fbm2D(wx * 0.0058, wz * 0.0058, worldSeed + 1709, 2) * 1.45));
     const canopyDensity = fbm2D(wx * 0.011 + 3.7, wz * 0.011 - 2.4, worldSeed + 2311, 2);
     const tintWave = Math.max(0, Math.min(0.999, fbm2D(wx * 0.013 - 1.9, wz * 0.013 + 4.2, worldSeed + 3191, 2) * 0.5 + 0.5));
@@ -605,6 +714,7 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
     const baseColor = style.palette[palIdx];
     const glow = style.glow;
 
+    // Trees stay closely scaled within their grove; small ground flora keeps looser variation
     const uniformSize = style.sizeXZ[0] + rng() * (style.sizeXZ[1] - style.sizeXZ[0]);
     const isTree = kind === 3 || kind >= 8;
     const scaleXZ = isTree ? uniformSize * (0.92 + rng() * 0.16) : uniformSize;
@@ -627,6 +737,18 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
       kind,
       scaleY,
     );
+  }
+
+  // Dedicated denser underwater reef, kelp-forest & abyssal sponge pass when chunk has water
+  if (anyUnderwater) {
+    for (let i = 0; i < 165; i++) {
+      const wx = originX + rng() * CHUNK_SIZE;
+      const wz = originZ + rng() * CHUNK_SIZE;
+      const s = sampleTerrain(wx, wz, worldSeed);
+      if (s.height < WATER_LEVEL - 0.45) {
+        placeUnderwaterFlora(buckets, rng, wx, wz, s.height, worldSeed);
+      }
+    }
   }
 
   return floraRecord((kind) => new Float32Array(buckets[kind]));

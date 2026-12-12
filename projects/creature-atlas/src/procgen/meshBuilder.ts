@@ -1196,7 +1196,8 @@ export function buildCreatureMesh(genome: CreatureGenome): ProceduralMesh {
   }
 
   // 7. Aquatic caudal tail fluke
-  if (genome.habitat === 'aquatic') {
+  // 7. Aquatic caudal tail fluke (for swimmers; benthic crawlers use articulated tails when present)
+  if (genome.habitat === 'aquatic' && (genome.locomotion === 'swim' || genome.bodyPlan === 'leviathan' || genome.bodyPlan === 'ray' || genome.bodyPlan === 'serpent')) {
     const tailZ = -halfLen;
     const flukeLen = 0.68 * s;
     const flukeSpan = 0.62 * s;

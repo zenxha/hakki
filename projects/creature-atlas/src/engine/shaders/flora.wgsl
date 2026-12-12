@@ -25,6 +25,8 @@ fn swayAmpFor(kind: f32) -> f32 {
   switch kindId(kind) {
     case 6u: { amp = 0.0; }    // coral
     case 7u: { amp = 0.30; }   // kelp
+    case 18u: { amp = 0.12; }  // sea anemone / tube sponge
+    case 19u: { amp = 0.22; }  // sea fan plume
     case 8u: { amp = 0.16; }   // lantern willow strands
     case 14u: { amp = 0.14; }  // bellcap tendrils
     case 17u: { amp = 0.10; }  // tree fern fronds
@@ -38,6 +40,8 @@ fn swayFreqFor(kind: f32) -> f32 {
   var freq = 1.4;
   switch kindId(kind) {
     case 7u: { freq = 1.85; }
+    case 18u: { freq = 1.45; }
+    case 19u: { freq = 1.65; }
     case 14u: { freq = 0.9; }
     case 8u: { freq = 1.1; }
     default: {}
@@ -149,7 +153,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   } else if (kind < 0.5 && in.tipMask < 0.45) {
     // Pale mushroom stalk
     baseCol = mix(vec3<f32>(0.68, 0.72, 0.66), inst.colorGlow.rgb, 0.35);
-  } else if (kind > 7.5) {
+  } else if (kind > 7.5 && kind < 17.5) {
     // Trees 8..17: bark below tip 0.3 blends into living tissue above it.
     let id = kindId(kind);
     let streak = vnoise(vec2<f32>(atan2(in.normal.z, in.normal.x) * 3.0, in.worldPos.y * 0.6));
@@ -174,11 +178,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let ambient = mix(vec3<f32>(0.10, 0.14, 0.22), vec3<f32>(0.28, 0.34, 0.42), dayFactor);
-  let litBase = baseCol * (ambient + ndl * 0.85);
-  let night = 1.3 - dayFactor * 0.65;
+  let waterLightAtten = clamp(exp(min(0.0, in.worldPos.y) * 0.042), 0.12, 1.0);
+  let ambient = mix(vec3<f32>(0.10, 0.14, 0.22), vec3<f32>(0.28, 0.34, 0.42), dayFactor) * waterLightAtten;
+  let litBase = baseCol * (ambient + ndl * 0.85 * waterLightAtten);
+  let night = max(1.3 - dayFactor * 0.65, smoothstep(-3.0, -34.0, in.worldPos.y) * 1.85);
   var glowMask = in.tipMask;
-  if (kind > 7.5) {
+  if (kind > 7.5 && kind < 17.5) {
     // Bark stays dark; pods pulse slowly, each tree on its own phase.
     glowMask = max(0.0, in.tipMask - 0.25) * 1.2;
     if (in.tipMask > 1.05) {
@@ -195,8 +200,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   }
   let dist = length(in.worldPos - frame.cameraPos.xyz);
   let underwaterCam = frame.cameraPos.y < 0.0;
-  let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
-  let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+  let abyssDepth = clamp(-frame.cameraPos.y / 36.0, 0.0, 1.0);
+  let hadalDepth = clamp((-frame.cameraPos.y - 26.0) / 36.0, 0.0, 1.0);
+  let uwFogCol = mix(mix(vec3<f32>(0.03, 0.23, 0.31), vec3<f32>(0.008, 0.055, 0.12), abyssDepth), vec3<f32>(0.004, 0.015, 0.048), hadalDepth);
+  let fogCol = select(frame.fogColor.rgb, uwFogCol, underwaterCam);
+  let fogDensity = select(frame.fogColor.w, mix(0.027, 0.022, hadalDepth), underwaterCam);
   let fog = 1.0 - exp(-dist * fogDensity);
   col = mix(col, fogCol, clamp(fog, 0.0, 1.0));
   return vec4<f32>(col, 1.0);

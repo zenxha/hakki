@@ -85,8 +85,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   let dist = length(in.worldPos - frame.cameraPos.xyz);
   let underwaterCam = frame.cameraPos.y < 0.0;
-  let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
-  let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+  let abyssDepth = clamp(-frame.cameraPos.y / 36.0, 0.0, 1.0);
+  let hadalDepth = clamp((-frame.cameraPos.y - 26.0) / 36.0, 0.0, 1.0);
+  let uwFogCol = mix(mix(vec3<f32>(0.03, 0.23, 0.31), vec3<f32>(0.008, 0.055, 0.12), abyssDepth), vec3<f32>(0.004, 0.015, 0.048), hadalDepth);
+  let fogCol = select(frame.fogColor.rgb, uwFogCol, underwaterCam);
+  let fogDensity = select(frame.fogColor.w, mix(0.027, 0.022, hadalDepth), underwaterCam);
   let fog = 1.0 - exp(-dist * fogDensity);
   col = mix(col, fogCol, clamp(fog, 0.0, 1.0));
 
