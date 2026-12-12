@@ -67,6 +67,6 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let fx = fxList[in.instIdx];
   let viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
-  let rim = 0.45 + 0.55 * pow(1.0 - abs(dot(viewDir, normalize(in.worldNormal))), 1.5);
+  let rim = 0.45 + 0.55 * pow(max(0.0001, 1.0 - abs(dot(viewDir, normalize(in.worldNormal)))), 1.5);
   return vec4<f32>(fx.colorAlpha.rgb * (1.1 + rim * 0.7), fx.colorAlpha.w * rim);
 }

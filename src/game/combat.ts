@@ -8,7 +8,6 @@ export interface WeaponDef {
   id: WeaponId;
   slot: number;
   name: string;
-  shortDesc: string;
   cooldown: number;
   accent: string;
 }
@@ -17,32 +16,28 @@ export const WEAPONS: WeaponDef[] = [
   {
     id: 'magnifier',
     slot: 1,
-    name: 'Bio-Magnifier',
-    shortDesc: 'Hold E/Click to scan · Right-Click zoom',
+    name: 'Identify',
     cooldown: 0.1,
     accent: '#38e8d6',
   },
   {
     id: 'sword',
     slot: 2,
-    name: 'Arc Blade',
-    shortDesc: 'Fast melee cleave & stagger',
+    name: 'Sword',
     cooldown: 0.36,
     accent: '#60a5fa',
   },
   {
     id: 'shotgun',
     slot: 3,
-    name: 'Scatter Cannon',
-    shortDesc: '7-pellet close-range blast',
+    name: 'Shotgun',
     cooldown: 0.72,
     accent: '#fbbf24',
   },
   {
     id: 'bazooka',
     slot: 4,
-    name: 'Nova Launcher',
-    shortDesc: 'High-impact explosive warhead',
+    name: 'RPG',
     cooldown: 1.25,
     accent: '#fb7185',
   },
@@ -86,14 +81,14 @@ export interface FireFeedback {
   shake: number;
   lungeX: number;
   lungeZ: number;
-  alertTitle?: string;
-  alertDetail?: string;
 }
 
 export class CombatManager {
   projectiles: Projectile[] = [];
   fx: FxParticle[] = [];
   cooldownTimer = 0;
+  swingAnim = 0;
+  recoilAnim = 0;
 
   fireWeapon(
     weapon: WeaponId,
@@ -108,9 +103,9 @@ export class CombatManager {
 
     if (weapon === 'sword') {
       this.cooldownTimer = 0.36;
+      this.swingAnim = 1.0;
       bioSynth.playSwordSlash();
 
-      // Spawn sweeping slash arc in front of player
       this.fx.push({
         x: origin[0] + dir[0] * 1.9,
         y: origin[1] + dir[1] * 1.9 - 0.15,
@@ -132,9 +127,6 @@ export class CombatManager {
       });
 
       let hitCount = 0;
-      let reactionInfo: FireFeedback['alertDetail'] = undefined;
-      let reactionTitle: FireFeedback['alertTitle'] = undefined;
-
       for (const c of sim.creatures) {
         if (c.dead) continue;
         const dx = c.x - origin[0];
@@ -147,12 +139,8 @@ export class CombatManager {
         if (dot < 0.35) continue;
 
         hitCount++;
-        const res = sim.damageCreature(c.uid, 40, [dir[0] * 11, 5.5, dir[2] * 11], time);
+        sim.damageCreature(c.uid, 40, [dir[0] * 11, 5.5, dir[2] * 11], time);
         this.spawnHitSparks(c.x, c.y, c.z, 0.45, 0.88, 1.0, 6);
-        if (res && res.reaction !== 'fleeing') {
-          reactionTitle = res.reaction === 'killed' ? `Defeated ${res.creature.genome.commonName}` : `${res.creature.genome.commonName} Enraged!`;
-          reactionInfo = res.reaction === 'enraged' ? 'It is charging!' : 'Bio-matter dispersed';
-        }
       }
 
       if (hitCount > 0) bioSynth.playHitImpact(false);
@@ -162,16 +150,14 @@ export class CombatManager {
         shake: hitCount > 0 ? 0.25 : 0.08,
         lungeX: dir[0] * 3.8,
         lungeZ: dir[2] * 3.8,
-        alertTitle: reactionTitle,
-        alertDetail: reactionInfo,
       };
     }
 
     if (weapon === 'shotgun') {
       this.cooldownTimer = 0.72;
+      this.recoilAnim = 1.0;
       bioSynth.playShotgunBlast();
 
-      // Muzzle flash burst
       this.fx.push({
         x: origin[0] + dir[0] * 1.1,
         y: origin[1] + dir[1] * 1.1 - 0.12,
@@ -192,7 +178,6 @@ export class CombatManager {
         shapeKind: 0,
       });
 
-      // Right & up basis for spread cone
       const rx = -Math.cos(yaw);
       const rz = Math.sin(yaw);
       const ux = -Math.sin(yaw) * Math.sin(pitch);
@@ -229,6 +214,7 @@ export class CombatManager {
 
     if (weapon === 'bazooka') {
       this.cooldownTimer = 1.25;
+      this.recoilAnim = 1.0;
       bioSynth.playBazookaLaunch();
 
       this.projectiles.push({
@@ -287,13 +273,11 @@ export class CombatManager {
     z: number,
     sim: EcosystemSim,
     time: number,
-    onAlert?: (title: string, detail: string) => void,
     onShake?: (amount: number) => void,
   ): void {
     bioSynth.playExplosion();
     onShake?.(0.9);
 
-    // Expanding fiery shockwave dome
     this.fx.push({
       x,
       y,
@@ -314,7 +298,6 @@ export class CombatManager {
       shapeKind: 0,
     });
 
-    // Inner white-hot core flash
     this.fx.push({
       x,
       y,
@@ -348,37 +331,27 @@ export class CombatManager {
 
       const falloff = 1 - dist / blastRadius;
       const invD = 1 / Math.max(0.5, dist);
-      const impulseMag = (16 + falloff * 18);
-      const res = sim.damageCreature(
+      const impulseMag = 16 + falloff * 18;
+      sim.damageCreature(
         c.uid,
         35 + falloff * 110,
         [dx * invD * impulseMag, 6.5 + falloff * 8.5, dz * invD * impulseMag],
         time,
       );
-      if (res?.reaction === 'enraged') {
-        onAlert?.(`${res.creature.genome.commonName} Enraged!`, 'Survived blast and is charging!');
-      } else if (res?.reaction === 'killed') {
-        onAlert?.(`Defeated ${res.creature.genome.commonName}`, 'Direct blast impact');
-      }
     }
   }
 
-  update(
-    dt: number,
-    sim: EcosystemSim,
-    time: number,
-    onAlert?: (title: string, detail: string) => void,
-    onShake?: (amount: number) => void,
-  ): void {
+  update(dt: number, sim: EcosystemSim, time: number, onShake?: (amount: number) => void): void {
     this.cooldownTimer = Math.max(0, this.cooldownTimer - dt);
+    this.swingAnim = Math.max(0, this.swingAnim - dt * 3.8);
+    this.recoilAnim = Math.max(0, this.recoilAnim - dt * 4.5);
 
-    // Update projectiles
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.life -= dt;
       if (p.life <= 0) {
         if (p.kind === 'rocket') {
-          this.triggerExplosion(p.x, p.y, p.z, sim, time, onAlert, onShake);
+          this.triggerExplosion(p.x, p.y, p.z, sim, time, onShake);
         }
         this.projectiles.splice(i, 1);
         continue;
@@ -386,7 +359,6 @@ export class CombatManager {
 
       if (p.kind === 'rocket') {
         p.vy -= 4.5 * dt;
-        // Rocket trail ember
         if (Math.random() < 0.7) {
           this.fx.push({
             x: p.x,
@@ -414,7 +386,6 @@ export class CombatManager {
       const ny = p.y + p.vy * dt;
       const nz = p.z + p.vz * dt;
 
-      // Check creature collision along step
       let hitCreature = false;
       for (const c of sim.creatures) {
         if (c.dead) continue;
@@ -422,10 +393,10 @@ export class CombatManager {
         const d = Math.hypot(nx - c.x, ny - c.y, nz - c.z);
         if (d <= hitR) {
           if (p.kind === 'rocket') {
-            this.triggerExplosion(nx, ny, nz, sim, time, onAlert, onShake);
+            this.triggerExplosion(nx, ny, nz, sim, time, onShake);
           } else {
             const spd = Math.hypot(p.vx, p.vy, p.vz) || 1;
-            const res = sim.damageCreature(
+            sim.damageCreature(
               c.uid,
               p.damage,
               [(p.vx / spd) * 7.5, 3.0, (p.vz / spd) * 7.5],
@@ -433,11 +404,6 @@ export class CombatManager {
             );
             bioSynth.playHitImpact(true);
             this.spawnHitSparks(nx, ny, nz, 1.0, 0.85, 0.3, 4);
-            if (res?.reaction === 'enraged') {
-              onAlert?.(`${res.creature.genome.commonName} Enraged!`, 'Charging!');
-            } else if (res?.reaction === 'killed') {
-              onAlert?.(`Defeated ${res.creature.genome.commonName}`, 'Scatter impact');
-            }
           }
           hitCreature = true;
           break;
@@ -449,11 +415,10 @@ export class CombatManager {
         continue;
       }
 
-      // Check terrain collision
       const groundH = sampleTerrain(nx, nz, sim.worldSeed).height;
       if (ny <= groundH) {
         if (p.kind === 'rocket') {
-          this.triggerExplosion(nx, groundH + 0.2, nz, sim, time, onAlert, onShake);
+          this.triggerExplosion(nx, groundH + 0.2, nz, sim, time, onShake);
         } else {
           this.spawnHitSparks(nx, groundH + 0.1, nz, 1.0, 0.78, 0.35, 3);
         }
@@ -466,7 +431,6 @@ export class CombatManager {
       p.z = nz;
     }
 
-    // Update FX particles
     for (let i = this.fx.length - 1; i >= 0; i--) {
       const f = this.fx[i];
       f.life -= dt;

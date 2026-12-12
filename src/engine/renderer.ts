@@ -1,5 +1,5 @@
 import { mat4 } from 'wgpu-matrix';
-import type { CombatManager } from '../game/combat';
+import type { CombatManager, WeaponId } from '../game/combat';
 import type { EcosystemSim } from '../game/ecosystem';
 import type { CreatureGenome } from '../procgen/genome';
 import type { ProceduralMesh } from '../procgen/meshBuilder';
@@ -12,8 +12,10 @@ import skyWgsl from './shaders/sky.wgsl?raw';
 import sporesComputeWgsl from './shaders/sporesCompute.wgsl?raw';
 import sporesRenderWgsl from './shaders/sporesRender.wgsl?raw';
 import terrainWgsl from './shaders/terrain.wgsl?raw';
+import viewmodelWgsl from './shaders/viewmodel.wgsl?raw';
 import waterWgsl from './shaders/water.wgsl?raw';
 import { buildTerrainChunk, buildWaterPlane, CHUNK_SIZE, type TerrainChunkGpu } from './terrainMesh';
+import { createWeaponMeshes, type WeaponGpuMesh } from './weaponMeshes';
 
 const SPORE_COUNT = 2048;
 const MAX_INSTANCES_PER_SPECIES = 48;
@@ -77,8 +79,13 @@ export class WorldRenderer {
   private floraPipeline: GPURenderPipeline;
   readonly creaturePipeline: GPURenderPipeline;
   private fxPipeline: GPURenderPipeline;
+  private viewmodelPipeline: GPURenderPipeline;
   private sporesComputePipeline: GPUComputePipeline;
   private sporesRenderPipeline: GPURenderPipeline;
+
+  private viewmodelUniformBuffer: GPUBuffer;
+  private viewmodelBindGroup: GPUBindGroup;
+  private weaponMeshes: Partial<Record<WeaponId, WeaponGpuMesh>>;
 
   private fxVertexBuffer: GPUBuffer;
   private fxIndexBuffer: GPUBuffer;
@@ -395,6 +402,49 @@ export class WorldRenderer {
 
     this.floraMeshes = createFloraMeshes(device);
     this.waterMesh = buildWaterPlane(device, 190, 36);
+
+    // Held weapon viewmodel pipeline
+    const vmLayout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    });
+    const vmModule = device.createShaderModule({ code: viewmodelWgsl });
+    this.viewmodelPipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [vmLayout] }),
+      vertex: {
+        module: vmModule,
+        entryPoint: 'vs_main',
+        buffers: [
+          {
+            arrayStride: 40,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+              { shaderLocation: 2, offset: 24, format: 'float32x3' },
+              { shaderLocation: 3, offset: 36, format: 'float32' },
+            ],
+          },
+        ],
+      },
+      fragment: { module: vmModule, entryPoint: 'fs_main', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+    this.viewmodelUniformBuffer = device.createBuffer({
+      size: 96,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.viewmodelBindGroup = device.createBindGroup({
+      layout: vmLayout,
+      entries: [{ binding: 0, resource: { buffer: this.viewmodelUniformBuffer } }],
+    });
+    this.weaponMeshes = createWeaponMeshes(device);
+
     this.uploadSpeciesMeshes(sim);
     this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
   }
@@ -555,6 +605,8 @@ export class WorldRenderer {
     sim: EcosystemSim,
     fovDeg = 68,
     combat?: CombatManager,
+    activeWeapon: WeaponId = 'magnifier',
+    moveBob = 0,
   ): void {
     this.ensureChunksAround(camPos[0], camPos[2]);
 
@@ -846,6 +898,79 @@ export class WorldRenderer {
     rPass.draw(6, SPORE_COUNT);
 
     rPass.end();
+
+    // 3. Held weapon viewmodel pass (clean depth so weapons never clip terrain)
+    const weaponMesh = this.weaponMeshes[activeWeapon];
+    if (weaponMesh) {
+      const vmProj = mat4.perspective((56 * Math.PI) / 180, aspect, 0.04, 8);
+      const swing = combat?.swingAnim ?? 0;
+      const recoil = combat?.recoilAnim ?? 0;
+      const swayX = Math.sin(time * 2.2) * 0.007 + Math.sin(time * 8.5) * moveBob * 0.015;
+      const swayY = Math.cos(time * 4.4) * 0.005 + Math.abs(Math.cos(time * 8.5)) * moveBob * 0.014;
+
+      let tx = 0.32 + swayX;
+      let ty = -0.25 + swayY;
+      let tz = -0.5;
+      let rx = 0;
+      let ry = 0;
+      let rz = 0;
+
+      if (activeWeapon === 'sword') {
+        tx = 0.36 + swayX - swing * 0.32;
+        ty = -0.26 + swayY - swing * 0.08;
+        tz = -0.56 - swing * 0.14;
+        rx = -0.18 - swing * 1.15;
+        ry = 0.25 + swing * 1.45;
+        rz = 0.15 + swing * 0.85;
+      } else if (activeWeapon === 'shotgun') {
+        tx = 0.28 + swayX;
+        ty = -0.22 + swayY + recoil * 0.04;
+        tz = -0.44 + recoil * 0.14;
+        rx = recoil * 0.28;
+        ry = 0.06;
+      } else if (activeWeapon === 'bazooka') {
+        tx = 0.31 + swayX;
+        ty = -0.21 + swayY + recoil * 0.05;
+        tz = -0.34 + recoil * 0.18;
+        rx = recoil * 0.24;
+        ry = 0.05;
+      }
+
+      let vmModel = mat4.translation([tx, ty, tz]);
+      vmModel = mat4.multiply(vmModel, mat4.rotationY(ry));
+      vmModel = mat4.multiply(vmModel, mat4.rotationX(rx));
+      vmModel = mat4.multiply(vmModel, mat4.rotationZ(rz));
+      const mvp = mat4.multiply(vmProj, vmModel);
+
+      const vmData = new Float32Array(24);
+      vmData.set(mvp, 0);
+      vmData.set([0.4, 0.8, 0.3, camPos[1] < 0 ? 1 : 0], 16);
+      vmData.set([1.0, 0.72, 0.3, recoil * 0.8], 20);
+      this.gpu.device.queue.writeBuffer(this.viewmodelUniformBuffer, 0, vmData);
+
+      const vmPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: viewTex,
+            loadOp: 'load',
+            storeOp: 'store',
+          },
+        ],
+        depthStencilAttachment: {
+          view: this.depthTexture.createView(),
+          depthClearValue: 1.0,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'discard',
+        },
+      });
+      vmPass.setPipeline(this.viewmodelPipeline);
+      vmPass.setBindGroup(0, this.viewmodelBindGroup);
+      vmPass.setVertexBuffer(0, weaponMesh.vertexBuffer);
+      vmPass.setIndexBuffer(weaponMesh.indexBuffer, 'uint16');
+      vmPass.drawIndexed(weaponMesh.indexCount);
+      vmPass.end();
+    }
+
     this.gpu.device.queue.submit([encoder.finish()]);
   }
 
@@ -863,6 +988,11 @@ export class WorldRenderer {
   destroy(): void {
     this.depthTexture?.destroy();
     this.frameUniformBuffer.destroy();
+    this.viewmodelUniformBuffer.destroy();
+    for (const w of Object.values(this.weaponMeshes)) {
+      w?.vertexBuffer.destroy();
+      w?.indexBuffer.destroy();
+    }
     this.fxVertexBuffer.destroy();
     this.fxIndexBuffer.destroy();
     this.fxInstanceBuffer.destroy();

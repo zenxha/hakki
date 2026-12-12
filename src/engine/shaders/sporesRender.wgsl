@@ -18,6 +18,7 @@ struct ParticleOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) quadUv: vec2<f32>,
   @location(1) glow: vec3<f32>,
+  @location(2) fade: f32,
 };
 
 @vertex
@@ -33,24 +34,41 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
   let c = corners[vid];
   let p = particles[iid];
 
-  let clipCenter = frame.viewProj * vec4<f32>(p.pos.xyz, 1.0);
-  let pulse = 0.65 + 0.35 * sin(frame.cameraPos.w * 2.4 + p.pos.w);
-  let size = p.vel.w * pulse;
+  let toParticle = p.pos.xyz - frame.cameraPos.xyz;
+  let dist = length(toParticle);
 
   var out: ParticleOut;
-  out.clipPos = clipCenter + vec4<f32>(c.x * size * 0.14, c.y * size * 0.22, 0.0, 0.0);
+  if (dist < 1.2 || dist > 72.0) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.quadUv = c;
+    out.glow = vec3<f32>(0.0);
+    out.fade = 0.0;
+    return out;
+  }
+
+  let look = toParticle / dist;
+  let upHint = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(look.y) > 0.98);
+  let right = normalize(cross(upHint, look));
+  let up = cross(look, right);
+
+  let pulse = 0.65 + 0.35 * sin(frame.cameraPos.w * 2.4 + p.pos.w);
+  let worldSize = p.vel.w * pulse * 0.14;
+  let worldPos = p.pos.xyz + (right * c.x + up * c.y) * worldSize;
+
+  out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.quadUv = c;
   let hueShift = fract(p.pos.w * 0.15915);
   out.glow = mix(vec3<f32>(0.25, 0.95, 0.78), vec3<f32>(0.65, 0.72, 1.0), hueShift);
+  out.fade = smoothstep(1.2, 3.0, dist) * (1.0 - smoothstep(48.0, 72.0, dist));
   return out;
 }
 
 @fragment
 fn fs_main(in: ParticleOut) -> @location(0) vec4<f32> {
   let d = length(in.quadUv);
-  if (d > 1.0) {
+  if (d > 1.0 || in.fade <= 0.001) {
     discard;
   }
-  let alpha = pow(1.0 - d, 2.2) * 0.72;
+  let alpha = pow(max(0.0001, 1.0 - d), 2.2) * 0.72 * in.fade;
   return vec4<f32>(in.glow, alpha);
 }

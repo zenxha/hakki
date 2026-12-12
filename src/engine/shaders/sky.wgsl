@@ -43,7 +43,7 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     let up = clamp(rayDir.y, -1.0, 1.0);
     let abyss = vec3<f32>(0.01, 0.09, 0.15);
     let surfaceTint = vec3<f32>(0.05, 0.34, 0.42);
-    let rays = pow(max(0.0, up), 2.5) * (0.35 + 0.25 * sin(rayDir.x * 9.0 + frame.cameraPos.w * 1.4));
+    let rays = pow(max(0.0001, up), 2.5) * (0.35 + 0.25 * sin(rayDir.x * 9.0 + frame.cameraPos.w * 1.4));
     return vec4<f32>(mix(abyss, surfaceTint, up * 0.5 + 0.5) + vec3<f32>(0.18, 0.65, 0.72) * rays, 1.0);
   }
 
@@ -58,10 +58,10 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
   let zenith = mix(zenithNight, zenithDay, dayFactor);
 
   let horizon = frame.fogColor.rgb + vec3<f32>(0.24, 0.11, 0.04) * twilight;
-  let skyGrad = mix(horizon, zenith, pow(clamp(elevation, 0.0, 1.0), 0.55));
+  let skyGrad = mix(horizon, zenith, pow(clamp(elevation, 0.0001, 1.0), 0.55));
 
   // Sun disc and corona
-  let sunCos = max(dot(rayDir, sun), 0.0);
+  let sunCos = max(dot(rayDir, sun), 0.0001);
   let corona = pow(sunCos, 10.0) * (0.28 + 0.35 * twilight);
   let disc = smoothstep(0.9982, 0.9994, sunCos) * 2.2;
   let sunCol = mix(vec3<f32>(1.0, 0.52, 0.25), vec3<f32>(1.0, 0.95, 0.84), dayFactor);

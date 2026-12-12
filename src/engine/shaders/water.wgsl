@@ -35,17 +35,20 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let n = normalize(vec3<f32>(rx, 1.0, rz));
 
   let sun = normalize(frame.sunDir.xyz);
-  let fresnel = pow(1.0 - max(dot(viewDir, n), 0.0), 3.0);
+  let fresnel = pow(max(0.0001, 1.0 - max(dot(viewDir, n), 0.0)), 3.0);
   let halfVec = normalize(sun + viewDir);
-  let spec = pow(max(dot(n, halfVec), 0.0), 96.0) * smoothstep(-0.1, 0.2, sun.y);
+  let spec = pow(max(dot(n, halfVec), 0.0001), 96.0) * smoothstep(-0.1, 0.2, sun.y);
 
   let deep = vec3<f32>(0.04, 0.24, 0.32);
   let shallow = vec3<f32>(0.10, 0.56, 0.58);
   var col = mix(deep, shallow, 0.4 + 0.35 * fresnel) + vec3<f32>(1.0, 0.95, 0.85) * spec * 0.9;
 
   let dist = length(in.worldPos - frame.cameraPos.xyz);
-  let fog = 1.0 - exp(-dist * frame.fogColor.w);
-  col = mix(col, frame.fogColor.rgb, clamp(fog, 0.0, 1.0));
+  let underwaterCam = frame.cameraPos.y < 0.0;
+  let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
+  let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+  let fog = 1.0 - exp(-dist * fogDensity);
+  col = mix(col, fogCol, clamp(fog, 0.0, 1.0));
 
   return vec4<f32>(col, 0.72 + fresnel * 0.2);
 }

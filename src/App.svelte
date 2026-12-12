@@ -133,8 +133,6 @@
     url.searchParams.delete('x');
     url.searchParams.delete('z');
     window.history.replaceState({}, '', url);
-
-    pushToast(`Entered World #${newSeed}`, 'New procedural biomes and species generated');
   }
 
   onMount(async () => {
@@ -295,7 +293,6 @@
             damageFlash = 1.0;
             screenShake = 0.65;
             bioSynth.playHitImpact(true);
-            pushToast(`Struck by ${hitEv.creatureName}!`, 'Use Arc Blade, Scatter Cannon, or Nova Launcher');
           },
         );
 
@@ -315,15 +312,9 @@
         }
 
         // Update combat projectiles & FX
-        combat.update(
-          dt,
-          ecosystem,
-          elapsed,
-          (title, detail) => pushToast(title, detail),
-          (amt) => {
-            screenShake = Math.min(1, screenShake + amt);
-          },
-        );
+        combat.update(dt, ecosystem, elapsed, (amt) => {
+          screenShake = Math.min(1, screenShake + amt);
+        });
         const curWeaponDef = WEAPONS.find((w) => w.id === activeWeapon);
         weaponCooldownFrac =
           curWeaponDef && curWeaponDef.cooldown > 0
@@ -345,9 +336,10 @@
 
         if (hit) {
           const c = hit.creature;
-          c.scanHighlight = activeWeapon === 'magnifier' ? 1.0 : 0.45;
+          const alreadyIdentified = Boolean(catalog[c.genome.id]);
+          c.scanHighlight = !alreadyIdentified && activeWeapon === 'magnifier' ? 1.0 : 0.3;
 
-          if (catalog[c.genome.id]) {
+          if (alreadyIdentified) {
             const obs = recordObservedBehavior(catalog, c.genome.id, c.behavior);
             if (obs.added) {
               catalog = obs.catalog;
@@ -359,7 +351,8 @@
           }
 
           const scanningInput =
-            keys.has('KeyE') || (activeWeapon === 'magnifier' && pointerLocked && mouseDownPrimary);
+            !alreadyIdentified &&
+            (keys.has('KeyE') || (activeWeapon === 'magnifier' && pointerLocked && mouseDownPrimary));
           if (scanningInput) {
             if (c.uid !== lastScanTargetUid) {
               lastScanTargetUid = c.uid;
@@ -382,12 +375,6 @@
                 pushToast(
                   `New Species Catalogued: ${c.genome.commonName}`,
                   `${c.genome.binomial} · ${c.behavior}`,
-                );
-              } else {
-                bioSynth.playCreatureCry(c.genome.vocal, 0.18);
-                pushToast(
-                  `Rescanned ${catalog[c.genome.id].customName || c.genome.commonName}`,
-                  res.newBehavior ? `Logged behavior: ${res.newBehavior}` : `Sighting #${catalog[c.genome.id].sightings}`,
                 );
               }
               c.callPulse = 1.0;
@@ -423,6 +410,7 @@
         const shakeX = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
         const shakeY = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
 
+        const moveBob = playerSpeed > 0 ? Math.min(1, playerSpeed / 10) : 0;
         worldRenderer.render(
           [playerPos.x, playerPos.y, playerPos.z],
           yaw + shakeX,
@@ -434,6 +422,8 @@
           ecosystem,
           fovDeg,
           combat,
+          activeWeapon,
+          moveBob,
         );
 
         rafId = requestAnimationFrame(tick);
@@ -471,9 +461,6 @@
       screenShake = Math.min(1, screenShake + fb.shake);
       velX += fb.lungeX;
       velZ += fb.lungeZ;
-      if (fb.alertTitle) {
-        pushToast(fb.alertTitle, fb.alertDetail ?? '');
-      }
     }
   }
 
@@ -504,9 +491,8 @@
     url.searchParams.set('z', String(Math.round(playerPos.z)));
     try {
       await navigator.clipboard.writeText(url.toString());
-      pushToast('Coordinate Link Copied', `Seed #${worldSeed} @ X:${Math.round(playerPos.x)}, Z:${Math.round(playerPos.z)}`);
     } catch {
-      pushToast('Share URL Updated', url.search);
+      // Clipboard blocked
     }
     window.history.replaceState({}, '', url);
   }

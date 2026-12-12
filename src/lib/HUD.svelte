@@ -172,7 +172,7 @@
           {#if known && targetEntry}
             <span>· {targetEntry.observedBehaviors.length}/{g.observableBehaviors.length}</span>
           {:else}
-            <span class="prompt">[E] Scan</span>
+            <span class="prompt">[E] Identify</span>
           {/if}
         </div>
       </div>
@@ -213,11 +213,9 @@
           class:active
           style="--w-accent: {weapon.accent}"
           onclick={() => onSelectWeapon(weapon.id)}
-          title={weapon.shortDesc}
         >
           <span class="slot-num mono">{weapon.slot}</span>
           <div class="slot-name">{weapon.name}</div>
-          <div class="slot-sub mono">{weapon.id === 'magnifier' ? 'Scan & Zoom' : weapon.id === 'sword' ? 'Melee' : weapon.id === 'shotgun' ? 'Spread' : 'Explosive'}</div>
           {#if active && weaponCooldownFrac > 0}
             <div class="cd-bar" style="width: {weaponCooldownFrac * 100}%"></div>
           {/if}
@@ -563,8 +561,8 @@
 
   .slot {
     position: relative;
-    min-width: 124px;
-    padding: 8px 12px;
+    min-width: 108px;
+    padding: 9px 14px;
     text-align: left;
     cursor: pointer;
     overflow: hidden;
@@ -591,15 +589,9 @@
   }
 
   .slot-name {
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 700;
     color: var(--text-main);
-  }
-
-  .slot-sub {
-    font-size: 10px;
-    color: var(--w-accent);
-    margin-top: 2px;
   }
 
   .cd-bar {

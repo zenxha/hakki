@@ -169,7 +169,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let hemi = 0.5 + 0.5 * n.y;
   let ambient = mix(vec3<f32>(0.12, 0.16, 0.25), vec3<f32>(0.32, 0.38, 0.46), dayFactor) * hemi;
   let sunLight = mix(vec3<f32>(0.25, 0.34, 0.55), vec3<f32>(1.0, 0.95, 0.88), dayFactor) * ndl;
-  let rim = pow(1.0 - max(dot(viewDir, n), 0.0), 3.2);
+  let rim = pow(max(0.0001, 1.0 - max(dot(viewDir, n), 0.0)), 3.2);
 
   var col = albedo * (ambient + sunLight) + emissive + activeGlow * rim * (0.28 + enraged * 0.55);
   col *= (1.0 - deadFade * 0.65);
