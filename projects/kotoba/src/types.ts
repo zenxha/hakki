@@ -201,7 +201,7 @@ export interface QuickDrawCard {
 
 export interface QuickDrawConfig {
   difficulty: Difficulty;
-  timerSeconds: number; // e.g. 12 / 10 / 8
+  timerSeconds: number;
   enWordBudget: number;
   jaCharBudget: number;
 }

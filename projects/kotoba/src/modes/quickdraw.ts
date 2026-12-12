@@ -17,19 +17,19 @@ import { getQuickDrawCards } from '../data/quickdraw-bank.ts';
 export const QUICKDRAW_CONFIGS: Record<Difficulty, QuickDrawConfig> = {
   easy: {
     difficulty: 'easy',
-    timerSeconds: 12,
+    timerSeconds: 60,
     enWordBudget: 5,
     jaCharBudget: 16,
   },
   medium: {
     difficulty: 'medium',
-    timerSeconds: 10,
+    timerSeconds: 60,
     enWordBudget: 4,
     jaCharBudget: 14,
   },
   hard: {
     difficulty: 'hard',
-    timerSeconds: 8,
+    timerSeconds: 60,
     enWordBudget: 4,
     jaCharBudget: 12,
   },

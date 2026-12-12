@@ -173,7 +173,7 @@ describe('Quick-Draw Nuance: timeout, compromise words, budget, scoring, and rev
     const exactSlow = await scoreQuickDrawAnswer(
       enCard,
       bullseyeTerm,
-      8500,
+      Math.round(cfg.timerSeconds * 1000 * 0.85),
       cfg,
       embedder,
       quickdrawEmb,
