@@ -1,0 +1,11 @@
+{
+  "title": "Ear",
+  "tagline": "Record or drop audio to extract polyphonic piano MIDI or tonic-relative chords (IV V iii vi).",
+  "kind": "web",
+  "status": "live",
+  "tags": ["audio", "dsp", "midi", "music-theory"],
+  "install": "npm ci",
+  "test": "npm run typecheck && npm test",
+  "build": "npm run build",
+  "dist": "dist"
+}
