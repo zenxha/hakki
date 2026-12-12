@@ -18,8 +18,6 @@ const STORAGE_KEY = 'railsense.prefs.v1';
 const mapEl = document.getElementById('map');
 const sheetEl = document.getElementById('sheet');
 const progressEl = document.getElementById('progress');
-const btnMode = document.getElementById('toggle-mode');
-const btnArea = document.getElementById('toggle-area');
 const btnTheme = document.getElementById('toggle-theme');
 
 function loadPrefs() {
@@ -27,12 +25,10 @@ function loadPrefs() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
     return {
-      mode: saved.mode === 'map' ? 'map' : 'blind',
-      area: saved.area === 'tokyo' ? 'tokyo' : 'central',
       theme: saved.theme === 'light' || saved.theme === 'dark' ? saved.theme : systemDark ? 'dark' : 'light',
     };
   } catch {
-    return { mode: 'blind', area: 'central', theme: systemDark ? 'dark' : 'light' };
+    return { theme: systemDark ? 'dark' : 'light' };
   }
 }
 
@@ -77,8 +73,6 @@ function applyTheme() {
   btnTheme.innerHTML = isDark ? SUN_ICON : MOON_ICON;
   btnTheme.title = isDark ? 'Switch to light theme' : 'Switch to dark theme';
   btnTheme.setAttribute('aria-label', btnTheme.title);
-  btnMode.textContent = state.prefs.mode === 'blind' ? 'Blind' : 'Map';
-  btnArea.textContent = state.prefs.area === 'central' ? 'Central' : 'Tokyo';
 }
 
 function currentStation() {
@@ -101,7 +95,7 @@ function nextRound() {
   }
 
   state.round = generateRound(state.ds, {
-    area: state.prefs.area,
+    area: 'central',
     excludePairs: state.seenPairs,
   });
   state.seenPairs.add(`${state.round.origin}->${state.round.dest}`);
@@ -216,7 +210,7 @@ function renderMap() {
   const revealed = state.result !== null;
 
   let selectableStops = null;
-  if (!revealed && state.prefs.mode === 'map' && state.selectedRailway !== null) {
+  if (!revealed && state.selectedRailway !== null) {
     const cur = currentStation();
     selectableStops = getStopsOnLine(state.ds, state.selectedRailway, cur).map((x) => x.station.i);
   }
@@ -224,7 +218,6 @@ function renderMap() {
   state.map.render({
     origin: state.round.origin,
     dest: state.round.dest,
-    mode: state.prefs.mode,
     revealed,
     activeRailway: !revealed ? state.selectedRailway : null,
     selectableStops,
@@ -289,7 +282,7 @@ function renderSetSummary() {
       <div class="summary-rows">${rowsHtml}</div>
     </div>
     <div class="sheet-foot">
-      <span class="muted">${state.prefs.area === 'central' ? 'Central' : 'Greater Tokyo'}</span>
+      <span></span>
       <button type="button" class="primary-btn" data-action="new-set">New set</button>
     </div>
   `;
@@ -528,19 +521,7 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Top bar toggles
-btnMode.addEventListener('click', () => {
-  state.prefs.mode = state.prefs.mode === 'blind' ? 'map' : 'blind';
-  savePrefs(state.prefs);
-  renderAll();
-});
-
-btnArea.addEventListener('click', () => {
-  state.prefs.area = state.prefs.area === 'central' ? 'tokyo' : 'central';
-  savePrefs(state.prefs);
-  startNewSet();
-});
-
+// Top bar theme toggle
 btnTheme.addEventListener('click', () => {
   state.prefs.theme = state.prefs.theme === 'dark' ? 'light' : 'dark';
   savePrefs(state.prefs);

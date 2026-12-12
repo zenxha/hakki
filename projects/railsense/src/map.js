@@ -101,6 +101,7 @@ export class RailMap {
         el('path', {
           d,
           class: 'context-track',
+          stroke: rail.color || '#888888',
           'data-railway': ri,
         })
       );
@@ -231,7 +232,6 @@ export class RailMap {
   render({
     origin,
     dest,
-    mode = 'blind',
     revealed = false,
     activeRailway = null,
     selectableStops = null,
@@ -244,36 +244,31 @@ export class RailMap {
     this.gOptimal.innerHTML = '';
     this.gPins.innerHTML = '';
 
-    this.svg.classList.toggle('is-blind', mode === 'blind' && !revealed);
+    this.svg.classList.toggle('is-revealed', revealed);
 
-    // Compute labeled pin set first so Map mode doesn't draw duplicate labels underneath pins
+    // Compute labeled pin set: always Origin & Destination, plus player/optimal transfers
     const labeled = new Set([origin, dest]);
+    for (const leg of playerLegs) {
+      labeled.add(leg.from);
+      labeled.add(leg.to);
+    }
     if (revealed) {
       for (const hop of optimalHops) {
         labeled.add(hop.from);
         labeled.add(hop.to);
       }
-      for (const leg of playerLegs) {
-        labeled.add(leg.from);
-        labeled.add(leg.to);
-      }
-    } else if (mode === 'map') {
-      for (const leg of playerLegs) {
-        labeled.add(leg.from);
-        labeled.add(leg.to);
+    }
+
+    // 1. Highlight active railway and its unlabeled clickable stops while picking
+    if (!revealed && activeRailway !== null) {
+      this.#drawRailwayFull(activeRailway);
+      if (selectableStops && selectableStops.length > 0) {
+        this.#drawSelectableStops(origin, dest, selectableStops);
       }
     }
 
-    // 1. In Map mode (before reveal), show subtle hub dots and highlight active railway
-    if (mode === 'map' && !revealed) {
-      if (activeRailway !== null) {
-        this.#drawRailwayFull(activeRailway);
-      }
-      this.#drawInteractiveHubs(origin, dest, selectableStops, labeled);
-    }
-
-    // 2. Player's route (shown in Map mode as they build, and always on Reveal)
-    if (playerLegs.length > 0 && (mode === 'map' || revealed)) {
+    // 2. Player's route (live as they build, and dashed on reveal when different from optimal)
+    if (playerLegs.length > 0) {
       const showDashed = revealed && optimalHops.length > 0;
       this.#drawLegList(this.gPlayer, playerLegs, {
         dashed: showDashed,
@@ -289,7 +284,7 @@ export class RailMap {
       });
     }
 
-    // 4. Pins & Labels: always Origin & Destination, plus transfer hubs on Reveal (or in Map mode)
+    // 4. Pins & Labels
     for (const sIdx of labeled) {
       const role =
         sIdx === origin ? 'origin' : sIdx === dest ? 'dest' : 'transfer';
@@ -321,48 +316,30 @@ export class RailMap {
     );
   }
 
-  #drawInteractiveHubs(origin, dest, selectableStops, labeled) {
-    const selectableSet = selectableStops ? new Set(selectableStops) : null;
+  #drawSelectableStops(origin, dest, selectableStops) {
     const frag = document.createDocumentFragment();
-
-    const pool = selectableSet
-      ? [...selectableSet]
-      : Array.from({ length: this.ds.nCandidates }, (_, i) => i);
-
-    for (const idx of pool) {
+    for (const idx of selectableStops) {
       if (idx === origin) continue;
       const s = this.ds.stations[idx];
       if (!s || s.dist_km > 32) continue;
       const [x, y] = project(s.lng, s.lat);
-      const isSelectable = selectableSet !== null;
       const g = el('g', {
-        class: isSelectable ? 'map-stop is-selectable' : 'map-stop',
+        class: 'map-stop is-selectable',
         'data-station': idx,
       });
       g.appendChild(
         el('circle', {
           cx: x.toFixed(1),
           cy: y.toFixed(1),
-          r: isSelectable ? (idx === dest ? 6 : 4.2) : 2.6,
+          r: idx === dest ? 6 : 3.8,
           class: 'map-stop-dot',
         })
       );
-      if (!labeled.has(idx) && (isSelectable || s.lines >= 4)) {
-        const label = el('text', {
-          x: (x + 6).toFixed(1),
-          y: (y + 3.5).toFixed(1),
-          class: 'map-stop-label',
-        });
-        label.textContent = s.ja;
-        g.appendChild(label);
-      }
-      if (isSelectable) {
-        g.addEventListener('click', (e) => {
-          if (this.dragMoved) return;
-          e.stopPropagation();
-          this.onStationClick(idx);
-        });
-      }
+      g.addEventListener('click', (e) => {
+        if (this.dragMoved) return;
+        e.stopPropagation();
+        this.onStationClick(idx);
+      });
       frag.appendChild(g);
     }
     this.gHubs.appendChild(frag);

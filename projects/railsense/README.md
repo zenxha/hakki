@@ -5,9 +5,8 @@ Tokyo train route drill — practice finding fast lines and transfers between st
 ## How it works
 
 - Given an origin and destination, build your route leg by leg: pick a line serving your current station, then choose where to get off (either the destination or a transfer hub).
-- **Blind** mode shows only faint, unlabeled tracks until you submit; **Map** mode exposes clickable stations and line geometry while you answer.
-- **Central** focuses on hubs within ~8 km of Tokyo Station; **Greater Tokyo** opens up the full 207-hub / 1,419-station network.
-- On submit, your route is scored in real weekday timetable minutes and drawn alongside the fastest route on the MLIT N02-25 Tokyo rail map.
+- The map shows Tokyo's rail lines in muted official colors with only your origin and destination labeled — like glancing at an unlabeled transit diagram — and lights up both your route and the fastest route on submit.
+- On submit, your route is scored in real weekday timetable minutes using `kaname`'s matrices and drawn alongside the fastest route on the MLIT N02-25 Tokyo rail map.
 
 ## Data & Attribution
 

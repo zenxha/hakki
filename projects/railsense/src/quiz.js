@@ -72,7 +72,7 @@ export function matchesStationQuery(station, rawQuery) {
  */
 export function generateRound(ds, { area = 'central', rng = Math.random, excludePairs = new Set() } = {}) {
   const isCentral = area === 'central';
-  const maxDist = isCentral ? 8.0 : 22.0;
+  const maxDist = isCentral ? 10.0 : 22.0;
   const minTime = isCentral ? 9 : 14;
   const maxTime = isCentral ? 42 : 65;
 
