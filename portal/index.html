@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>発揮 HAKKI — Open Lab &amp; Project Portal</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="hero">
+      <div class="brand-row">
+        <span class="kanji">発揮</span>
+        <span class="wordmark">HAKKI</span>
+        <span class="eyebrow">OPEN GROUP LAB &amp; POC ARCHIVE</span>
+      </div>
+      <p class="subtitle">
+        A shared monorepo of independent experiments — audio, custom ML, art, shaders, WASM, and weird tools.
+        Drop a folder in <code>projects/&lt;slug&gt;/</code> with a <code>hakki.json</code> manifest and it auto-deploys here.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-brass" href="https://github.com/zenxha/hakki" target="_blank" rel="noreferrer">
+          GITHUB REPO ↗
+        </a>
+        <span class="meta-pill" id="project-count">Loading projects...</span>
+      </div>
+    </header>
+
+    <nav class="filters" id="filters" aria-label="Filter projects by kind">
+      <button class="filter active" data-kind="all" type="button">ALL</button>
+      <button class="filter" data-kind="web" type="button">WEB</button>
+      <button class="filter" data-kind="ml" type="button">ML</button>
+      <button class="filter" data-kind="cli" type="button">CLI</button>
+      <button class="filter" data-kind="lab" type="button">LAB</button>
+    </nav>
+
+    <main class="grid" id="project-grid" aria-live="polite"></main>
+
+    <footer class="footer-note">
+      <span>Built automatically from <code>projects/*/hakki.json</code></span>
+      <span>·</span>
+      <span>Open contributions welcome via Pull Request to <code>develop</code></span>
+    </footer>
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
