@@ -1,0 +1,120 @@
+{
+  "format": 1,
+  "source": {
+    "name": "Mini Tokyo 3D",
+    "repo": "https://github.com/nagix/mini-tokyo-3d.git",
+    "commit": "fa7833f18a288aeca171b68892bb7f67e229e4ca",
+    "calendar": "Weekday"
+  },
+  "config_sha256": "582c0632d2056e29367ba05da6bebddbe6f20dfbdd112dba41587d67fb1a6b16",
+  "windows": {
+    "outbound": [
+      "17:30",
+      "19:30"
+    ],
+    "home": [
+      "21:00",
+      "23:00"
+    ],
+    "horizon_min": 240
+  },
+  "minutes": "median planner-style duration (first boarding to arrival) over a query at every minute of the window; paid limited expresses excluded; station complexes as endpoints, no walk",
+  "counts": {
+    "stations": 1419,
+    "candidates": 207,
+    "railways": 179,
+    "stations_outside_input_radius": 2
+  },
+  "sentinels": {
+    "uint16_none": 65535,
+    "last_dep_same_station": 65534,
+    "uint8_none": 255,
+    "route_seated_flag": 32768,
+    "route_walk_flag": 16384
+  },
+  "files": {
+    "out_min.u16": {
+      "dtype": "uint16",
+      "shape": [
+        1419,
+        207
+      ],
+      "description": "Outbound median minutes, origin station -> candidate",
+      "sha256": "bea38071a21c65aad7df649d436276e255535acb4c2371af82ace121ed80480e"
+    },
+    "out_xfer.u8": {
+      "dtype": "uint8",
+      "shape": [
+        1419,
+        207
+      ],
+      "description": "Outbound transfers of the representative journey",
+      "sha256": "9a57d8fd219ce3378c47594bda1d11ae4fd2fb613668ee3b1e62406c414f9617"
+    },
+    "out_routes.u16": {
+      "dtype": "uint16",
+      "shape": [
+        2449524
+      ],
+      "description": "Outbound routes, one block per candidate (see out_routes_idx.u32), one route per origin station in index order: [hop count, then per hop: railway | flags, boarding station only if flags has 0x4000 (walk from the previous hop's end), station where the hop ends]. 0x8000 = seated through-running, no change of train",
+      "sha256": "78eea7cd1d1dd69111103d7150696537b1a47469833ed11858272b6cbf903965"
+    },
+    "out_routes_idx.u32": {
+      "dtype": "uint32",
+      "shape": [
+        208
+      ],
+      "description": "Start of each candidate's block in out_routes.u16",
+      "sha256": "215c438f8b794cc81c0fa95b903e5bc188a554043d2c9634d33435242eeb543c"
+    },
+    "home_min.u16": {
+      "dtype": "uint16",
+      "shape": [
+        207,
+        1419
+      ],
+      "description": "Home median minutes, candidate -> home station",
+      "sha256": "2703d334bbc090a5f9e160cd3de32855be003e7b7a59a64ee6128895f4a98150"
+    },
+    "home_xfer.u8": {
+      "dtype": "uint8",
+      "shape": [
+        207,
+        1419
+      ],
+      "description": "Home transfers of the representative journey",
+      "sha256": "42e6b338ca594472a84412c1148411e57ed49fdde01260a8d1ece864bf6d3062"
+    },
+    "home_routes.u16": {
+      "dtype": "uint16",
+      "shape": [
+        2342754
+      ],
+      "description": "Home routes, one block per candidate (see home_routes_idx.u32), one route per home station in index order, same encoding as out_routes.u16",
+      "sha256": "0ac6512c4719cc0de84bf3a57ea0000f5d12a151f4b548e6b0a2221ecd1e717d"
+    },
+    "home_routes_idx.u32": {
+      "dtype": "uint32",
+      "shape": [
+        208
+      ],
+      "description": "Start of each candidate's block in home_routes.u16",
+      "sha256": "e3cbe37ec636a1a649652b4f8580002b6acb90ba16a3939dde60ebea68c8a648"
+    },
+    "last_dep.u16": {
+      "dtype": "uint16",
+      "shape": [
+        207,
+        1419
+      ],
+      "description": "Latest departure from the candidate that still reaches the home station, minutes after 00:00 of the service day (may exceed 1440)",
+      "sha256": "b566c6e55c610a2dad59e9fbd0c10d96c3aff8574362df72a5f8916eb412067e"
+    },
+    "stations.json": {
+      "sha256": "81d93449b48ebc830aa7234acf3c9f83cebe938fee7e188c2381eaadc7b33eec"
+    },
+    "candidates.csv": {
+      "sha256": "e9f8d69c33af62407ea2dd4303ff6d07a894bdba5c001123219e728d8a386ff6"
+    }
+  }
+}
