@@ -513,6 +513,17 @@
         const sy = Math.sin(yaw);
         const cy = Math.cos(yaw);
         const camForward: [number, number, number] = [sy * cp, sp, cy * cp];
+        bioSynth.updateListener(
+          playerPos.x,
+          playerPos.y,
+          playerPos.z,
+          camForward[0],
+          camForward[1],
+          camForward[2],
+          0,
+          1,
+          0,
+        );
         const scanRange = zoomActive ? 46 : 34;
         const hit =
           canControl && activeWeapon === 'magnifier'

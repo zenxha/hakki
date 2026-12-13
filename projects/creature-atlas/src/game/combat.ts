@@ -470,6 +470,7 @@ export class CombatManager {
       const bladeMaxT = 5.5;
       const bladeTolerance = 0.78;
       let hitCount = 0;
+      let firstHitPos: [number, number, number] | undefined;
 
       for (const c of sim.creatures) {
         if (c.dead) continue;
@@ -520,11 +521,12 @@ export class CombatManager {
         if (!hitPoint) continue;
 
         hitCount++;
+        if (!firstHitPos) firstHitPos = hitPoint;
         sim.damageCreature(c.uid, 42, [dir[0] * 12, 5.8, dir[2] * 12], time);
         this.spawnBioSplatter(hitPoint[0], hitPoint[1], hitPoint[2], g.glowColor, 10);
       }
 
-      if (hitCount > 0) bioSynth.playHitImpact(false);
+      if (hitCount > 0) bioSynth.playHitImpact(false, firstHitPos);
 
       return {
         recoilPitch: 0.025,
@@ -667,7 +669,7 @@ export class CombatManager {
     onPlayerImpulse?: (ix: number, iy: number, iz: number) => void,
     onShake?: (amount: number) => void,
   ): void {
-    bioSynth.playExplosion();
+    bioSynth.playExplosion([x, y, z]);
     onShake?.(0.95);
     sim.flushNearbyPerchers(x, y, z, 48, time);
 
@@ -795,7 +797,7 @@ export class CombatManager {
             const curDist = Math.hypot(hit.x - playerPos.x, hit.y - playerPos.y, hit.z - playerPos.z);
             hk.length = Math.max(2.6, curDist * 0.96);
             this.recoilAnim = Math.max(this.recoilAnim, 0.55);
-            bioSynth.playGrappleFire(true);
+            bioSynth.playGrappleFire(true, [hit.x, hit.y, hit.z]);
             onShake?.(0.12);
           } else {
             hk.tip[0] += stepX;
@@ -883,7 +885,7 @@ export class CombatManager {
               [(p.vx / spd) * 8.5, 3.4, (p.vz / spd) * 8.5],
               time,
             );
-            bioSynth.playHitImpact(true);
+            bioSynth.playHitImpact(true, [nx, ny, nz]);
             this.spawnBioSplatter(nx, ny, nz, c.genome.glowColor, 6);
           }
           hitCreature = true;

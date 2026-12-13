@@ -45,8 +45,8 @@ import { createWeaponMeshes, type WeaponGpuMesh } from './weaponMeshes';
 
 const SPORE_COUNT = 2048;
 const MICROFAUNA_COUNT = 44;
-const MICRO_HEIGHT_GRID_N = 64;
-const MICRO_HEIGHT_GRID_SPAN = 112;
+const MICRO_HEIGHT_GRID_N = 32;
+const MICRO_HEIGHT_GRID_SPAN = 132;
 const MICRO_REGION_SIZE = 240;
 const MAX_INSTANCES_PER_SPECIES = 48;
 const CREATURE_INSTANCE_FLOATS = 48;
@@ -351,6 +351,9 @@ export class WorldRenderer {
   private lastMicroHeightZ = Number.NaN;
 
   private floraMeshes: Record<FloraKind, FloraMeshAsset>;
+  private floraChunkCache = new Map<string, ReturnType<typeof generateChunkFlora>>();
+  private floraDirty = false;
+  private waterPending = false;
   private floraInstanceBuffers: Record<FloraKind, GPUBuffer | null> = floraRecord(() => null);
   private floraBindGroups: Record<FloraKind, GPUBindGroup | null> = floraRecord(() => null);
   private floraCounts: Record<FloraKind, number> = floraRecord(() => 0);
@@ -1022,6 +1025,9 @@ export class WorldRenderer {
       chunk.indexBuffer.destroy();
     }
     this.chunks.clear();
+    this.floraChunkCache.clear();
+    this.floraDirty = false;
+    this.waterPending = false;
     this.lastChunkKey = '';
     this.waterCenterKey = '';
     this.lastMicroRegionKey = '';
@@ -1041,10 +1047,10 @@ export class WorldRenderer {
       this.gpu.device.queue.writeBuffer(this.microfaunaSpeciesBuffer, 0, packed);
     }
 
-    // 2. Refresh 64x64 local terrain heightfield lazily when camera moves > 5m
+    // 2. Refresh 32x32 local terrain heightfield lazily when camera moves > 14m (~3ms vs 12.7ms every 5m)
     const moved =
       Number.isNaN(this.lastMicroHeightX) ||
-      Math.hypot(px - this.lastMicroHeightX, pz - this.lastMicroHeightZ) > 5.0;
+      Math.hypot(px - this.lastMicroHeightX, pz - this.lastMicroHeightZ) > 14.0;
     if (!moved) return;
     this.lastMicroHeightX = px;
     this.lastMicroHeightZ = pz;
@@ -1088,58 +1094,21 @@ export class WorldRenderer {
     });
   }
 
-  private ensureChunksAround(px: number, pz: number): void {
-    const cx = Math.floor(px / CHUNK_SIZE);
-    const cz = Math.floor(pz / CHUNK_SIZE);
-    const key = `${cx},${cz}`;
-    const chunkMoved = key !== this.lastChunkKey;
-
-    const needed = new Set<string>();
-    const missing: Array<{ kx: number; kz: number; k: string; d2: number }> = [];
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const kx = cx + dx;
-        const kz = cz + dz;
-        const k = `${kx},${kz}`;
-        needed.add(k);
-        if (!this.chunks.has(k)) {
-          const mx = (kx + 0.5) * CHUNK_SIZE - px;
-          const mz = (kz + 0.5) * CHUNK_SIZE - pz;
-          missing.push({ kx, kz, k, d2: mx * mx + mz * mz });
-        }
-      }
-    }
-
-    if (!chunkMoved && missing.length === 0) return;
-
-    const buildBudget = this.chunks.size === 0 ? missing.length : 1;
-    if (missing.length > 0) {
-      missing.sort((a, b) => a.d2 - b.d2);
-      for (let i = 0; i < Math.min(buildBudget, missing.length); i++) {
-        const m = missing[i];
-        this.chunks.set(m.k, buildTerrainChunk(this.gpu.device, m.kx, m.kz, this.worldSeed));
-      }
-    }
-
-    if (!chunkMoved) return;
-    this.lastChunkKey = key;
-
-    for (const [k, chunk] of this.chunks) {
-      if (!needed.has(k)) {
-        chunk.vertexBuffer.destroy();
-        chunk.indexBuffer.destroy();
-        this.chunks.delete(k);
-      }
-    }
-
-    // Rebuild combined flora instance buffers for active 3x3 chunks
+  private uploadMergedFlora(cx: number, cz: number): void {
     const merged = floraRecord<number[]>(() => []);
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
-        const buckets = generateChunkFlora(cx + dx, cz + dz, this.worldSeed);
+        const k = `${cx + dx},${cz + dz}`;
+        let buckets = this.floraChunkCache.get(k);
+        if (!buckets) {
+          buckets = generateChunkFlora(cx + dx, cz + dz, this.worldSeed);
+          this.floraChunkCache.set(k, buckets);
+        }
         for (const kind of ALL_FLORA_KINDS) {
-          for (let i = 0; i < buckets[kind].length; i++) {
-            merged[kind].push(buckets[kind][i]);
+          const src = buckets[kind];
+          const dst = merged[kind];
+          for (let i = 0; i < src.length; i++) {
+            dst.push(src[i]);
           }
         }
       }
@@ -1167,14 +1136,108 @@ export class WorldRenderer {
         this.floraBindGroups[kind] = null;
       }
     }
+  }
 
-    // Re-center water plane on chunk grid with shoreline depths
-    if (this.waterCenterKey !== key) {
+  private ensureChunksAround(px: number, pz: number): void {
+    const cx = Math.floor(px / CHUNK_SIZE);
+    const cz = Math.floor(pz / CHUNK_SIZE);
+    const key = `${cx},${cz}`;
+    const chunkMoved = key !== this.lastChunkKey;
+    const isInitialLoad = this.chunks.size === 0;
+
+    const needed = new Set<string>();
+    const missingChunks: Array<{ kx: number; kz: number; k: string; d2: number }> = [];
+    const missingFlora: Array<{ kx: number; kz: number; k: string; d2: number }> = [];
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const kx = cx + dx;
+        const kz = cz + dz;
+        const k = `${kx},${kz}`;
+        needed.add(k);
+        const mx = (kx + 0.5) * CHUNK_SIZE - px;
+        const mz = (kz + 0.5) * CHUNK_SIZE - pz;
+        const d2 = mx * mx + mz * mz;
+        if (!this.chunks.has(k)) {
+          missingChunks.push({ kx, kz, k, d2 });
+        }
+        if (!this.floraChunkCache.has(k)) {
+          missingFlora.push({ kx, kz, k, d2 });
+        }
+      }
+    }
+
+    if (chunkMoved) {
+      this.lastChunkKey = key;
+      for (const [k, chunk] of this.chunks) {
+        if (!needed.has(k)) {
+          chunk.vertexBuffer.destroy();
+          chunk.indexBuffer.destroy();
+          this.chunks.delete(k);
+        }
+      }
+      for (const k of this.floraChunkCache.keys()) {
+        if (!needed.has(k)) {
+          this.floraChunkCache.delete(k);
+        }
+      }
+      this.floraDirty = true;
+      if (this.waterCenterKey !== key) {
+        this.waterPending = true;
+      }
+    }
+
+    // Initial load: populate full 3x3 grid synchronously so first frame is complete
+    if (isInitialLoad) {
+      for (const m of missingChunks) {
+        this.chunks.set(m.k, buildTerrainChunk(this.gpu.device, m.kx, m.kz, this.worldSeed));
+      }
+      this.uploadMergedFlora(cx, cz);
+      this.floraDirty = false;
+      this.waterCenterKey = key;
+      this.waterPending = false;
+      const offsetX = (cx + 0.5) * CHUNK_SIZE;
+      const offsetZ = (cz + 0.5) * CHUNK_SIZE;
+      const v = buildWaterVertices(this.worldSeed, offsetX, offsetZ, WATER_HALF_SPAN, WATER_SUBDIVS);
+      this.gpu.device.queue.writeBuffer(this.waterMesh.vertexBuffer, 0, v);
+      return;
+    }
+
+    // Stagger streaming work strictly to ONE unit per frame to eliminate chunk-border frame drops:
+    // Priority 1: nearest missing terrain chunk (1/frame)
+    if (missingChunks.length > 0) {
+      missingChunks.sort((a, b) => a.d2 - b.d2);
+      const m = missingChunks[0];
+      this.chunks.set(m.k, buildTerrainChunk(this.gpu.device, m.kx, m.kz, this.worldSeed));
+      return;
+    }
+
+    // Priority 2: re-center water plane on its own frame
+    if (this.waterPending) {
+      this.waterPending = false;
       this.waterCenterKey = key;
       const offsetX = (cx + 0.5) * CHUNK_SIZE;
       const offsetZ = (cz + 0.5) * CHUNK_SIZE;
       const v = buildWaterVertices(this.worldSeed, offsetX, offsetZ, WATER_HALF_SPAN, WATER_SUBDIVS);
       this.gpu.device.queue.writeBuffer(this.waterMesh.vertexBuffer, 0, v);
+      return;
+    }
+
+    // Priority 3: populate cached flora for at most 1 new chunk per frame, then upload merged buffers once ready
+    if (missingFlora.length > 0) {
+      missingFlora.sort((a, b) => a.d2 - b.d2);
+      const mf = missingFlora[0];
+      this.floraChunkCache.set(mf.k, generateChunkFlora(mf.kx, mf.kz, this.worldSeed));
+      this.floraDirty = true;
+      if (missingFlora.length === 1) {
+        this.uploadMergedFlora(cx, cz);
+        this.floraDirty = false;
+      }
+      return;
+    }
+
+    if (this.floraDirty) {
+      this.uploadMergedFlora(cx, cz);
+      this.floraDirty = false;
     }
   }
 

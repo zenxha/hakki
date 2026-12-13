@@ -1,5 +1,31 @@
 import type { VocalProfile } from '../procgen/genome';
 
+export interface SpatialAudioOptions {
+  pos: [number, number, number];
+  refDistance?: number;
+  maxDistance?: number;
+  rolloffFactor?: number;
+}
+
+export function getCreatureAcousticRange(
+  effectiveScale: number,
+  isGargantuan: boolean,
+): { refDistance: number; maxDistance: number; rolloff: number } {
+  const s = Math.max(0.3, effectiveScale);
+  if (isGargantuan) {
+    return {
+      refDistance: Math.min(30, 18 + s * 1.4),
+      maxDistance: Math.min(180, 125 + s * 6.5),
+      rolloff: 0.82,
+    };
+  }
+  return {
+    refDistance: Math.min(16, 2.8 + Math.pow(s, 0.9) * 3.2),
+    maxDistance: Math.min(96, 20 + Math.pow(s, 0.85) * 24),
+    rolloff: 1.12,
+  };
+}
+
 class BioSynthEngine {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -7,6 +33,7 @@ class BioSynthEngine {
   private muted = false;
   private volume = 0.85;
   private masterGain: GainNode | null = null;
+  private listenerPos: [number, number, number] = [0, 0, 0];
 
   unlock(): void {
     if (!this.ctx) {
@@ -45,6 +72,99 @@ class BioSynthEngine {
     return this.masterGain ?? this.ctx!.destination;
   }
 
+  /** Syncs the WebAudio 3D HRTF listener with the camera's world position & orientation. */
+  updateListener(
+    x: number,
+    y: number,
+    z: number,
+    fx: number,
+    fy: number,
+    fz: number,
+    ux = 0,
+    uy = 1,
+    uz = 0,
+  ): void {
+    this.listenerPos[0] = x;
+    this.listenerPos[1] = y;
+    this.listenerPos[2] = z;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const listener = ctx.listener;
+    if (!listener) return;
+    const t = ctx.currentTime;
+    if (listener.positionX) {
+      listener.positionX.setValueAtTime(x, t);
+      listener.positionY.setValueAtTime(y, t);
+      listener.positionZ.setValueAtTime(z, t);
+      listener.forwardX.setValueAtTime(fx, t);
+      listener.forwardY.setValueAtTime(fy, t);
+      listener.forwardZ.setValueAtTime(fz, t);
+      listener.upX.setValueAtTime(ux, t);
+      listener.upY.setValueAtTime(uy, t);
+      listener.upZ.setValueAtTime(uz, t);
+    } else {
+      const legacy = listener as unknown as {
+        setPosition?: (px: number, py: number, pz: number) => void;
+        setOrientation?: (
+          ofX: number, ofY: number, ofZ: number,
+          ouX: number, ouY: number, ouZ: number,
+        ) => void;
+      };
+      legacy.setPosition?.(x, y, z);
+      legacy.setOrientation?.(fx, fy, fz, ux, uy, uz);
+    }
+  }
+
+  /**
+   * Creates a 3D HRTF-panned output bus for a world-space sound, or returns `null` if out of hearing range.
+   * Applies distance fade near `maxDistance` and realistic low-pass muffling underwater / across water surface.
+   */
+  private createSpatialOut(
+    spatial?: SpatialAudioOptions,
+  ): { dest: AudioNode; gainScale: number } | null {
+    const ctx = this.ctx;
+    if (!ctx) return null;
+    if (!spatial) return { dest: this.out, gainScale: 1.0 };
+
+    const [sx, sy, sz] = spatial.pos;
+    const [lx, ly, lz] = this.listenerPos;
+    const dist = Math.hypot(sx - lx, sy - ly, sz - lz);
+    const maxDist = spatial.maxDistance ?? 60;
+    if (dist > maxDist) return null;
+
+    const fadeStart = maxDist * 0.72;
+    const edgeFade = dist > fadeStart ? Math.max(0.001, 1 - (dist - fadeStart) / Math.max(1, maxDist - fadeStart)) : 1.0;
+
+    const panner = ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = spatial.refDistance ?? 6;
+    panner.maxDistance = maxDist;
+    panner.rolloffFactor = spatial.rolloffFactor ?? 1.1;
+    if (panner.positionX) {
+      panner.positionX.setValueAtTime(sx, ctx.currentTime);
+      panner.positionY.setValueAtTime(sy, ctx.currentTime);
+      panner.positionZ.setValueAtTime(sz, ctx.currentTime);
+    } else {
+      (panner as unknown as { setPosition?: (x: number, y: number, z: number) => void }).setPosition?.(sx, sy, sz);
+    }
+    panner.connect(this.out);
+
+    // Subtle underwater / air-water boundary acoustic muffling
+    const listenerUw = ly < 0;
+    const soundUw = sy < 0;
+    if (listenerUw || soundUw) {
+      const muffle = ctx.createBiquadFilter();
+      muffle.type = 'lowpass';
+      const crossingSurface = listenerUw !== soundUw;
+      muffle.frequency.setValueAtTime(crossingSurface ? 520 : 1250, ctx.currentTime);
+      muffle.connect(panner);
+      return { dest: muffle, gainScale: edgeFade * (crossingSurface ? 0.58 : 0.92) };
+    }
+
+    return { dest: panner, gainScale: edgeFade };
+  }
+
   isMuted(): boolean {
     return this.muted;
   }
@@ -64,11 +184,16 @@ class BioSynthEngine {
     return buffer;
   }
 
-  playCreatureCry(vocal: VocalProfile, volume = 0.16): void {
+  playCreatureCry(vocal: VocalProfile, volume = 0.16, spatial?: SpatialAudioOptions): void {
     if (this.muted) return;
     this.unlock();
     const ctx = this.ctx;
     if (!ctx) return;
+
+    const routed = this.createSpatialOut(spatial);
+    if (!routed) return;
+    const dest = routed.dest;
+    const effVol = Math.max(0.001, volume * routed.gainScale);
 
     const now = ctx.currentTime + 0.01;
     const gap = vocal.chirpDuration * 1.35;
@@ -100,10 +225,10 @@ class BioSynthEngine {
 
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.linearRampToValueAtTime(volume, start + 0.012);
+      gain.gain.linearRampToValueAtTime(effVol, start + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, end);
 
-      osc.connect(filter).connect(gain).connect(this.out);
+      osc.connect(filter).connect(gain).connect(dest);
       osc.start(start);
       osc.stop(end + 0.01);
 
@@ -115,10 +240,10 @@ class BioSynthEngine {
         nFilter.type = 'bandpass';
         nFilter.frequency.setValueAtTime(Math.min(4000, vocal.baseFreq * 2.2), start);
         const nGain = ctx.createGain();
-        nGain.gain.setValueAtTime(volume * vocal.noiseMix * 0.55, start);
+        nGain.gain.setValueAtTime(effVol * vocal.noiseMix * 0.55, start);
         nGain.gain.exponentialRampToValueAtTime(0.0001, end);
 
-        noise.connect(nFilter).connect(nGain).connect(this.out);
+        noise.connect(nFilter).connect(nGain).connect(dest);
         noise.start(start);
         noise.stop(end + 0.01);
       }
@@ -263,11 +388,17 @@ class BioSynthEngine {
     }
   }
 
-  playExplosion(): void {
+  playExplosion(pos?: [number, number, number]): void {
     if (this.muted) return;
     this.unlock();
     const ctx = this.ctx;
     if (!ctx) return;
+    const routed = this.createSpatialOut(
+      pos ? { pos, refDistance: 16, maxDistance: 145, rolloffFactor: 0.9 } : undefined,
+    );
+    if (!routed) return;
+    const dest = routed.dest;
+    const gs = routed.gainScale;
     const now = ctx.currentTime;
 
     const sub = ctx.createOscillator();
@@ -275,9 +406,9 @@ class BioSynthEngine {
     sub.type = 'sine';
     sub.frequency.setValueAtTime(125, now);
     sub.frequency.exponentialRampToValueAtTime(26, now + 0.55);
-    sGain.gain.setValueAtTime(0.45, now);
+    sGain.gain.setValueAtTime(0.45 * gs, now);
     sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
-    sub.connect(sGain).connect(this.out);
+    sub.connect(sGain).connect(dest);
     sub.start(now);
     sub.stop(now + 0.6);
 
@@ -289,37 +420,49 @@ class BioSynthEngine {
       filter.frequency.setValueAtTime(1800, now);
       filter.frequency.exponentialRampToValueAtTime(160, now + 0.55);
       const ng = ctx.createGain();
-      ng.gain.setValueAtTime(0.38, now);
+      ng.gain.setValueAtTime(0.38 * gs, now);
       ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.56);
-      n.connect(filter).connect(ng).connect(this.out);
+      n.connect(filter).connect(ng).connect(dest);
       n.start(now);
       n.stop(now + 0.58);
     }
   }
 
-  playHitImpact(heavy = false): void {
+  playHitImpact(heavy = false, pos?: [number, number, number]): void {
     if (this.muted) return;
     this.unlock();
     const ctx = this.ctx;
     if (!ctx) return;
+    const routed = this.createSpatialOut(
+      pos ? { pos, refDistance: 6, maxDistance: 56, rolloffFactor: 1.05 } : undefined,
+    );
+    if (!routed) return;
+    const dest = routed.dest;
+    const gs = routed.gainScale;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'square';
     osc.frequency.setValueAtTime(heavy ? 180 : 280, now);
     osc.frequency.exponentialRampToValueAtTime(55, now + 0.09);
-    gain.gain.setValueAtTime(heavy ? 0.16 : 0.09, now);
+    gain.gain.setValueAtTime((heavy ? 0.16 : 0.09) * gs, now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
-    osc.connect(gain).connect(this.out);
+    osc.connect(gain).connect(dest);
     osc.start(now);
     osc.stop(now + 0.11);
   }
 
-  playWaterSplash(entering: boolean): void {
+  playWaterSplash(entering: boolean, pos?: [number, number, number]): void {
     if (this.muted) return;
     this.unlock();
     const ctx = this.ctx;
     if (!ctx || !this.noiseBuffer) return;
+    const routed = this.createSpatialOut(
+      pos ? { pos, refDistance: 6, maxDistance: 46, rolloffFactor: 1.1 } : undefined,
+    );
+    if (!routed) return;
+    const dest = routed.dest;
+    const gs = routed.gainScale;
     const now = ctx.currentTime;
     const n = ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
@@ -328,40 +471,60 @@ class BioSynthEngine {
     filter.frequency.setValueAtTime(entering ? 700 : 1200, now);
     filter.frequency.exponentialRampToValueAtTime(entering ? 320 : 650, now + 0.25);
     const ng = ctx.createGain();
-    ng.gain.setValueAtTime(0.16, now);
+    ng.gain.setValueAtTime(0.16 * gs, now);
     ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
-    n.connect(filter).connect(ng).connect(this.out);
+    n.connect(filter).connect(ng).connect(dest);
     n.start(now);
     n.stop(now + 0.3);
   }
 
-  playGrappleFire(latched: boolean): void {
+  playGrappleFire(latched: boolean, pos?: [number, number, number]): void {
     if (this.muted) return;
     this.unlock();
     const ctx = this.ctx;
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(340, now);
-    osc.frequency.exponentialRampToValueAtTime(latched ? 860 : 180, now + 0.08);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
-    osc.connect(gain).connect(this.out);
-    osc.start(now);
-    osc.stop(now + 0.13);
+    const routed = this.createSpatialOut(
+      latched && pos ? { pos, refDistance: 8, maxDistance: 68, rolloffFactor: 1.0 } : undefined,
+    );
+    const latchDest = routed?.dest ?? this.out;
+    const latchScale = routed?.gainScale ?? 1.0;
 
-    if (latched) {
+    if (!latched) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(180, now + 0.08);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+      osc.connect(gain).connect(this.out);
+      osc.start(now);
+      osc.stop(now + 0.13);
+      return;
+    }
+
+    if (routed) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(860, now + 0.08);
+      gain.gain.setValueAtTime(0.14 * latchScale, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+      osc.connect(gain).connect(latchDest);
+      osc.start(now);
+      osc.stop(now + 0.13);
+
       const snap = ctx.createOscillator();
       const sGain = ctx.createGain();
       snap.type = 'square';
       snap.frequency.setValueAtTime(620, now + 0.055);
       snap.frequency.exponentialRampToValueAtTime(240, now + 0.13);
-      sGain.gain.setValueAtTime(0.12, now + 0.055);
+      sGain.gain.setValueAtTime(0.12 * latchScale, now + 0.055);
       sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
-      snap.connect(sGain).connect(this.out);
+      snap.connect(sGain).connect(latchDest);
       snap.start(now + 0.055);
       snap.stop(now + 0.15);
     }
