@@ -1,0 +1,8 @@
+{
+  "title": "railsense",
+  "tagline": "tokyo rail route drill — find the best lines and transfers without norikae annai.",
+  "kind": "web",
+  "status": "live",
+  "tags": ["tokyo", "transit", "quiz", "map"],
+  "test": "node --test tests/*.test.mjs"
+}
