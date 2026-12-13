@@ -12,10 +12,10 @@ An interactive Tokyo rail map, historic train departure melody archive (1989–2
 
 ## Features
 
-- **Real Tokyo Geography & MLIT Rail Network**: Built on real MLIT N02-25 rail geometry (`JY`, `JC`, `JB`, `JK`) layered over Tokyo Bay, Odaiba / Toyosu / Harumi reclaimed islands, Sumida / Arakawa / Kanda / Meguro / Tama rivers, Imperial Palace moats, and major urban parks.
-- **24-Hour Solar Lightmap & Interactive JST Clock**: Continuously interpolates the entire map, typography, and UI palette across dawn, warm drafting-paper midday, golden hour, blue hour, and nocturnal OLED night. Click the clock pill to scrub any hour, lock a mood, or jump back to live Tokyo time (`?hour=` query param also supported).
+- **Real Tokyo Geography & Stitched MLIT Rail Network**: Built on real MLIT N02-25 rail geometry (`JY`, `JC`, `JB`, `JK`, stitched seamlessly across station platform gaps) layered over real OpenStreetMap Tokyo coastline, Tokyo Bay, reclaimed islands (Odaiba, Toyosu, Harumi, Tsukishima, Tennoz, Oi Wharf), Sumida / Arakawa / Kanda rivers & canals, Imperial Palace moats, and urban parks (`data/tokyo-geography.json`).
+- **24-Hour Solar Lightmap & Interactive JST Clock**: Continuously interpolates the entire map, typography, and UI palette across dawn, warm drafting-paper midday, golden hour, blue hour, and nocturnal OLED night. Click or drag the clock pill to scrub any hour, lock a mood, or jump back to live Tokyo time (`?hour=` query param also supported).
 - **Clock-Driven Ambient Tokyo Trains**: Stitched directional loops on the real Yamanote, Chuo, Sobu, and Keihin-Tohoku tracks with headway density tied to the JST clock (morning/evening rush, regular daytime, last trains, and overnight maintenance).
-- **Subtle Atmospheric & Audio-Reactive Particles**: Pitch-mapped note motes & ripples emitted on each MIDI note onset, train station departure pulses, downstream river currents, Tokyo Bay water glints, and seasonal air motes / sakura petals.
+- **Restrained Atmospheric Layer**: Flowing river current dashes, Tokyo Bay solar water glints, subtle seasonal air specks, and throttled hairline acoustic/train departure pulses.
 - **44 Real Tokyo Departure Melody `.mid` Files** (`midis/*.mid`, sourced from Yamaha XG transcriptions at [shtr-m.net](https://shtr-m.net/mid/midi.html)):
   - **1989 Yamaha Dawn**: Shinjuku Track 12 (`shinjuku-1989.mid`) & Track 5 (`shinjuku-1989-5.mid`)
   - **UNI-PEX (日本電音)**: `春`, `春 エコー/トレモロ`, `せせらぎ`, `新橋1番線`, `高原`
