@@ -2,11 +2,13 @@
  * Browser Audio I/O:
  * - Microphone recording with live AnalyserNode oscilloscope feed
  * - Drag-and-drop audio file decoding (.wav, .mp3, .m4a, .ogg, .flac)
- * - Polyphonic playback of original audio, extracted MIDI notes, and extracted chord progressions
+ * - Polyphonic playback of original audio, extracted MIDI notes, and voice-led chord progressions
+ *   powered by `@hakki/piano` (FeltPianoEngine) and `@hakki/harmony` (voiceProgression).
  */
 
-import type { ChordQuality, ChordSegment, MidiNote, MonoAudio } from '../types';
-import { midiToFreq } from '../dsp/pitchgram';
+import { voiceProgression, type ChordSpec, type PitchClass } from '@hakki/harmony';
+import { FeltPianoEngine, type PianoNoteEvent } from '@hakki/piano';
+import type { ChordSegment, MidiNote, MonoAudio } from '../types';
 
 function getAudioContext(): AudioContext {
   const Ctor =
@@ -131,21 +133,14 @@ export class MicRecorder {
   }
 }
 
-const CHORD_INTERVALS: Record<ChordQuality, number[]> = {
-  maj: [0, 4, 7],
-  min: [0, 3, 7],
-  '7': [0, 4, 7, 10],
-  maj7: [0, 4, 7, 11],
-  min7: [0, 3, 7, 10],
-  dim: [0, 3, 6],
-};
-
 export class StudioPlayer {
   private ctx: AudioContext | null = null;
+  private piano: FeltPianoEngine | null = null;
   private activeNodes: AudioNode[] = [];
   private startedAt = 0;
   private durationSec = 0;
   private mode: 'idle' | 'original' | 'midi' | 'chords' = 'idle';
+  private preloaded = false;
 
   get isPlaying(): boolean {
     return this.mode !== 'idle' && this.getCurrentTime() < this.durationSec;
@@ -177,6 +172,7 @@ export class StudioPlayer {
       }
     }
     this.activeNodes = [];
+    this.piano?.stop();
     this.mode = 'idle';
     this.durationSec = 0;
   }
@@ -184,11 +180,30 @@ export class StudioPlayer {
   private ensureContext(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
       this.ctx = getAudioContext();
+      this.piano?.dispose();
+      this.piano = null;
+      this.preloaded = false;
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  private ensurePiano(ctx: AudioContext): FeltPianoEngine {
+    if (!this.piano) {
+      this.piano = new FeltPianoEngine({
+        audioContext: ctx,
+        masterGain: 0.85,
+        reverbWet: 0.24,
+        feltWarmth: 0.72,
+      });
+    }
+    if (!this.preloaded) {
+      this.preloaded = true;
+      void this.piano.preloadSamples();
+    }
+    return this.piano;
   }
 
   playOriginal(audio: MonoAudio): void {
@@ -214,133 +229,110 @@ export class StudioPlayer {
     this.stop();
     if (notes.length === 0) return;
     const ctx = this.ensureContext();
-    const master = ctx.createGain();
-    master.gain.value = 0.55;
-    const comp = ctx.createDynamicsCompressor();
-    master.connect(comp);
-    comp.connect(ctx.destination);
+    const piano = this.ensurePiano(ctx);
 
-    const t0 = ctx.currentTime + 0.04;
-    this.startedAt = t0;
+    const events: PianoNoteEvent[] = notes.map((n) => ({
+      midi: n.midi,
+      startSec: Math.max(0, n.startSec),
+      durationSec: Math.max(0.08, n.durationSec),
+      velocity: Math.max(0.12, Math.min(1, n.velocity / 127)),
+    }));
+
+    const startOffsetSec = 0.04;
+    this.startedAt = ctx.currentTime + startOffsetSec;
     this.durationSec = Math.max(
       totalDurationSec,
       ...notes.map((n) => n.startSec + n.durationSec + 0.2)
     );
     this.mode = 'midi';
-    this.activeNodes = [master, comp];
-
-    for (const n of notes) {
-      this.schedulePianoVoice(ctx, master, n.midi, t0 + n.startSec, n.durationSec, n.velocity / 127);
-    }
+    piano.playNotes(events, { startOffsetSec, stopPrevious: true });
   }
 
   auditionNote(midi: number): void {
     const ctx = this.ensureContext();
-    const master = ctx.createGain();
-    master.gain.value = 0.45;
-    master.connect(ctx.destination);
-    this.schedulePianoVoice(ctx, master, midi, ctx.currentTime + 0.01, 0.55, 0.85);
+    const piano = this.ensurePiano(ctx);
+    piano.auditionNote(midi, 0.85, 0.75);
   }
 
-  playChords(chords: ChordSegment[], totalDurationSec: number): void {
+  auditionChord(chord: ChordSegment, tonic = 0): void {
+    this.stop();
+    const ctx = this.ensureContext();
+    const piano = this.ensurePiano(ctx);
+    const spec: ChordSpec = {
+      root: (((chord.root % 12) + 12) % 12) as PitchClass,
+      quality: chord.quality,
+    };
+    const [voiced] = voiceProgression([spec], {
+      style: 'smooth',
+      tonic: (((tonic % 12) + 12) % 12) as PitchClass,
+      loop: false,
+    });
+    if (!voiced) return;
+    piano.playChord(voiced.voicing.midi, {
+      bassMidi: voiced.voicing.bass,
+      durationSec: Math.max(0.65, chord.endSec - chord.startSec),
+      velocity: 0.78,
+      rollMs: 14,
+    });
+  }
+
+  playChords(chords: ChordSegment[], totalDurationSec: number, tonic = 0): void {
     this.stop();
     if (chords.length === 0) return;
     const ctx = this.ensureContext();
-    const master = ctx.createGain();
-    master.gain.value = 0.48;
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.value = 2100;
-    master.connect(lp);
-    lp.connect(ctx.destination);
+    const piano = this.ensurePiano(ctx);
 
-    const t0 = ctx.currentTime + 0.04;
-    this.startedAt = t0;
-    this.durationSec = Math.max(totalDurationSec, ...chords.map((c) => c.endSec + 0.15));
+    const specs: ChordSpec[] = chords.map((c) => ({
+      root: (((c.root % 12) + 12) % 12) as PitchClass,
+      quality: c.quality,
+    }));
+    const voiced = voiceProgression(specs, {
+      style: 'smooth',
+      tonic: (((tonic % 12) + 12) % 12) as PitchClass,
+      loop: chords.length > 1,
+    });
+
+    const events: PianoNoteEvent[] = [];
+    const baseTimeOffset = chords.length === 1 ? chords[0].startSec : 0;
+    const rollSec = 0.014;
+
+    voiced.forEach((vc, idx) => {
+      const ch = chords[idx];
+      const relStart = Math.max(0, ch.startSec - baseTimeOffset);
+      const dur = Math.max(0.35, ch.endSec - ch.startSec);
+      const { bass, upper } = vc.voicing;
+
+      events.push({
+        midi: bass,
+        startSec: relStart,
+        durationSec: dur,
+        velocity: 0.74,
+        chordIndex: idx,
+        role: 'bass',
+      });
+
+      const upperCount = upper.length;
+      upper.forEach((midi, uIdx) => {
+        const isTop = uIdx === upperCount - 1;
+        const roll = 0.006 + uIdx * rollSec;
+        events.push({
+          midi,
+          startSec: relStart + roll,
+          durationSec: Math.max(0.18, dur - roll),
+          velocity: isTop ? 0.8 : 0.62,
+          chordIndex: idx,
+          role: isTop ? 'top' : 'inner',
+        });
+      });
+    });
+
+    const startOffsetSec = 0.04;
+    this.startedAt = ctx.currentTime + startOffsetSec;
+    this.durationSec =
+      chords.length === 1
+        ? Math.max(0.45, chords[0].endSec - chords[0].startSec + 0.15)
+        : Math.max(totalDurationSec, ...chords.map((c) => c.endSec + 0.15));
     this.mode = 'chords';
-    this.activeNodes = [master, lp];
-
-    for (const ch of chords) {
-      const dur = Math.max(0.2, ch.endSec - ch.startSec);
-      const intervals = CHORD_INTERVALS[ch.quality];
-      const baseMidi = 48 + ch.root; // C3..B3 root
-      // Bass root an octave below
-      this.schedulePadVoice(ctx, master, baseMidi - 12, t0 + ch.startSec, dur, 0.34);
-      for (const iv of intervals) {
-        this.schedulePadVoice(ctx, master, baseMidi + iv, t0 + ch.startSec, dur, 0.22);
-      }
-    }
-  }
-
-  private schedulePianoVoice(
-    ctx: AudioContext,
-    dest: AudioNode,
-    midi: number,
-    startTime: number,
-    duration: number,
-    vel: number
-  ): void {
-    const freq = midiToFreq(midi);
-    const osc1 = ctx.createOscillator();
-    const osc2 = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const amp = ctx.createGain();
-
-    osc1.type = 'triangle';
-    osc1.frequency.setValueAtTime(freq, startTime);
-    osc2.type = 'sine';
-    osc2.frequency.setValueAtTime(freq * 2, startTime);
-
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(Math.min(7500, freq * 6.5), startTime);
-    filter.frequency.exponentialRampToValueAtTime(
-      Math.max(240, freq * 1.8),
-      startTime + Math.max(0.15, duration)
-    );
-
-    const peak = 0.24 * Math.max(0.2, vel);
-    amp.gain.setValueAtTime(0.0001, startTime);
-    amp.gain.linearRampToValueAtTime(peak, startTime + 0.008);
-    amp.gain.exponentialRampToValueAtTime(peak * 0.28, startTime + Math.max(0.08, duration));
-    amp.gain.exponentialRampToValueAtTime(0.0001, startTime + duration + 0.16);
-
-    const g2 = ctx.createGain();
-    g2.gain.value = 0.32;
-    osc1.connect(filter);
-    osc2.connect(g2);
-    g2.connect(filter);
-    filter.connect(amp);
-    amp.connect(dest);
-
-    osc1.start(startTime);
-    osc2.start(startTime);
-    osc1.stop(startTime + duration + 0.2);
-    osc2.stop(startTime + duration + 0.2);
-    this.activeNodes.push(osc1, osc2, filter, amp, g2);
-  }
-
-  private schedulePadVoice(
-    ctx: AudioContext,
-    dest: AudioNode,
-    midi: number,
-    startTime: number,
-    duration: number,
-    gainVal: number
-  ): void {
-    const osc = ctx.createOscillator();
-    const amp = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(midiToFreq(midi), startTime);
-
-    amp.gain.setValueAtTime(0.0001, startTime);
-    amp.gain.linearRampToValueAtTime(gainVal, startTime + 0.05);
-    amp.gain.setValueAtTime(gainVal * 0.9, startTime + Math.max(0.06, duration - 0.08));
-    amp.gain.exponentialRampToValueAtTime(0.0001, startTime + duration + 0.08);
-
-    osc.connect(amp);
-    amp.connect(dest);
-    osc.start(startTime);
-    osc.stop(startTime + duration + 0.12);
-    this.activeNodes.push(osc, amp);
+    piano.playNotes(events, { startOffsetSec, stopPrevious: true });
   }
 }
