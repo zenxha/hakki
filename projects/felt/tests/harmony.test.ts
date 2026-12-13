@@ -257,6 +257,33 @@ describe('curated presets', () => {
       expect(voiced).toHaveLength(preset.chords.length);
     }
   });
+
+  it('enforces the strict Ionian reference invariant (no minor-mode i tonic)', () => {
+    // Colloquial "minor ii-V-i" in Cm must infer Ionian I = Eb (viiø7 -> III7 -> vi7)
+    const minorCadence = parseProgression('Dø7 G7 Cm7');
+    expect(minorCadence.tonic).toBe(3); // Eb
+    expect(
+      minorCadence.chords.map((c) => formatChordSpec(c, minorCadence.tonic, 'roman')),
+    ).toEqual(['viiø7', 'III7', 'vi7']);
+
+    // Am F C G must infer Ionian I = C (vi -> IV -> I -> V), never A minor i
+    const popMinor = parseProgression('Am F C G');
+    expect(popMinor.tonic).toBe(0); // C
+    expect(
+      popMinor.chords.map((c) => formatChordSpec(c, popMinor.tonic, 'roman')),
+    ).toEqual(['vi', 'IV', 'I', 'V']);
+
+    // Every built-in preset must be authored relative to Ionian I (never minor i on degree 0)
+    for (const preset of PRESETS) {
+      for (const chord of preset.chords) {
+        if (chord.root === preset.defaultTonic) {
+          expect(chord.quality).not.toBe('min');
+          expect(chord.quality).not.toBe('min7');
+          expect(chord.quality).not.toBe('min6');
+        }
+      }
+    }
+  });
 });
 
 describe('measure system & strict beat enforcement', () => {

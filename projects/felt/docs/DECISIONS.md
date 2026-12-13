@@ -97,7 +97,20 @@ Exposed in two ways:
 
 ---
 
-## 6. Verified Screenshots
+## 6. ADR-006: Strict Ionian Reference Center (`I` Is Always Ionian Major)
+
+### Invariant
+Every chord, scale degree, Roman numeral, Nashville number, key inference, and preset across `@hakki/harmony`, `projects/felt`, and `projects/ear` is defined **strictly relative to the Ionian major center `I`** (`0: I, 2: ii, 4: iii, 5: IV, 7: V, 9: vi, 11: vii°`).
+
+We **never** switch the reference mode (e.g. treating `i` as a minor tonic), because allowing arbitrary reference modes makes every Roman numeral (such as `ii`) ambiguous across 7 different modes. Minor-key and modal progressions are always expressed relative to their relative Ionian `I`:
+- Colloquial "minor ii–V–i" (`Dø7 → G7alt → Cm`) is strictly **`viiø7 → III7alt → vi`** with **`I = E♭`**.
+- Colloquial "i–♭VI–♭III–♭VII" (`Am → F → C → G`) is strictly **`vi → IV → I → V`** with **`I = C`**.
+
+Documented directly in code at `shared/libs/harmony/index.ts` (`IONIAN_REFERENCE_INVARIANT`) and enforced by `inferTonic`, `PRESETS`, and unit tests.
+
+---
+
+## 7. Verified Screenshots
 
 | Desktop + Contextual Inspector | Presets Drawer | Mobile (`390px`) |
 | --- | --- | --- |

@@ -357,9 +357,9 @@ export function parseChordToken(
   return null;
 }
 
-// Krumhansl-Kessler / Temperley pitch-class key profiles
-const MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
-const MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+// Krumhansl-Kessler / Temperley Ionian pitch-class key profile.
+// CORE INVARIANT: All key inference is strictly Ionian-relative (no minor-mode i).
+const IONIAN_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
 
 function pearsonCorrelation(a: readonly number[], b: readonly number[]): number {
   const n = a.length;
@@ -386,10 +386,12 @@ function pearsonCorrelation(a: readonly number[], b: readonly number[]): number 
 }
 
 /**
- * Estimates the single tonal center (0..11) for a chord progression using:
- * 1. Functional cadence detection (V7->I, ii->V, IV->V, IV->I, bVII->I, bII->I)
- * 2. Diatonic root/quality weight + opening/closing tonic gravity
- * 3. Krumhansl/Temperley pitch-class correlation
+ * Estimates the single **Ionian major reference center `I`** (0..11) for a chord progression.
+ *
+ * CORE INVARIANT: `I` is ALWAYS the Ionian major center (never a minor-mode `i`).
+ * Minor-centered progressions resolve to their relative Ionian `I`:
+ *   - `Dø7 G7 Cm7`  -> `I = E♭` (`viiø7 III7 vi7`)
+ *   - `Am F C G`    -> `I = C`  (`vi IV I V`)
  */
 export function inferTonic(chords: readonly ChordSpec[]): KeyEstimate {
   if (chords.length === 0) {
@@ -426,68 +428,79 @@ export function inferTonic(chords: readonly ChordSpec[]): KeyEstimate {
       const minor = isMinorQuality(curr.quality);
       const dom = isDominantQuality(curr.quality);
 
-      // Diatonic fit (unified major + natural/harmonic minor gravity)
-      if (rel === 0) diatonic += (dom ? 0.8 : 2.2) * dur;
-      else if (rel === 2 && (minor || curr.quality === 'm7b5')) diatonic += 1.4 * dur;
-      else if (rel === 4 && minor) diatonic += 1.1 * dur;
-      else if (rel === 3 && !minor) diatonic += 0.9 * dur; // bIII
-      else if (rel === 5) diatonic += 1.5 * dur; // IV or iv
-      else if (rel === 7 && (!minor || dom)) diatonic += 1.8 * dur; // V or V7
-      else if (rel === 8 && !minor) diatonic += 0.8 * dur; // bVI
-      else if (rel === 9 && minor) diatonic += 1.3 * dur; // vi
-      else if (rel === 10 && !minor) diatonic += 0.9 * dur; // bVII
+      // Strict Ionian diatonic fit: I, ii, iii, IV, V, vi, vii°/ø7
+      // (plus secondary dominant III7 resolving to vi, and borrowed iv / bVII)
+      if (rel === 0 && !minor) diatonic += (dom ? 0.6 : 2.3) * dur; // I / Imaj7
+      else if (rel === 2 && minor && curr.quality !== 'm7b5') diatonic += 1.6 * dur; // ii / ii7
+      else if (rel === 4 && minor) diatonic += 1.3 * dur; // iii / iii7
+      else if (rel === 4 && dom) diatonic += 1.2 * dur; // III7 (V/vi)
+      else if (rel === 5 && !minor) diatonic += 1.7 * dur; // IV / IVmaj7
+      else if (rel === 5 && minor) diatonic += 0.7 * dur; // iv (minor plagal)
+      else if (rel === 7 && (!minor || dom)) diatonic += 1.9 * dur; // V / V7
+      else if (rel === 9 && minor) diatonic += 1.7 * dur; // vi / vi7 (relative minor home)
       else if (rel === 11 && (curr.quality === 'dim' || curr.quality === 'dim7' || curr.quality === 'm7b5')) {
-        diatonic += 1.2 * dur; // vii° / viiø7
+        diatonic += 1.6 * dur; // vii° / viiø7
+      } else if (rel === 10 && !minor) {
+        diatonic += 0.4 * dur; // bVII (backdoor)
       } else {
-        diatonic -= 0.4 * dur;
+        diatonic -= 0.55 * dur;
       }
 
-      // Opening and closing tonic gravity
-      if (i === 0 && rel === 0) functional += 1.2;
-      if (i === chords.length - 1 && rel === 0) functional += 2.0;
+      // Opening and closing gravity on Ionian I or relative minor vi
+      if (i === 0 && rel === 0 && !minor) functional += 1.2;
+      if (i === chords.length - 1 && rel === 0 && !minor) functional += 2.0;
+      if (i === 0 && rel === 9 && minor) functional += 0.6;
+      if (i === chords.length - 1 && rel === 9 && minor) functional += 1.2;
 
       // Cadential transitions (curr -> next, including loop wrap)
       const next = chords[(i + 1) % chords.length];
       const nextRel = normalizePitchClass(next.root - tonic);
+      const nextMinor = isMinorQuality(next.quality);
 
-      // V(7) -> I / i (authentic cadence)
-      if (rel === 7 && !minor && nextRel === 0) {
+      // V(7) -> I (authentic major cadence)
+      if (rel === 7 && !minor && nextRel === 0 && !nextMinor) {
         functional += dom ? 3.8 : 2.6;
       }
-      // ii(m7/ø7) -> V(7)
-      if (rel === 2 && (minor || curr.quality === 'm7b5') && nextRel === 7 && !isMinorQuality(next.quality)) {
+      // ii(7) -> V(7)
+      if (rel === 2 && minor && curr.quality !== 'm7b5' && nextRel === 7 && !nextMinor) {
         functional += 2.2;
       }
+      // viiø7 -> III7 (minor-cadence predominant in Ionian)
+      if (rel === 11 && (curr.quality === 'm7b5' || curr.quality === 'dim' || curr.quality === 'dim7') && nextRel === 4 && !nextMinor) {
+        functional += 2.8;
+      }
+      // III7 -> vi (secondary dominant into relative minor)
+      if (rel === 4 && !minor && nextRel === 9 && nextMinor) {
+        functional += dom ? 3.6 : 2.2;
+      }
       // IV -> V
-      if (rel === 5 && nextRel === 7 && !isMinorQuality(next.quality)) {
+      if (rel === 5 && !minor && nextRel === 7 && !nextMinor) {
         functional += 1.3;
       }
       // IV/iv -> I (plagal)
-      if (rel === 5 && nextRel === 0) {
+      if (rel === 5 && nextRel === 0 && !nextMinor) {
         functional += 1.4;
       }
       // bVII(7) -> I (backdoor)
-      if (rel === 10 && !minor && nextRel === 0) {
-        functional += 1.6;
+      if (rel === 10 && !minor && nextRel === 0 && !nextMinor) {
+        functional += 1.4;
       }
       // bII7 -> I (tritone sub)
-      if (rel === 1 && dom && nextRel === 0) {
+      if (rel === 1 && dom && nextRel === 0 && !nextMinor) {
         functional += 1.8;
       }
       // vii° -> I
-      if (rel === 11 && (curr.quality === 'dim' || curr.quality === 'dim7' || curr.quality === 'm7b5') && nextRel === 0) {
+      if (rel === 11 && (curr.quality === 'dim' || curr.quality === 'dim7' || curr.quality === 'm7b5') && nextRel === 0 && !nextMinor) {
         functional += 1.6;
       }
     }
 
-    // Krumhansl-Schmuckler / Temperley correlation
+    // Strict Ionian pitch-class correlation (never MINOR_PROFILE)
     const rotated = new Array<number>(12);
     for (let pc = 0; pc < 12; pc++) {
       rotated[pc] = chroma[(pc + tonic) % 12];
     }
-    const corrMaj = pearsonCorrelation(rotated, MAJOR_PROFILE);
-    const corrMin = pearsonCorrelation(rotated, MINOR_PROFILE);
-    const profileScore = Math.max(corrMaj, corrMin) * 6.0;
+    const profileScore = pearsonCorrelation(rotated, IONIAN_PROFILE) * 6.0;
 
     const total = functional + diatonic + profileScore;
     scores.push({ tonic, label: tonicLabel(tonic), score: Number(total.toFixed(3)) });

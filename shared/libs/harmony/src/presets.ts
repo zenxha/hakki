@@ -124,15 +124,15 @@ const PRESET_SEEDS: readonly PresetSeed[] = [
   },
   {
     id: 'minor-ii-v-i',
-    name: 'Minor ii–V–i',
+    name: 'Minor Cadence (viiø7–III7–vi)',
     category: 'jazz-standards',
-    description: 'Essential minor cadence with half-diminished predominant and altered V7.',
-    defaultTonic: 0, // C
+    description: 'Colloquially "minor ii–V–i" — strictly viiø7 → III7alt → vi relative to Ionian I.',
+    defaultTonic: 3, // E♭ (Ionian reference for Cm: Dø7 → G7alt → Cm9 → Cm6)
     defaultTempo: 96,
     defaultStyle: 'rootless',
     defaultSpice: 2,
     beatsPerBar: 4,
-    progression: '| iiø7 | V7alt | im9 | im6 |',
+    progression: '| viiø7 | III7alt | vi9 | vi6 |',
   },
   {
     id: 'diatonic-cycle-fourths',
