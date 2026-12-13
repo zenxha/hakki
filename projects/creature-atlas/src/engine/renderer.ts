@@ -382,6 +382,8 @@ export class WorldRenderer {
 
   private chunks = new Map<string, TerrainChunkGpu>();
   private lastChunkKey = '';
+  private renderDistance = 1; // Chunk radius 1..4 (3x3 up to 9x9 circular)
+  private renderDistanceDirty = false;
   private worldSeed: number;
   private smoothedFogTint: [number, number, number] | null = null;
 
@@ -1107,6 +1109,24 @@ export class WorldRenderer {
     return this.floraChunkCache;
   }
 
+  /** Adjusts streaming chunk radius (1..4), water plane span, far clip plane, and atmospheric fog density. */
+  setRenderDistance(radius: number): void {
+    const clamped = Math.max(1, Math.min(4, Math.round(radius)));
+    if (clamped === this.renderDistance) return;
+    this.renderDistance = clamped;
+    this.renderDistanceDirty = true;
+    this.waterPending = true;
+    this.floraDirty = true;
+  }
+
+  getRenderDistance(): number {
+    return this.renderDistance;
+  }
+
+  private getWaterHalfSpan(): number {
+    return Math.max(WATER_HALF_SPAN, (this.renderDistance + 0.85) * CHUNK_SIZE);
+  }
+
   /** Shatters and removes a single crystal spire immediately (< 0.1ms) and syncs to worker. */
   destroyCrystal(cx: number, cz: number, crystalId: string): void {
     markCrystalDestroyed(crystalId);
@@ -1278,9 +1298,11 @@ export class WorldRenderer {
   }
 
   private uploadMergedFlora(cx: number, cz: number, allowSyncBuild = false): void {
+    const floraR = Math.min(this.renderDistance, 2);
     const merged = floraRecord<number[]>(() => []);
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -floraR; dz <= floraR; dz++) {
+      for (let dx = -floraR; dx <= floraR; dx++) {
+        if (floraR >= 2 && dx * dx + dz * dz > floraR * floraR + 1.25) continue;
         const kx = cx + dx;
         const kz = cz + dz;
         const k = `${kx},${kz}`;
@@ -1328,33 +1350,45 @@ export class WorldRenderer {
   private ensureChunksAround(px: number, pz: number): void {
     const cx = Math.floor(px / CHUNK_SIZE);
     const cz = Math.floor(pz / CHUNK_SIZE);
+    const R = this.renderDistance;
+    const floraR = Math.min(R, 2);
     const key = `${cx},${cz}`;
-    const chunkMoved = key !== this.lastChunkKey;
+    const waterKey = `${cx},${cz}:${R}`;
+    const chunkMoved = key !== this.lastChunkKey || this.renderDistanceDirty;
     const isInitialLoad = this.chunks.size === 0;
 
-    const needed = new Set<string>();
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        needed.add(`${cx + dx},${cz + dz}`);
+    const neededChunks = new Set<string>();
+    const neededFlora = new Set<string>();
+    for (let dz = -R; dz <= R; dz++) {
+      for (let dx = -R; dx <= R; dx++) {
+        if (R >= 2 && dx * dx + dz * dz > R * R + 1.25) continue;
+        neededChunks.add(`${cx + dx},${cz + dz}`);
+      }
+    }
+    for (let dz = -floraR; dz <= floraR; dz++) {
+      for (let dx = -floraR; dx <= floraR; dx++) {
+        if (floraR >= 2 && dx * dx + dz * dz > floraR * floraR + 1.25) continue;
+        neededFlora.add(`${cx + dx},${cz + dz}`);
       }
     }
 
     if (chunkMoved) {
       this.lastChunkKey = key;
+      this.renderDistanceDirty = false;
       for (const [k, chunk] of this.chunks) {
-        if (!needed.has(k)) {
+        if (!neededChunks.has(k)) {
           chunk.vertexBuffer.destroy();
           chunk.indexBuffer.destroy();
           this.chunks.delete(k);
         }
       }
       for (const k of this.floraChunkCache.keys()) {
-        if (!needed.has(k)) {
+        if (!neededFlora.has(k)) {
           this.floraChunkCache.delete(k);
         }
       }
       this.floraDirty = true;
-      if (this.waterCenterKey !== key) {
+      if (this.waterCenterKey !== waterKey) {
         this.waterPending = true;
       }
     }
@@ -1363,7 +1397,7 @@ export class WorldRenderer {
     if (this.completedChunks.length > 0) {
       for (let i = 0; i < this.completedChunks.length; i++) {
         const data = this.completedChunks[i];
-        if (needed.has(data.key)) {
+        if (neededChunks.has(data.key)) {
           const old = this.chunks.get(data.key);
           if (old) {
             old.vertexBuffer.destroy();
@@ -1378,7 +1412,7 @@ export class WorldRenderer {
     if (this.completedFlora.length > 0) {
       for (let i = 0; i < this.completedFlora.length; i++) {
         const item = this.completedFlora[i];
-        if (needed.has(item.key)) {
+        if (neededFlora.has(item.key)) {
           this.floraChunkCache.set(item.key, item.buckets);
           registerChunkFloraColliders(item.cx, item.cz, this.worldSeed, item.buckets);
           this.floraDirty = true;
@@ -1388,18 +1422,19 @@ export class WorldRenderer {
     }
 
     if (this.completedWater) {
-      if (this.completedWater.key === key) {
+      if (this.completedWater.key === waterKey) {
         this.gpu.device.queue.writeBuffer(this.waterMesh.vertexBuffer, 0, this.completedWater.vertices);
-        this.waterCenterKey = key;
+        this.waterCenterKey = waterKey;
         this.waterPending = false;
       }
       this.completedWater = null;
     }
 
-    const missingChunks: Array<{ kx: number; kz: number; k: string; d2: number }> = [];
+    const missingChunks: Array<{ kx: number; kz: number; k: string; d2: number; inner: boolean }> = [];
     const missingFlora: Array<{ kx: number; kz: number; k: string; d2: number }> = [];
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -R; dz <= R; dz++) {
+      for (let dx = -R; dx <= R; dx++) {
+        if (R >= 2 && dx * dx + dz * dz > R * R + 1.25) continue;
         const kx = cx + dx;
         const kz = cz + dz;
         const k = `${kx},${kz}`;
@@ -1407,26 +1442,52 @@ export class WorldRenderer {
         const mz = (kz + 0.5) * CHUNK_SIZE - pz;
         const d2 = mx * mx + mz * mz;
         if (!this.chunks.has(k) && !this.inFlightChunks.has(k)) {
-          missingChunks.push({ kx, kz, k, d2 });
+          missingChunks.push({ kx, kz, k, d2, inner: Math.abs(dx) <= 1 && Math.abs(dz) <= 1 });
         }
-        if (!this.floraChunkCache.has(k) && !this.inFlightFlora.has(k)) {
+        if (neededFlora.has(k) && !this.floraChunkCache.has(k) && !this.inFlightFlora.has(k)) {
           missingFlora.push({ kx, kz, k, d2 });
         }
       }
     }
 
-    // Initial load: populate full 3x3 grid synchronously so first frame is complete with zero void flash
+    const waterHalfSpan = this.getWaterHalfSpan();
+
+    // Initial load: populate inner 3x3 synchronously so frame 1 is complete; stream outer rings off-thread!
     if (isInitialLoad) {
       for (const m of missingChunks) {
-        this.chunks.set(m.k, buildTerrainChunk(this.gpu.device, m.kx, m.kz, this.worldSeed));
+        if (m.inner) {
+          this.chunks.set(m.k, buildTerrainChunk(this.gpu.device, m.kx, m.kz, this.worldSeed));
+        } else if (this.worldWorker) {
+          this.inFlightChunks.add(m.k);
+          this.postWorkerJob({
+            type: 'chunk',
+            generation: this.workerGeneration,
+            worldSeed: this.worldSeed,
+            cx: m.kx,
+            cz: m.kz,
+          });
+        }
       }
-      this.uploadMergedFlora(cx, cz, true);
+      // Build inner 3x3 flora synchronously; stream outer flora ring off-thread if renderDistance >= 2
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const kx = cx + dx;
+          const kz = cz + dz;
+          const k = `${kx},${kz}`;
+          if (!this.floraChunkCache.has(k)) {
+            const b = generateChunkFlora(kx, kz, this.worldSeed);
+            this.floraChunkCache.set(k, b);
+            registerChunkFloraColliders(kx, kz, this.worldSeed, b);
+          }
+        }
+      }
+      this.uploadMergedFlora(cx, cz, false);
       this.floraDirty = false;
-      this.waterCenterKey = key;
+      this.waterCenterKey = waterKey;
       this.waterPending = false;
       const offsetX = (cx + 0.5) * CHUNK_SIZE;
       const offsetZ = (cz + 0.5) * CHUNK_SIZE;
-      const v = buildWaterVertices(this.worldSeed, offsetX, offsetZ, WATER_HALF_SPAN, WATER_SUBDIVS);
+      const v = buildWaterVertices(this.worldSeed, offsetX, offsetZ, waterHalfSpan, WATER_SUBDIVS);
       this.gpu.device.queue.writeBuffer(this.waterMesh.vertexBuffer, 0, v);
       return;
     }
@@ -1448,16 +1509,16 @@ export class WorldRenderer {
         }
       }
 
-      if (this.waterPending && this.inFlightWaterKey !== key) {
-        this.inFlightWaterKey = key;
+      if (this.waterPending && this.inFlightWaterKey !== waterKey) {
+        this.inFlightWaterKey = waterKey;
         this.postWorkerJob({
           type: 'water',
           generation: this.workerGeneration,
           worldSeed: this.worldSeed,
-          key,
+          key: waterKey,
           offsetX: (cx + 0.5) * CHUNK_SIZE,
           offsetZ: (cz + 0.5) * CHUNK_SIZE,
-          halfSpan: WATER_HALF_SPAN,
+          halfSpan: waterHalfSpan,
           subdivs: WATER_SUBDIVS,
         });
       }
@@ -1494,10 +1555,10 @@ export class WorldRenderer {
 
     if (this.waterPending) {
       this.waterPending = false;
-      this.waterCenterKey = key;
+      this.waterCenterKey = waterKey;
       const offsetX = (cx + 0.5) * CHUNK_SIZE;
       const offsetZ = (cz + 0.5) * CHUNK_SIZE;
-      const v = buildWaterVertices(this.worldSeed, offsetX, offsetZ, WATER_HALF_SPAN, WATER_SUBDIVS);
+      const v = buildWaterVertices(this.worldSeed, offsetX, offsetZ, waterHalfSpan, WATER_SUBDIVS);
       this.gpu.device.queue.writeBuffer(this.waterMesh.vertexBuffer, 0, v);
       return;
     }
@@ -1543,7 +1604,8 @@ export class WorldRenderer {
     this.ensureMicroFaunaContext(camPos[0], camPos[2], biomeId);
 
     const aspect = this.width / this.height;
-    const proj = mat4.perspective((fovDeg * Math.PI) / 180, aspect, 0.14, 420);
+    const farClip = Math.max(420, (this.renderDistance + 2.5) * CHUNK_SIZE * 1.45);
+    const proj = mat4.perspective((fovDeg * Math.PI) / 180, aspect, 0.14, farClip);
 
     const cp = Math.cos(pitch);
     const sp = Math.sin(pitch);
@@ -1639,7 +1701,8 @@ export class WorldRenderer {
     const fogR = this.smoothedFogTint[0] * dayScale * (1.0 - nukeDarken * 0.86) + ashFogR * nukeDarken;
     const fogG = this.smoothedFogTint[1] * dayScale * (1.0 - nukeDarken * 0.88) + ashFogG * nukeDarken;
     const fogB = this.smoothedFogTint[2] * dayScale * (1.0 - nukeDarken * 0.90) + ashFogB * nukeDarken;
-    const fogDens = 0.0068 + nukeDarken * 0.0052;
+    const baseFogDens = 0.0068 / (0.45 + 0.55 * this.renderDistance);
+    const fogDens = baseFogDens + nukeDarken * 0.0052;
 
     const frameData = new Float32Array(FRAME_UNIFORM_FLOATS);
     frameData.set(viewProj, 0);

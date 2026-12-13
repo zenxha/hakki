@@ -49,6 +49,15 @@
   let pointerLocked = $state(false);
   let muted = $state(false);
   let audioVolume = $state(bioSynth.getVolume());
+  let renderDistance = $state<number>((() => {
+    try {
+      const saved = Number(localStorage.getItem('hakki_render_distance'));
+      if (Number.isInteger(saved) && saved >= 1 && saved <= 4) return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 1;
+  })());
   let timeOfDay = $state(0.24);
 
   let currentBiome = $state<BiomeId>('meadow');
@@ -234,6 +243,7 @@
       const gpu = await initWebGpu();
       const ecosystem = new EcosystemSim(initial.seed, { x: playerPos.x, z: playerPos.z }, timeOfDay);
       const worldRenderer = new WorldRenderer(gpu, canvasEl, initial.seed, ecosystem);
+      worldRenderer.setRenderDistance(renderDistance);
       sim = ecosystem;
       renderer = worldRenderer;
 
@@ -1024,6 +1034,17 @@
     bioSynth.setVolume(vol);
   }
 
+  function handleSetRenderDistance(chunks: number): void {
+    const clamped = Math.max(1, Math.min(4, Math.round(chunks)));
+    renderDistance = clamped;
+    renderer?.setRenderDistance(clamped);
+    try {
+      localStorage.setItem('hakki_render_distance', String(clamped));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   async function shareCurrentCoords(): Promise<void> {
     const url = new URL(window.location.href);
     url.searchParams.set('seed', String(worldSeed));
@@ -1381,6 +1402,7 @@
     {damageFlash}
     {muted}
     {audioVolume}
+    {renderDistance}
     {pointerLocked}
     {escapeOpen}
     {toasts}
@@ -1392,6 +1414,7 @@
     onOpenMenu={openEscapeMenu}
     onToggleMute={toggleMute}
     onSetVolume={handleSetVolume}
+    onSetRenderDistance={handleSetRenderDistance}
     onShareCoords={shareCurrentCoords}
     onRandomSeed={handleRandomSeed}
     onApplySeed={(seed) => applyWorldSeed(seed)}

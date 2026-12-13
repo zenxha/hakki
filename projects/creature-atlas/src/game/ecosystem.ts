@@ -90,10 +90,12 @@ function getPreferredFlyerBand(
     };
   }
   const prefH = Math.max(2.0, g.hoverHeight + altBias);
-  const spread = Math.max(2.6, prefH * 0.42);
+  const spread = g.isGargantuan
+    ? Math.max(12.0, prefH * 0.55)
+    : Math.max(4.5, prefH * 0.52);
   return {
     center: groundRef + prefH,
-    minPref: Math.max(groundRef + 1.2, groundRef + prefH - spread),
+    minPref: Math.max(groundRef + (g.isGargantuan ? 9.0 : 1.4), groundRef + prefH - spread * 0.65),
     maxPref: groundRef + prefH + spread,
   };
 }
@@ -779,7 +781,7 @@ export class EcosystemSim {
       flightVy: 0,
       preferredAltOffset:
         genome.locomotion === 'hover'
-          ? (this.rng() - 0.5) * Math.min(4.8, genome.hoverHeight * 0.45)
+          ? (this.rng() - 0.5) * Math.min(genome.isGargantuan ? 20.0 : 11.0, genome.hoverHeight * 0.46)
           : 0,
       headYaw: 0,
       headPitch: 0,
@@ -1221,7 +1223,7 @@ export class EcosystemSim {
       const dx = c.x - playerPos.x;
       const dz = c.z - playerPos.z;
       const dist2 = dx * dx + dz * dz;
-      const maxDist = c.genome.isGargantuan ? 156 : 118;
+      const maxDist = c.genome.isGargantuan ? 196 : 124;
       // Nocturnal species retreat/despawn sooner when far away in bright daylight
       const daylightRetreat =
         nightness < 0.08 &&

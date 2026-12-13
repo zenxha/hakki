@@ -55,6 +55,7 @@
     damageFlash: number;
     muted: boolean;
     audioVolume: number;
+    renderDistance: number;
     pointerLocked: boolean;
     escapeOpen: boolean;
     toasts: ToastMessage[];
@@ -66,6 +67,7 @@
     onOpenMenu: () => void;
     onToggleMute: () => void;
     onSetVolume: (vol: number) => void;
+    onSetRenderDistance: (chunks: number) => void;
     onShareCoords: () => void;
     onRandomSeed: () => void;
     onApplySeed: (seed: number) => void;
@@ -109,6 +111,7 @@
     damageFlash,
     muted,
     audioVolume,
+    renderDistance,
     pointerLocked,
     escapeOpen,
     toasts,
@@ -120,6 +123,7 @@
     onOpenMenu,
     onToggleMute,
     onSetVolume,
+    onSetRenderDistance,
     onShareCoords,
     onRandomSeed,
     onApplySeed,
@@ -137,6 +141,8 @@
   const timePhase = $derived(getTimePhaseLabel(timeOfDay));
   const selectedHomeApp = $derived(PHONE_HOME_APPS[phoneHomeIndex] ?? PHONE_HOME_APPS[0]);
   const zoomMeters = $derived(MAP_ZOOM_METERS[mapZoomIdx % MAP_ZOOM_METERS.length]);
+
+  const renderDistanceMeters = $derived(Math.round((renderDistance + 0.5) * 96));
 
   function hotbarKeyLabel(idx: number): string {
     return idx === 9 ? '0' : String(idx + 1);
@@ -413,6 +419,23 @@
               value={muted ? 0 : audioVolume}
               oninput={(e) => onSetVolume(Number((e.currentTarget as HTMLInputElement).value))}
               aria-label="Master Volume"
+            />
+          </div>
+        </div>
+
+        <div class="phone-section">
+          <div class="sec-label mono">RENDER DISTANCE · {renderDistanceMeters}m</div>
+          <div class="audio-row">
+            <span class="rd-badge mono">{renderDistance * 2 + 1}×{renderDistance * 2 + 1}</span>
+            <input
+              class="vol-slider"
+              type="range"
+              min="1"
+              max="4"
+              step="1"
+              value={renderDistance}
+              oninput={(e) => onSetRenderDistance(Number((e.currentTarget as HTMLInputElement).value))}
+              aria-label="Render Distance"
             />
           </div>
         </div>
@@ -911,6 +934,17 @@
     text-align: center;
     padding-bottom: 10px;
     border-bottom: 1px solid rgba(148, 185, 220, 0.22);
+  }
+
+  .rd-badge {
+    font-size: 11px;
+    font-weight: 700;
+    color: #38e8d6;
+    background: rgba(56, 232, 214, 0.12);
+    border: 1px solid rgba(56, 232, 214, 0.3);
+    border-radius: 7px;
+    padding: 4px 8px;
+    white-space: nowrap;
   }
 
   .os-title {
