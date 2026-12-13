@@ -1,0 +1,11 @@
+{
+  "title": "Felt",
+  "tagline": "Harmony, voice-leading, and reharmonization workbench on a warm felt piano.",
+  "kind": "web",
+  "status": "live",
+  "tags": ["audio", "piano", "music-theory", "harmony"],
+  "install": "npm ci",
+  "test": "npm run typecheck && npm test",
+  "build": "npm run build",
+  "dist": "dist"
+}
