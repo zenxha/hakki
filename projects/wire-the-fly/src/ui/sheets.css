@@ -1,0 +1,135 @@
+/* Result sheet and level picker. */
+
+/* ----- sheets ----- */
+.sheet {
+  border: 1px solid var(--ink);
+  padding: 0;
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  width: min(440px, calc(100vw - 24px));
+}
+
+.sheet::backdrop {
+  background: rgba(30, 36, 40, 0.4);
+}
+
+.sheet-body {
+  padding: 18px 20px 16px;
+}
+
+.sheet-stars {
+  margin: 0;
+  font-size: 26px;
+  letter-spacing: 4px;
+  color: var(--ochre);
+  line-height: 1;
+}
+
+.sheet-body.lost .sheet-stars {
+  color: var(--rule-strong);
+}
+
+.sheet-title {
+  margin: 10px 0 4px;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.15;
+}
+
+.sheet-detail {
+  margin: 0 0 12px;
+  color: var(--ink-soft);
+}
+
+.sheet-note {
+  margin: 0 0 10px;
+  font-weight: 500;
+}
+
+.criteria {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.criteria li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.criteria .crit-star {
+  color: var(--ochre);
+}
+
+.criteria li.miss {
+  color: var(--ink-soft);
+}
+
+.criteria li.miss .crit-star {
+  color: var(--rule-strong);
+}
+
+.sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.picker-list {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.pick {
+  display: grid;
+  grid-template-columns: 32px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 6px;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  text-align: left;
+}
+
+.pick:hover {
+  background: #fff;
+}
+
+.pick.current {
+  background: #fff;
+  border-left: 2px solid var(--ink);
+}
+
+.pick-num {
+  font-family: var(--mono);
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+.pick-title {
+  font-weight: 500;
+}
+
+.pick-stars {
+  color: var(--ochre);
+  letter-spacing: 1px;
+}
+
+@media (max-width: 899px) {
+  .sheet {
+    margin: auto auto 0;
+    border-radius: 6px 6px 0 0;
+    width: 100%;
+    max-width: 100%;
+  }
+}

@@ -1,4 +1,4 @@
-import { bioSynth } from '../audio/bioSynth';
+import { bioSynth, getCreatureAcousticRange } from '../audio/bioSynth';
 import { getActiveTreeColliders, type TreeCollider } from '../engine/floraMesh';
 import { type BiomeId, sampleTerrain, sampleTerrainDensity, WATER_LEVEL } from '../procgen/biomes';
 import { type BehaviorState, type CreatureGenome, generateRegionalSpecies } from '../procgen/genome';
@@ -90,10 +90,12 @@ function getPreferredFlyerBand(
     };
   }
   const prefH = Math.max(2.0, g.hoverHeight + altBias);
-  const spread = Math.max(2.6, prefH * 0.42);
+  const spread = g.isGargantuan
+    ? Math.max(12.0, prefH * 0.55)
+    : Math.max(4.5, prefH * 0.52);
   return {
     center: groundRef + prefH,
-    minPref: Math.max(groundRef + 1.2, groundRef + prefH - spread),
+    minPref: Math.max(groundRef + (g.isGargantuan ? 9.0 : 1.4), groundRef + prefH - spread * 0.65),
     maxPref: groundRef + prefH + spread,
   };
 }
@@ -231,12 +233,31 @@ export class EcosystemSim {
   private nextUid = 1;
   private rng = createRng(12345);
   private lastCryAt = 0;
+  private surveyX = Number.NaN;
+  private surveyZ = Number.NaN;
+  private localWaterFrac = 0;
+  private localLandFrac = 1;
+  private nearbyWaterSpots: Array<{ x: number; z: number; depth: number }> = [];
+  private landSpawnCooldown = 0;
+  private aquaSpawnCooldown = 0;
+  private landFailStreak = 0;
+  private aquaFailStreak = 0;
+
+  /** Force a fresh habitat survey on the next update (e.g. after a nuclear crater reshapes terrain). */
+  invalidateHabitatSurvey(): void {
+    this.surveyX = Number.NaN;
+    this.surveyZ = Number.NaN;
+    this.landSpawnCooldown = 0;
+    this.aquaSpawnCooldown = 0;
+    this.landFailStreak = 0;
+    this.aquaFailStreak = 0;
+  }
 
   constructor(worldSeed: number, spawnCenter: { x: number; z: number }, initialTimeOfDay = 0.24) {
     this.worldSeed = worldSeed;
     this.rng = createRng(worldSeed ^ 0x9e3779b9);
 
-    this.populateAround(spawnCenter.x, spawnCenter.z, 34, 28, initialTimeOfDay);
+    this.populateAround(spawnCenter.x, spawnCenter.z, initialTimeOfDay);
   }
 
   getMesh(genome: CreatureGenome): ProceduralMesh {
@@ -258,10 +279,11 @@ export class EcosystemSim {
     slotBase = 0,
     abyssTier: 0 | 1 | 2 = 0,
     nocturnal = false,
+    exactSlot = false,
   ): CreatureGenome {
     const rx = Math.floor(x / REGION_SIZE);
     const rz = Math.floor(z / REGION_SIZE);
-    const slot = gargantuan || anomaly ? slotBase : slotBase + Math.floor(this.rng() * 8);
+    const slot = gargantuan || anomaly || exactSlot ? slotBase : slotBase + Math.floor(this.rng() * 8);
     return generateRegionalSpecies(this.worldSeed, biome, rx, rz, slot, {
       aquatic,
       gargantuan,
@@ -304,6 +326,63 @@ export class EcosystemSim {
     }
   }
 
+  private spawnLandGroupAt(
+    x: number,
+    z: number,
+    sample: ReturnType<typeof sampleTerrain>,
+    gargantuan: boolean,
+    nightness: number,
+  ): number {
+    const wantNocturnal = !gargantuan && nightness > 0.35 && this.rng() < 0.32 + nightness * 0.34;
+    const genome = this.pickRegionalSpecies(x, z, sample.biome, false, gargantuan, false, 0, 0, wantNocturnal);
+    const isFlyer = genome.locomotion === 'hover';
+    const isAmphibious = genome.habitat === 'amphibious';
+    // Amphibious creatures get full shoreline & shallows leeway (down to -1.65m) since they move freely between water and land
+    const minAllowedH = isFlyer ? -999 : isAmphibious ? WATER_LEVEL - 1.65 : WATER_LEVEL + 0.02;
+    if (sample.height < minAllowedH) return 0;
+
+    // Physical spacing guard so tiny islands don't stack large herds directly on top of each other
+    if (!gargantuan && !this.hasSpatialRoom(x, z, genome.size, false, isFlyer)) return 0;
+
+    const mesh = this.getMesh(genome);
+    const baseYaw = this.rng() * Math.PI * 2;
+    const leaderPhase = this.rng() * Math.PI * 2;
+    const y = getSurfaceTargetY(genome, mesh, sample.height, leaderPhase);
+    const leaderUid = this.pushEntity(genome, x, y, z, y, baseYaw, leaderPhase);
+
+    let groupCount = this.getGroupTargetSize(genome);
+    // Solitary parents occasionally spawn with 1 child; family groups often include 1-2 juveniles
+    const hasFamily = !gargantuan && !genome.unindexable && this.rng() < (groupCount > 1 ? 0.42 : 0.16);
+    if (hasFamily && groupCount === 1) groupCount = 2;
+    const juvenileCount = hasFamily ? (groupCount >= 4 && this.rng() < 0.45 ? 2 : 1) : 0;
+
+    let spawned = 1;
+    for (let k = 1; k < groupCount; k++) {
+      const isJuv = k >= groupCount - juvenileCount;
+      const juvScale = isJuv ? 0.46 + this.rng() * 0.12 : 1.0;
+      const offAng = this.rng() * Math.PI * 2;
+      const offDist = isJuv ? 1.8 + this.rng() * 2.8 : 3.2 + this.rng() * 7.8;
+      const mx = x + Math.cos(offAng) * offDist;
+      const mz = z + Math.sin(offAng) * offDist;
+      const mSample = sampleTerrain(mx, mz, this.worldSeed);
+      if (mSample.height < minAllowedH) continue;
+      const mPhase = leaderPhase + (this.rng() - 0.5) * 1.4;
+      const my = getSurfaceTargetY(genome, mesh, mSample.height, mPhase, 0, juvScale);
+      this.pushEntity(
+        genome,
+        mx,
+        my,
+        mz,
+        my,
+        baseYaw + (this.rng() - 0.5) * 0.45,
+        mPhase,
+        isJuv ? { parentUid: leaderUid, juvenileScale: juvScale } : undefined,
+      );
+      spawned++;
+    }
+    return spawned;
+  }
+
   private spawnLandGroup(
     cx: number,
     cz: number,
@@ -312,56 +391,16 @@ export class EcosystemSim {
     gargantuan = false,
     nightness = 0,
   ): number {
-    for (let attempt = 0; attempt < 12; attempt++) {
+    for (let attempt = 0; attempt < 16; attempt++) {
       const ang = this.rng() * Math.PI * 2;
-      const dist = minR + this.rng() * (maxR - minR);
+      const dist = Math.sqrt(minR * minR + this.rng() * (maxR * maxR - minR * minR));
       const x = cx + Math.cos(ang) * dist;
       const z = cz + Math.sin(ang) * dist;
       const sample = sampleTerrain(x, z, this.worldSeed);
-
-      if (sample.height < WATER_LEVEL - 0.25 && sample.biome !== 'tidal') continue;
-
-      const wantNocturnal = !gargantuan && nightness > 0.35 && this.rng() < 0.32 + nightness * 0.34;
-      const genome = this.pickRegionalSpecies(x, z, sample.biome, false, gargantuan, false, 0, 0, wantNocturnal);
-      if (genome.locomotion !== 'hover' && sample.height < WATER_LEVEL + 0.02) continue;
-
-      const mesh = this.getMesh(genome);
-      const baseYaw = this.rng() * Math.PI * 2;
-      const leaderPhase = this.rng() * Math.PI * 2;
-      const y = getSurfaceTargetY(genome, mesh, sample.height, leaderPhase);
-      const leaderUid = this.pushEntity(genome, x, y, z, y, baseYaw, leaderPhase);
-
-      let groupCount = this.getGroupTargetSize(genome);
-      // Solitary parents occasionally spawn with 1 child; family groups often include 1-2 juveniles
-      const hasFamily = !gargantuan && !genome.unindexable && this.rng() < (groupCount > 1 ? 0.42 : 0.16);
-      if (hasFamily && groupCount === 1) groupCount = 2;
-      const juvenileCount = hasFamily ? (groupCount >= 4 && this.rng() < 0.45 ? 2 : 1) : 0;
-
-      let spawned = 1;
-      for (let k = 1; k < groupCount; k++) {
-        const isJuv = k >= groupCount - juvenileCount;
-        const juvScale = isJuv ? 0.46 + this.rng() * 0.12 : 1.0;
-        const offAng = this.rng() * Math.PI * 2;
-        const offDist = isJuv ? 1.8 + this.rng() * 2.8 : 3.2 + this.rng() * 7.8;
-        const mx = x + Math.cos(offAng) * offDist;
-        const mz = z + Math.sin(offAng) * offDist;
-        const mSample = sampleTerrain(mx, mz, this.worldSeed);
-        if (genome.locomotion !== 'hover' && mSample.height < WATER_LEVEL + 0.02) continue;
-        const mPhase = leaderPhase + (this.rng() - 0.5) * 1.4;
-        const my = getSurfaceTargetY(genome, mesh, mSample.height, mPhase, 0, juvScale);
-        this.pushEntity(
-          genome,
-          mx,
-          my,
-          mz,
-          my,
-          baseYaw + (this.rng() - 0.5) * 0.45,
-          mPhase,
-          isJuv ? { parentUid: leaderUid, juvenileScale: juvScale } : undefined,
-        );
-        spawned++;
-      }
-      return spawned;
+      // Allow amphibious creatures & flyers on shorelines/shallows, and terrestrial creatures on dry land
+      if (sample.height < WATER_LEVEL - 1.65 && sample.biome !== 'tidal') continue;
+      const spawned = this.spawnLandGroupAt(x, z, sample, gargantuan, nightness);
+      if (spawned > 0) return spawned;
     }
     return 0;
   }
@@ -374,7 +413,10 @@ export class EcosystemSim {
     if (g.locomotion === 'hover') return true;
     if (g.habitat === 'aquatic') {
       if (g.isGargantuan) return h <= WATER_LEVEL - 6.8;
-      return h <= WATER_LEVEL - (isSeafloorDweller(g) ? 0.85 : 1.25);
+      const minDepth = isSeafloorDweller(g)
+        ? Math.max(0.55, g.size * 0.65)
+        : Math.max(0.75, g.size * 0.9);
+      return h <= WATER_LEVEL - minDepth;
     }
     if (g.habitat === 'amphibious') {
       return h >= WATER_LEVEL - 1.65;
@@ -467,114 +509,259 @@ export class EcosystemSim {
     return deepest;
   }
 
-  private spawnAquaticGroup(
-    cx: number,
-    cz: number,
-    minR: number,
-    maxR: number,
-    gargantuan = false,
-    giantSlot = 0,
-    nightness = 0,
-  ): number {
-    if (gargantuan) {
-      // Sample multiple points and strongly favor the deepest trenches available
-      const candidates: Array<{ x: number; z: number; sample: ReturnType<typeof sampleTerrain>; depth: number }> = [];
-      for (let attempt = 0; attempt < 32; attempt++) {
-        const ang = this.rng() * Math.PI * 2;
-        const dist = minR + this.rng() * (maxR - minR);
-        const x = cx + Math.cos(ang) * dist;
-        const z = cz + Math.sin(ang) * dist;
-        const sample = sampleTerrain(x, z, this.worldSeed);
-        const depth = WATER_LEVEL - sample.height;
-        if (depth >= 13.5) {
-          candidates.push({ x, z, sample, depth });
-        }
+  /**
+   * 64-point equal-area Vogel spiral survey of the local spawn disc (refreshed every ~12m of movement).
+   * Measures swimmable water fraction and caches exact water spots so even small inland ponds are found reliably.
+   */
+  private refreshLocalHabitatSurvey(px: number, pz: number, radius = 98): void {
+    const dx = px - this.surveyX;
+    const dz = pz - this.surveyZ;
+    if (Number.isFinite(this.surveyX) && dx * dx + dz * dz < 144) return;
+    this.surveyX = px;
+    this.surveyZ = pz;
+
+    const SAMPLES = 64;
+    const GOLDEN_ANGLE = 2.399963229728653;
+    const spots: Array<{ x: number; z: number; depth: number }> = [];
+    let landHits = 0;
+
+    for (let i = 0; i < SAMPLES; i++) {
+      const r = radius * Math.sqrt((i + 0.5) / SAMPLES);
+      const theta = i * GOLDEN_ANGLE;
+      const sx = px + Math.cos(theta) * r;
+      const sz = pz + Math.sin(theta) * r;
+      const h = sampleTerrain(sx, sz, this.worldSeed).height;
+      const depth = WATER_LEVEL - h;
+      if (depth >= 0.95) {
+        spots.push({ x: sx, z: sz, depth });
       }
-      if (candidates.length === 0) return 0;
-      candidates.sort((a, b) => b.depth - a.depth);
-      const pickIdx = Math.floor(this.rng() * Math.min(3, candidates.length));
-      const chosen = candidates[pickIdx];
-      const abyssTier: 0 | 1 | 2 = chosen.depth >= 36 ? 2 : chosen.depth >= 18 ? 1 : 0;
-      const genome = this.pickRegionalSpecies(chosen.x, chosen.z, chosen.sample.biome, true, true, false, giantSlot, abyssTier);
-      this.getMesh(genome);
-      const minSub = chosen.sample.height + 4.8;
-      const maxSub = WATER_LEVEL - Math.min(20, Math.max(3.6, chosen.depth * 0.42));
-      const swimY = minSub + this.rng() * Math.max(0.5, maxSub - minSub);
-      this.pushEntity(genome, chosen.x, swimY, chosen.z, swimY, this.rng() * Math.PI * 2, this.rng() * Math.PI * 2);
-      return 1;
+      if (h >= WATER_LEVEL - 1.55) {
+        landHits++;
+      }
     }
 
-    for (let attempt = 0; attempt < 16; attempt++) {
-      const ang = this.rng() * Math.PI * 2;
-      const dist = minR + this.rng() * (maxR - minR);
-      const x = cx + Math.cos(ang) * dist;
-      const z = cz + Math.sin(ang) * dist;
-      const sample = sampleTerrain(x, z, this.worldSeed);
-      const waterDepth = WATER_LEVEL - sample.height;
+    this.nearbyWaterSpots = spots;
+    this.localWaterFrac = spots.length / SAMPLES;
+    this.localLandFrac = landHits / SAMPLES;
+    this.landFailStreak = 0;
+    this.aquaFailStreak = 0;
+  }
 
-      if (waterDepth < 1.5) continue;
+  /** Checks whether a creature of `size` physically fits in the water at `(x, z)` (depth + turning room). */
+  private fitsInWater(x: number, z: number, centerDepth: number, size: number, gargantuan = false): boolean {
+    if (gargantuan) {
+      if (centerDepth < 14.0) return false;
+      let clear = 0;
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2;
+        if (WATER_LEVEL - sampleTerrain(x + Math.cos(a) * 18.0, z + Math.sin(a) * 18.0, this.worldSeed).height >= 10.0) {
+          clear++;
+        }
+      }
+      return clear >= 5;
+    }
 
-      const abyssTier: 0 | 1 | 2 = waterDepth >= 36 ? 2 : waterDepth >= 14 ? 1 : 0;
-      const wantNocturnal = abyssTier === 0 && nightness > 0.35 && this.rng() < 0.25 + nightness * 0.28;
-      const genome = this.pickRegionalSpecies(
+    // Small aquatic species fit comfortably in ~1.0m+ shallow ponds; larger swimmers need proportionally deeper & wider water
+    const minDepth = Math.max(0.95, size * 1.28);
+    if (centerDepth < minDepth) return false;
+
+    const probeRadius = Math.max(1.8, size * 2.3);
+    const probeMinDepth = Math.max(0.6, size * 0.72);
+    let clear = 0;
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2;
+      const d = WATER_LEVEL - sampleTerrain(x + Math.cos(a) * probeRadius, z + Math.sin(a) * probeRadius, this.worldSeed).height;
+      if (d >= probeMinDepth) clear++;
+    }
+    return clear >= 4;
+  }
+
+  /** Size-proportional spacing check so new groups don't spawn stacked directly on top of existing creatures. */
+  private hasSpatialRoom(x: number, z: number, size: number, aquatic: boolean, isFlyer = false): boolean {
+    const spacingMult = aquatic ? 2.3 : 2.1;
+    for (let i = 0; i < this.creatures.length; i++) {
+      const c = this.creatures[i];
+      if (c.dead) continue;
+      if ((c.genome.habitat === 'aquatic') !== aquatic) continue;
+      if (!aquatic && (c.genome.locomotion === 'hover') !== isFlyer) continue;
+      const otherSize = c.genome.size * c.juvenileScale;
+      const minDist = (size + otherSize) * spacingMult;
+      const dx = c.x - x;
+      const dz = c.z - z;
+      if (dx * dx + dz * dz < minDist * minDist) return false;
+    }
+    return true;
+  }
+
+  private spawnAquaticGroupAt(
+    x: number,
+    z: number,
+    sample: ReturnType<typeof sampleTerrain>,
+    nightness: number,
+  ): number {
+    const waterDepth = WATER_LEVEL - sample.height;
+    if (waterDepth < 0.95) return 0;
+
+    const abyssTier: 0 | 1 | 2 = waterDepth >= 36 ? 2 : waterDepth >= 14 ? 1 : 0;
+    const wantNocturnal = abyssTier === 0 && nightness > 0.35 && this.rng() < 0.25 + nightness * 0.28;
+
+    // Cycle through all 8 regional aquatic slots from a random offset to find a species that physically fits here
+    let genome: CreatureGenome | null = null;
+    const baseSlot = abyssTier > 0 ? 8 : 0;
+    const startSlot = Math.floor(this.rng() * 8);
+    for (let slotTry = 0; slotTry < 8; slotTry++) {
+      const slot = baseSlot + ((startSlot + slotTry) % 8);
+      const cand = this.pickRegionalSpecies(
         x,
         z,
         sample.biome,
         true,
         false,
         false,
-        abyssTier > 0 ? 8 : 0,
+        slot,
         abyssTier,
         wantNocturnal,
+        true,
       );
-      const mesh = this.getMesh(genome);
-      const benthic = isSeafloorDweller(genome);
-      const minSub = sample.height + 0.85;
-      const maxSub = WATER_LEVEL - (abyssTier === 2 ? 12.0 : abyssTier === 1 ? 4.5 : 0.6);
-      const safeMaxSub = Math.max(minSub + 0.25, maxSub);
-      const leaderPhase = this.rng() * Math.PI * 2;
-      const swimY = benthic
-        ? getSurfaceTargetY(genome, mesh, sample.height, leaderPhase)
-        : minSub + this.rng() * Math.max(0.2, safeMaxSub - minSub);
-      const baseYaw = this.rng() * Math.PI * 2;
-      const leaderUid = this.pushEntity(genome, x, swimY, z, swimY, baseYaw, leaderPhase);
-
-      let groupCount = this.getGroupTargetSize(genome);
-      const hasFamily = this.rng() < (groupCount > 1 ? 0.36 : 0.14);
-      if (hasFamily && groupCount === 1) groupCount = 2;
-      const juvenileCount = hasFamily ? (groupCount >= 4 && this.rng() < 0.4 ? 2 : 1) : 0;
-
-      let spawned = 1;
-      for (let k = 1; k < groupCount; k++) {
-        const isJuv = k >= groupCount - juvenileCount;
-        const juvScale = isJuv ? 0.46 + this.rng() * 0.12 : 1.0;
-        const offAng = this.rng() * Math.PI * 2;
-        const offDist = isJuv ? 1.6 + this.rng() * 2.4 : 2.6 + this.rng() * 6.5;
-        const mx = x + Math.cos(offAng) * offDist;
-        const mz = z + Math.sin(offAng) * offDist;
-        const mSample = sampleTerrain(mx, mz, this.worldSeed);
-        if (mSample.height > WATER_LEVEL - (benthic ? 0.95 : 1.3)) continue;
-        const mPhase = leaderPhase + (this.rng() - 0.5) * 1.2;
-        const mMin = mSample.height + 0.75;
-        const mMax = WATER_LEVEL - 0.55;
-        const mSwimY = benthic
-          ? getSurfaceTargetY(genome, mesh, mSample.height, mPhase, 0, juvScale)
-          : Math.min(mMax, Math.max(mMin, swimY + (this.rng() - 0.5) * 1.4));
-        this.pushEntity(
-          genome,
-          mx,
-          mSwimY,
-          mz,
-          mSwimY,
-          baseYaw + (this.rng() - 0.5) * 0.4,
-          mPhase,
-          isJuv ? { parentUid: leaderUid, juvenileScale: juvScale } : undefined,
-        );
-        spawned++;
+      if (this.fitsInWater(x, z, waterDepth, cand.size, false)) {
+        genome = cand;
+        break;
       }
-      return spawned;
+    }
+    if (!genome) return 0;
+    if (!this.hasSpatialRoom(x, z, genome.size, true)) return 0;
+
+    const mesh = this.getMesh(genome);
+    const benthic = isSeafloorDweller(genome);
+    const minClear = Math.max(0.35, Math.min(0.75, genome.size * 0.5));
+    const topClear = Math.max(0.28, Math.min(0.6, genome.size * 0.35));
+    const minSub = sample.height + minClear;
+    const maxSub = WATER_LEVEL - (abyssTier === 2 ? 12.0 : abyssTier === 1 ? 4.5 : topClear);
+    const safeMaxSub = Math.max(minSub + 0.15, maxSub);
+    const leaderPhase = this.rng() * Math.PI * 2;
+    const swimY = benthic
+      ? getSurfaceTargetY(genome, mesh, sample.height, leaderPhase)
+      : minSub + this.rng() * Math.max(0.15, safeMaxSub - minSub);
+    const baseYaw = this.rng() * Math.PI * 2;
+    const leaderUid = this.pushEntity(genome, x, swimY, z, swimY, baseYaw, leaderPhase);
+
+    let groupCount = this.getGroupTargetSize(genome);
+    const hasFamily = this.rng() < (groupCount > 1 ? 0.36 : 0.14);
+    if (hasFamily && groupCount === 1) groupCount = 2;
+    const juvenileCount = hasFamily ? (groupCount >= 4 && this.rng() < 0.4 ? 2 : 1) : 0;
+
+    let spawned = 1;
+    for (let k = 1; k < groupCount; k++) {
+      const isJuv = k >= groupCount - juvenileCount;
+      const juvScale = isJuv ? 0.46 + this.rng() * 0.12 : 1.0;
+      const effSize = genome.size * juvScale;
+      const offAng = this.rng() * Math.PI * 2;
+      const offDist = isJuv
+        ? 1.2 + this.rng() * 1.8
+        : Math.max(1.4, effSize * 1.8) + this.rng() * Math.max(2.0, effSize * 2.8);
+      const mx = x + Math.cos(offAng) * offDist;
+      const mz = z + Math.sin(offAng) * offDist;
+      const mSample = sampleTerrain(mx, mz, this.worldSeed);
+      const mMinDepth = benthic ? Math.max(0.55, effSize * 0.65) : Math.max(0.75, effSize * 0.95);
+      if (WATER_LEVEL - mSample.height < mMinDepth) continue;
+      const mPhase = leaderPhase + (this.rng() - 0.5) * 1.2;
+      const mMin = mSample.height + Math.max(0.32, Math.min(0.72, effSize * 0.48));
+      const mMax = WATER_LEVEL - Math.max(0.25, Math.min(0.55, effSize * 0.34));
+      const mSwimY = benthic
+        ? getSurfaceTargetY(genome, mesh, mSample.height, mPhase, 0, juvScale)
+        : Math.min(mMax, Math.max(mMin, swimY + (this.rng() - 0.5) * 1.2));
+      this.pushEntity(
+        genome,
+        mx,
+        mSwimY,
+        mz,
+        mSwimY,
+        baseYaw + (this.rng() - 0.5) * 0.4,
+        mPhase,
+        isJuv ? { parentUid: leaderUid, juvenileScale: juvScale } : undefined,
+      );
+      spawned++;
+    }
+    return spawned;
+  }
+
+  /**
+   * Spawns an aquatic group using discovered nearby water spots (so small ponds are reliably found)
+   * or uniform annulus sampling in wide bays/oceans, strictly gated by physical water fit & size-scaled spacing.
+   */
+  private spawnAquaticGroup(
+    cx: number,
+    cz: number,
+    minR: number,
+    maxR: number,
+    nightness: number,
+  ): number {
+    const spots = this.nearbyWaterSpots;
+    for (let attempt = 0; attempt < 14; attempt++) {
+      let x: number;
+      let z: number;
+      if (spots.length > 0 && (this.localWaterFrac < 0.35 || attempt < 8)) {
+        const spot = spots[Math.floor(this.rng() * spots.length)];
+        const jitterR = Math.sqrt(this.rng()) * 11.0;
+        const jitterA = this.rng() * Math.PI * 2;
+        x = spot.x + Math.cos(jitterA) * jitterR;
+        z = spot.z + Math.sin(jitterA) * jitterR;
+        const distPlayer = Math.hypot(x - cx, z - cz);
+        if (distPlayer < minR || distPlayer > maxR) {
+          // If spot itself is in range, fall back to the spot directly
+          const spotDist = Math.hypot(spot.x - cx, spot.z - cz);
+          if (spotDist >= Math.min(minR, 14) && spotDist <= maxR) {
+            x = spot.x;
+            z = spot.z;
+          } else {
+            continue;
+          }
+        }
+      } else {
+        const ang = this.rng() * Math.PI * 2;
+        const dist = Math.sqrt(minR * minR + this.rng() * (maxR * maxR - minR * minR));
+        x = cx + Math.cos(ang) * dist;
+        z = cz + Math.sin(ang) * dist;
+      }
+
+      const sample = sampleTerrain(x, z, this.worldSeed);
+      if (WATER_LEVEL - sample.height < 0.95) continue;
+      const spawned = this.spawnAquaticGroupAt(x, z, sample, nightness);
+      if (spawned > 0) return spawned;
     }
     return 0;
+  }
+
+  private spawnAquaticGiant(
+    cx: number,
+    cz: number,
+    minR: number,
+    maxR: number,
+    giantSlot = 0,
+  ): number {
+    const candidates: Array<{ x: number; z: number; sample: ReturnType<typeof sampleTerrain>; depth: number }> = [];
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const ang = this.rng() * Math.PI * 2;
+      const dist = Math.sqrt(minR * minR + this.rng() * (maxR * maxR - minR * minR));
+      const x = cx + Math.cos(ang) * dist;
+      const z = cz + Math.sin(ang) * dist;
+      const sample = sampleTerrain(x, z, this.worldSeed);
+      const depth = WATER_LEVEL - sample.height;
+      if (this.fitsInWater(x, z, depth, 5.0, true)) {
+        candidates.push({ x, z, sample, depth });
+      }
+    }
+    if (candidates.length === 0) return 0;
+    candidates.sort((a, b) => b.depth - a.depth);
+    const chosen = candidates[Math.floor(this.rng() * Math.min(3, candidates.length))];
+    const abyssTier: 0 | 1 | 2 = chosen.depth >= 36 ? 2 : chosen.depth >= 18 ? 1 : 0;
+    const genome = this.pickRegionalSpecies(chosen.x, chosen.z, chosen.sample.biome, true, true, false, giantSlot, abyssTier);
+    this.getMesh(genome);
+    const minSub = chosen.sample.height + 4.8;
+    const maxSub = WATER_LEVEL - Math.min(20, Math.max(3.6, chosen.depth * 0.42));
+    const swimY = minSub + this.rng() * Math.max(0.5, maxSub - minSub);
+    this.pushEntity(genome, chosen.x, swimY, chosen.z, swimY, this.rng() * Math.PI * 2, this.rng() * Math.PI * 2);
+    return 1;
   }
 
   private pushEntity(
@@ -611,7 +798,7 @@ export class EcosystemSim {
       flightVy: 0,
       preferredAltOffset:
         genome.locomotion === 'hover'
-          ? (this.rng() - 0.5) * Math.min(4.8, genome.hoverHeight * 0.45)
+          ? (this.rng() - 0.5) * Math.min(genome.isGargantuan ? 20.0 : 11.0, genome.hoverHeight * 0.46)
           : 0,
       headYaw: 0,
       headPitch: 0,
@@ -648,24 +835,33 @@ export class EcosystemSim {
     return uid;
   }
 
-  private populateAround(px: number, pz: number, landTarget: number, aquaTarget: number, timeOfDay = 0.24): void {
+  private populateAround(px: number, pz: number, timeOfDay = 0.24): void {
     const nightness = getNightness(timeOfDay);
-    let landCount = 0;
+    this.refreshLocalHabitatSurvey(px, pz);
+
+    // Sublinear area scaling (sqrt of habitat fraction) so small ponds still draw modest life without cramming,
+    // while wide oceans stay abundant (~38-41 aquatic) and open land stays lively (~34 land/amphibious/air).
+    const landTarget = this.localLandFrac > 0 ? Math.max(6, Math.round(34 * Math.sqrt(this.localLandFrac))) : 6;
+    const aquaTarget = this.localWaterFrac > 0 ? Math.round(38 * Math.sqrt(this.localWaterFrac)) : 0;
+
+    let landSpawned = 0;
     let safety = 0;
-    while (landCount < landTarget && safety++ < landTarget * 2) {
-      landCount += this.spawnLandGroup(px, pz, 14, 92, false, nightness);
+    while (landSpawned < landTarget && safety++ < landTarget * 3) {
+      landSpawned += this.spawnLandGroup(px, pz, 14, 96, false, nightness);
     }
-    let aquaCount = 0;
+
+    let aquaSpawned = 0;
     safety = 0;
-    while (aquaCount < aquaTarget && safety++ < aquaTarget * 3) {
-      aquaCount += this.spawnAquaticGroup(px, pz, 14, 96, false, 0, nightness);
+    while (aquaSpawned < aquaTarget && safety++ < aquaTarget * 3) {
+      aquaSpawned += this.spawnAquaticGroup(px, pz, 14, 96, nightness);
     }
+
     // Independently spawn 1 rare land gargantuan and 1..3 deep-ocean aquatic gargantuans depending on abyss depth
     this.spawnLandGroup(px, pz, 74, 112, true, nightness);
     const deepestOcean = this.estimateMaxOceanDepthNear(px, pz, 92);
     const initialAquaGiants = deepestOcean >= 46 ? 3 : deepestOcean >= 28 ? 2 : 1;
     for (let gIdx = 0; gIdx < initialAquaGiants; gIdx++) {
-      this.spawnAquaticGroup(px, pz, 62, 114, true, gIdx, nightness);
+      this.spawnAquaticGiant(px, pz, 62, 114, gIdx);
     }
     // Very rare solitary unindexable figure spawns occasionally at far distance (more likely at night)
     if (this.rng() < (nightness > 0.5 ? 0.28 : 0.14)) {
@@ -747,6 +943,84 @@ export class EcosystemSim {
     }
     if (this.gibs.length > 240) {
       this.gibs.splice(0, this.gibs.length - 240);
+    }
+  }
+
+  /** Spawns bursting prismatic crystal shards when mining/shattering a crystal spire. */
+  spawnCrystalShards(
+    x: number,
+    y: number,
+    z: number,
+    color: [number, number, number],
+    scale = 1.0,
+    count = 14,
+  ): void {
+    const bright: [number, number, number] = [
+      Math.min(1, color[0] * 0.6 + 0.45),
+      Math.min(1, color[1] * 0.6 + 0.45),
+      Math.min(1, color[2] * 0.6 + 0.45),
+    ];
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const burst = 2.8 + Math.random() * 5.8;
+      this.gibs.push({
+        x: x + (Math.random() - 0.5) * 0.65 * scale,
+        y: y + Math.random() * 1.6 * scale,
+        z: z + (Math.random() - 0.5) * 0.65 * scale,
+        vx: Math.cos(a) * burst,
+        vy: 3.2 + Math.random() * 5.6,
+        vz: Math.sin(a) * burst,
+        yaw: Math.random() * Math.PI * 2,
+        pitch: Math.random() * Math.PI * 2,
+        roll: Math.random() * Math.PI * 2,
+        angVx: (Math.random() - 0.5) * 18,
+        angVy: (Math.random() - 0.5) * 18,
+        angVz: (Math.random() - 0.5) * 18,
+        scale: Math.max(0.10, (0.12 + Math.random() * 0.16) * scale),
+        stretchX: 0.45 + Math.random() * 0.4,
+        stretchZ: 1.2 + Math.random() * 1.1,
+        colorA: color,
+        colorB: bright,
+        life: 6.5,
+        maxLife: 6.5,
+      });
+    }
+    if (this.gibs.length > 260) {
+      this.gibs.splice(0, this.gibs.length - 260);
+    }
+  }
+
+  /** Spawns glowing volcanic rock & ash debris tossed out by a nuclear crater detonation. */
+  spawnCraterDebris(x: number, y: number, z: number, radius: number, count = 42): void {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * radius * 0.75;
+      const speed = 10 + Math.random() * 24;
+      const fiery = i % 3 === 0;
+      this.gibs.push({
+        x: x + Math.cos(a) * r,
+        y: y + 0.6 + Math.random() * 2.5,
+        z: z + Math.sin(a) * r,
+        vx: Math.cos(a) * speed,
+        vy: 14 + Math.random() * 26,
+        vz: Math.sin(a) * speed,
+        yaw: Math.random() * Math.PI * 2,
+        pitch: Math.random() * Math.PI * 2,
+        roll: Math.random() * Math.PI * 2,
+        angVx: (Math.random() - 0.5) * 14,
+        angVy: (Math.random() - 0.5) * 14,
+        angVz: (Math.random() - 0.5) * 14,
+        scale: 0.24 + Math.random() * 0.42,
+        stretchX: 0.7 + Math.random() * 0.8,
+        stretchZ: 0.7 + Math.random() * 0.8,
+        colorA: fiery ? [0.95, 0.34, 0.08] : [0.16, 0.14, 0.16],
+        colorB: fiery ? [1.0, 0.72, 0.22] : [0.32, 0.22, 0.18],
+        life: 11.0,
+        maxLife: 11.0,
+      });
+    }
+    if (this.gibs.length > 260) {
+      this.gibs.splice(0, this.gibs.length - 260);
     }
   }
 
@@ -966,7 +1240,7 @@ export class EcosystemSim {
       const dx = c.x - playerPos.x;
       const dz = c.z - playerPos.z;
       const dist2 = dx * dx + dz * dz;
-      const maxDist = c.genome.isGargantuan ? 156 : 118;
+      const maxDist = c.genome.isGargantuan ? 196 : 124;
       // Nocturnal species retreat/despawn sooner when far away in bright daylight
       const daylightRetreat =
         nightness < 0.08 &&
@@ -986,15 +1260,51 @@ export class EcosystemSim {
       }
     }
 
-    let safety = 0;
-    while (landCount < 34 && safety++ < 12) {
-      const added = this.spawnLandGroup(playerPos.x, playerPos.z, 52, 102, false, nightness);
-      if (added > 0) landCount += added;
+    this.refreshLocalHabitatSurvey(playerPos.x, playerPos.z);
+    const landTarget = this.localLandFrac > 0 ? Math.max(6, Math.round(34 * Math.sqrt(this.localLandFrac))) : 0;
+    const aquaTarget = this.localWaterFrac > 0 ? Math.round(38 * Math.sqrt(this.localWaterFrac)) : 0;
+
+    this.landSpawnCooldown = Math.max(0, this.landSpawnCooldown - dt);
+    this.aquaSpawnCooldown = Math.max(0, this.aquaSpawnCooldown - dt);
+
+    if (landCount < landTarget && this.landSpawnCooldown <= 0) {
+      let spawnedAny = false;
+      for (let tries = 0; tries < 2 && landCount < landTarget; tries++) {
+        const added = this.spawnLandGroup(playerPos.x, playerPos.z, 36, 98, false, nightness);
+        if (added > 0) {
+          landCount += added;
+          spawnedAny = true;
+        } else {
+          break;
+        }
+      }
+      if (spawnedAny) {
+        this.landFailStreak = 0;
+        this.landSpawnCooldown = 0.25;
+      } else {
+        this.landFailStreak = Math.min(4, this.landFailStreak + 1);
+        this.landSpawnCooldown = Math.min(4.0, 0.5 * (1 << (this.landFailStreak - 1)));
+      }
     }
-    safety = 0;
-    while (aquaCount < 28 && safety++ < 20) {
-      const added = this.spawnAquaticGroup(playerPos.x, playerPos.z, 35, 98, false, 0, nightness);
-      if (added > 0) aquaCount += added;
+
+    if (aquaCount < aquaTarget && this.aquaSpawnCooldown <= 0) {
+      let spawnedAny = false;
+      for (let tries = 0; tries < 2 && aquaCount < aquaTarget; tries++) {
+        const added = this.spawnAquaticGroup(playerPos.x, playerPos.z, 22, 98, nightness);
+        if (added > 0) {
+          aquaCount += added;
+          spawnedAny = true;
+        } else {
+          break;
+        }
+      }
+      if (spawnedAny) {
+        this.aquaFailStreak = 0;
+        this.aquaSpawnCooldown = 0.25;
+      } else {
+        this.aquaFailStreak = Math.min(4, this.aquaFailStreak + 1);
+        this.aquaSpawnCooldown = Math.min(4.0, 0.5 * (1 << (this.aquaFailStreak - 1)));
+      }
     }
 
     // Independently spawn rare land gargantuans and depth-scaled deep-ocean aquatic gargantuans
@@ -1004,7 +1314,7 @@ export class EcosystemSim {
     const localMaxDepth = this.estimateMaxOceanDepthNear(playerPos.x, playerPos.z, 92);
     const targetAquaGiants = localMaxDepth >= 46 ? 3 : localMaxDepth >= 28 ? 2 : 1;
     if (aquaGiantCount < targetAquaGiants && Math.random() < dt * (localMaxDepth >= 36 ? 0.85 : 0.48)) {
-      this.spawnAquaticGroup(playerPos.x, playerPos.z, 62, 116, true, aquaGiantCount, nightness);
+      this.spawnAquaticGiant(playerPos.x, playerPos.z, 62, 116, aquaGiantCount);
     }
 
     // Very rare solitary unindexable figure spawn far away (more likely at night)
@@ -1970,7 +2280,7 @@ export class EcosystemSim {
 
       if (g.habitat === 'aquatic' && !seafloor) {
         // Hard aquatic shoreline guard: reject steps moving shallower into invalid depth while allowing deeper recovery
-        const minValidDepth = g.isGargantuan ? 6.5 : 1.55;
+        const minValidDepth = g.isGargantuan ? 6.5 : Math.max(0.7, g.size * 0.85);
         const steppingIntoShallow =
           nextSample.height > WATER_LEVEL - minValidDepth && nextSample.height > sampleNow.height;
         const activeSample = steppingIntoShallow ? sampleNow : nextSample;
@@ -1980,8 +2290,8 @@ export class EcosystemSim {
         } else {
           c.targetYaw = wrapAngle(c.yaw + c.coastTurnBias * 1.4);
         }
-        const minClear = g.isGargantuan ? 3.2 : 0.75;
-        const maxCeil = g.isGargantuan ? WATER_LEVEL - 3.0 : WATER_LEVEL - 0.55;
+        const minClear = g.isGargantuan ? 3.2 : Math.max(0.35, Math.min(0.75, g.size * 0.5));
+        const maxCeil = g.isGargantuan ? WATER_LEVEL - 3.0 : WATER_LEVEL - Math.max(0.28, Math.min(0.55, g.size * 0.35));
         const safeFloorY = activeSample.height + minClear;
         const clampedDepth =
           safeFloorY >= maxCeil
@@ -2201,10 +2511,16 @@ export class EcosystemSim {
   }
 
   private tryPlayAmbientCry(c: CreatureEntity, dist: number, time: number, urgent: boolean): void {
-    const maxAudioDist = c.genome.isGargantuan ? 75 : 36;
-    if (dist > maxAudioDist || (!urgent && time - this.lastCryAt < 1.6)) return;
+    const effScale = c.genome.size * c.juvenileScale;
+    const acoustic = getCreatureAcousticRange(effScale, c.genome.isGargantuan);
+    if (dist > acoustic.maxDistance || (!urgent && time - this.lastCryAt < 1.6)) return;
     this.lastCryAt = time;
-    const atten = Math.max(0.04, (c.genome.isGargantuan ? 0.24 : c.isJuvenile ? 0.11 : 0.16) * (1 - dist / (maxAudioDist + 2)));
+    // WebAudio HRTF PannerNode handles 3D panning + distance rolloff; base gain reflects creature lung power
+    const baseGain = c.genome.isGargantuan
+      ? 0.30
+      : c.isJuvenile
+        ? 0.13
+        : Math.min(0.24, 0.14 + effScale * 0.032);
     let vocal = c.genome.vocal;
     if (c.isJuvenile) {
       vocal = {
@@ -2217,7 +2533,12 @@ export class EcosystemSim {
     if (c.behavior === 'enraged') {
       vocal = { ...vocal, baseFreq: vocal.baseFreq * 0.72, noiseMix: Math.min(0.7, vocal.noiseMix + 0.25) };
     }
-    bioSynth.playCreatureCry(vocal, atten);
+    bioSynth.playCreatureCry(vocal, baseGain, {
+      pos: [c.x, c.y, c.z],
+      refDistance: acoustic.refDistance,
+      maxDistance: acoustic.maxDistance,
+      rolloffFactor: acoustic.rolloff,
+    });
   }
 
   findTargetInSight(

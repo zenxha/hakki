@@ -1,0 +1,24 @@
+{
+  "name": "wire-the-fly",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Puzzle game: wire a fruit fly's sensor neurons to its muscles and watch it act.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6",
+    "vitest": "^3.2.7"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1"
+  }
+}

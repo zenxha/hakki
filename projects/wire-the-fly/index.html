@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#e6e9e4" />
+  <meta name="description" content="Be a fruit fly's nervous system: wire sensors to muscles and watch it act." />
+  <title>HAKKI — wire-the-fly</title>
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <a class="brand-home" href="../">HAKKI</a>
+        <span class="slash">/</span>
+        <span class="brand-sub">wire-the-fly</span>
+      </div>
+      <button id="btn-levels" class="level-chip" type="button" aria-haspopup="dialog">
+        <span class="level-num" id="level-num">1</span>
+        <span class="level-title" id="level-title">First whiff</span>
+        <span class="chip-stars" id="level-stars" aria-hidden="true"></span>
+      </button>
+    </header>
+
+    <main class="stage">
+      <section class="bench" aria-label="Petri dish">
+        <div class="hud" id="hud" aria-live="off">
+          <div class="hud-item hud-time"><span class="hud-label">time</span><span class="hud-val" id="hud-time">0.0</span></div>
+          <div class="hud-item hud-goal"><span class="hud-label" id="hud-goal-label">fruit</span><span class="hud-val" id="hud-goal">0/1</span></div>
+          <div class="hud-item hud-wires"><span class="hud-label">wires</span><span class="hud-val" id="hud-wires">0 / 1</span></div>
+          <div class="hud-item hud-stars" id="hud-stars" role="img" aria-label="Best: 0 of 3 stars"></div>
+        </div>
+        <div class="dish-wrap">
+          <canvas id="dish" class="dish" role="img" aria-label="Petri dish with the fly"></canvas>
+          <div class="dish-banner" id="dish-banner" aria-live="polite"></div>
+        </div>
+        <div class="run-bar">
+          <button id="btn-run" class="btn btn-run" type="button">Run</button>
+          <button id="btn-reset" class="btn btn-quiet" type="button">Reset</button>
+          <div class="speed" role="group" aria-label="Speed">
+            <button class="speed-btn" type="button" data-speed="1" aria-pressed="true">1×</button>
+            <button class="speed-btn" type="button" data-speed="2" aria-pressed="false">2×</button>
+            <button class="speed-btn" type="button" data-speed="4" aria-pressed="false">4×</button>
+          </div>
+        </div>
+        <article class="brief" id="brief" aria-label="Level brief">
+          <p class="story" id="brief-story"></p>
+          <p class="goal" id="brief-goal"></p>
+          <details class="hint" id="brief-hint">
+            <summary>Hint</summary>
+            <p id="brief-hint-text"></p>
+          </details>
+        </article>
+      </section>
+
+      <section class="scope" aria-label="Wiring board">
+        <div class="scope-head">
+          <p class="scope-status" id="board-status" aria-live="polite">Tap a sensor to start a wire.</p>
+          <div class="scope-tools">
+            <button id="btn-inter" class="tool" type="button">+ Interneuron</button>
+            <button id="btn-undo" class="tool" type="button">Undo</button>
+            <button id="btn-clear" class="tool" type="button">Clear</button>
+          </div>
+        </div>
+        <div class="board" id="board">
+          <svg class="wires" id="wires" aria-label="Wires"></svg>
+          <div class="nodes" id="nodes"></div>
+          <div class="wire-editor" id="wire-editor" role="dialog" aria-label="Edit wire" hidden></div>
+        </div>
+        <div class="raster-wrap">
+          <canvas id="raster" class="raster" role="img" aria-label="Spike raster: one row per neuron, time scrolling left"></canvas>
+        </div>
+      </section>
+    </main>
+
+    <dialog class="sheet" id="result" aria-labelledby="result-title"></dialog>
+    <dialog class="sheet picker" id="picker" aria-labelledby="picker-title"></dialog>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

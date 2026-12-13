@@ -1,0 +1,57 @@
+/* Petri dish canvas and its result banner. */
+
+.dish-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  max-width: 560px;
+  align-self: center;
+}
+
+.dish {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.dish-banner {
+  position: absolute;
+  left: 50%;
+  bottom: 7%;
+  transform: translateX(-50%);
+  max-width: 86%;
+  padding: 6px 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--ink);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 14px;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.dish-banner.show {
+  opacity: 1;
+}
+
+.dish-banner.lose {
+  border-color: var(--alert);
+  color: var(--alert);
+}
+
+@media (max-width: 899px) {
+  .dish-wrap {
+    order: 2;
+  }
+}
+
+@media (min-width: 900px) {
+  .dish-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: auto;
+    max-width: 100%;
+    height: auto;
+  }
+}

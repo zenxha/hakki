@@ -730,12 +730,12 @@ export function generateSpeciesFromSeed(
   let hoverHeight = 0;
   if (locomotion === 'hover') {
     if (isGargantuan) {
-      hoverHeight = range(rng, 11.0, 20.0);
+      hoverHeight = range(rng, 24.0, 54.0);
     } else {
       const tier = rng();
-      if (tier < 0.34) hoverHeight = range(rng, 2.2, 4.4);
-      else if (tier < 0.72) hoverHeight = range(rng, 5.4, 10.5);
-      else hoverHeight = range(rng, 11.5, 19.5);
+      if (tier < 0.28) hoverHeight = range(rng, 2.5, 6.2);
+      else if (tier < 0.65) hoverHeight = range(rng, 7.5, 17.5);
+      else hoverHeight = range(rng, 18.0, 38.0);
     }
   }
 
