@@ -137,6 +137,34 @@ function smoothstep01(edge0: number, edge1: number, x: number): number {
 }
 
 /**
+ * Returns a smoothly blended biome fog/sky tint based on continuous elevation, moisture, and heat
+ * (matching terrain.wgsl's smooth biome blending so atmosphere transitions seamlessly across borders).
+ */
+export function sampleBlendedFogTint(sample: TerrainSample): [number, number, number] {
+  const h = sample.height;
+  const wTidal = 1.0 - smoothstep01(1.2, 4.2, h);
+  const wBasalt = smoothstep01(16.5, 24.5, h);
+  const dryWeight = smoothstep01(0.54, 0.32, sample.moisture) + smoothstep01(0.56, 0.72, sample.heat) * 0.6;
+  const wCanyon = Math.max(0, Math.min(1, dryWeight)) * (1.0 - wTidal) * (1.0 - wBasalt);
+  const lushRem = Math.max(0, 1.0 - wTidal - wBasalt - wCanyon);
+  const wForest = lushRem * smoothstep01(0.50, 0.66, sample.moisture) * smoothstep01(3.0, 6.2, h);
+  const wMeadow = Math.max(0, lushRem - wForest);
+
+  const sum = wTidal + wBasalt + wCanyon + wForest + wMeadow || 1;
+  const t = BIOMES.tidal.fogTint;
+  const b = BIOMES.basalt.fogTint;
+  const c = BIOMES.canyon.fogTint;
+  const f = BIOMES.forest.fogTint;
+  const m = BIOMES.meadow.fogTint;
+
+  return [
+    (t[0] * wTidal + b[0] * wBasalt + c[0] * wCanyon + f[0] * wForest + m[0] * wMeadow) / sum,
+    (t[1] * wTidal + b[1] * wBasalt + c[1] * wCanyon + f[1] * wForest + m[1] * wMeadow) / sum,
+    (t[2] * wTidal + b[2] * wBasalt + c[2] * wCanyon + f[2] * wForest + m[2] * wMeadow) / sum,
+  ];
+}
+
+/**
  * Signed rock density using a pre-sampled column surface height (`> 0` solid rock, `<= 0` air/cave).
  * Combines the surface heightfield with procedural cave structure presets via smooth CSG subtraction
  * (`smin`), preserving metric signed-distance behavior and crisp, walkable entrances everywhere.

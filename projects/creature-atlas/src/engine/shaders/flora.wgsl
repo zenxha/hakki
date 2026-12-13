@@ -33,6 +33,10 @@ fn swayAmpFor(kind: f32) -> f32 {
     case 14u: { amp = 0.14; }  // bellcap tendrils
     case 17u: { amp = 0.10; }  // tree fern fronds
     case 11u, 13u, 16u: { amp = 0.05; } // stiff baobab, antler, halo
+    case 20u: { amp = 0.24; }   // meadow & tidal grass blades
+    case 21u: { amp = 0.15; }   // forest ferns
+    case 22u: { amp = 0.07; }   // stiff canyon desert scrub
+    case 23u: { amp = 0.06; }   // volcanic basalt tuft
     default: {}
   }
   return amp;
@@ -46,6 +50,9 @@ fn swayFreqFor(kind: f32) -> f32 {
     case 19u: { freq = 1.65; }
     case 14u: { freq = 0.9; }
     case 8u: { freq = 1.1; }
+    case 20u: { freq = 2.15; }
+    case 21u: { freq = 1.75; }
+    case 22u, 23u: { freq = 1.5; }
     default: {}
   }
   return freq;
@@ -98,17 +105,39 @@ fn computeFloraWorldPos(in: VertexIn, instIdx: u32) -> FloraWorldPos {
     mp = vec3<f32>(mp.x * cs - mp.z * ss, mp.y, mp.x * ss + mp.z * cs);
     mn = vec3<f32>(mn.x * cs - mn.z * ss, mn.y, mn.x * ss + mn.z * cs);
   }
-  let swayMask = min(tip, 1.3);
+  let kind = inst.extra.z;
+  let isGroundFoliage = kind >= 19.5;
+  var distScale = 1.0;
+  if (isGroundFoliage) {
+    let camDist = length(inst.posScale.xyz - frame.cameraPos.xyz);
+    distScale = 1.0 - smoothstep(66.0, 96.0, camDist);
+  }
+  let swayMask = select(min(tip, 1.3), tip * tip, isGroundFoliage);
 
-  var lp = vec3<f32>(mp.x * scaleXZ, mp.y * scaleY, mp.z * scaleXZ);
+  var lp = vec3<f32>(mp.x * scaleXZ * distScale, mp.y * scaleY * distScale, mp.z * scaleXZ * distScale);
 
   // Subtle organic lean per instance
   let lean = sin(yaw * 3.7 + inst.extra.y) * 0.14 * swayMask;
   lp.x += lean;
 
-  let kind = inst.extra.z;
   let swayAmp = swayAmpFor(kind);
   let swayFreq = swayFreqFor(kind);
+  if (isGroundFoliage) {
+    // Rolling world-space breeze waves ripple smoothly across grass & fern patches
+    let worldPhase = inst.posScale.x * 0.16 + inst.posScale.z * 0.13;
+    let gust = sin(t * swayFreq + worldPhase) * 0.68 + sin(t * (swayFreq * 1.65) + inst.extra.y) * 0.32;
+    let gustZ = cos(t * (swayFreq * 0.82) + worldPhase * 0.85 + inst.extra.y * 0.4);
+    let rx0 = lp.x * cy - lp.z * sy;
+    let rz0 = lp.x * sy + lp.z * cy;
+    let wp = vec3<f32>(
+      rx0 + gust * swayAmp * swayMask * distScale,
+      lp.y,
+      rz0 + gustZ * swayAmp * 0.55 * swayMask * distScale
+    ) + inst.posScale.xyz;
+    let wn = normalize(vec3<f32>(mn.x * cy - mn.z * sy, mn.y, mn.x * sy + mn.z * cy));
+    return FloraWorldPos(wp, wn, tip);
+  }
+
   let sway = sin(t * swayFreq + inst.extra.y + lp.y * 0.85) * swayAmp * swayMask;
   lp.x += sway;
   lp.z += cos(t * swayFreq * 0.8 + inst.extra.y + lp.y * 0.7) * swayAmp * 0.45 * swayMask;
@@ -243,7 +272,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let litBase = baseCol * (ambient + sunLight * 0.88 + lanternContrib);
   let night = max(1.15 - dayFactor * 0.65, smoothstep(-3.0, -34.0, in.worldPos.y) * 1.85);
   var glowMask = in.tipMask;
-  if (kind > 7.5 && kind < 17.5) {
+  var groundTrans = vec3<f32>(0.0);
+  var groundedLit = litBase;
+  if (kind >= 19.5) {
+    // Ground grass, ferns, canyon scrub, and basalt tufts: grounded root AO + warm backlit sunlight translucency
+    let rootAo = mix(0.46, 1.14, clamp(in.tipMask, 0.0, 1.0));
+    groundedLit = litBase * rootAo;
+    let viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
+    let backLit = pow(max(dot(viewDir, -sun), 0.0), 3.2) * in.tipMask * dayFactor * mix(1.0, shadow, dayFactor) * waterLightAtten;
+    groundTrans = baseCol * vec3<f32>(1.15, 1.18, 0.75) * backLit * 0.55;
+    // Only basalt crystal-tufts (kind 23 with colorGlow.w > 0) shimmer gently at tips in the dark
+    glowMask = select(0.0, pow(clamp(in.tipMask, 0.0, 1.0), 2.0), kindId(kind) == 23u);
+  } else if (kind > 7.5 && kind < 17.5) {
     // Only explicit emissive pods/rings/caps glow brightly; regular leafy canopies stay dark at night
     let id = kindId(kind);
     if (in.tipMask > 1.05) {
@@ -257,7 +297,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   }
   let glow = inst.colorGlow.rgb * glowMask * inst.colorGlow.w * night + veinGlow * night;
 
-  var col = litBase + glow;
+  var col = groundedLit + groundTrans + glow;
 
   // Crystalline optical shading for Crystal Spires (kind == 1):
   // razor-crisp planar facets, Schlick Fresnel glass reflection, prismatic dispersion,

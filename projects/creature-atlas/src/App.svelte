@@ -20,6 +20,7 @@
     BIOMES,
     type BiomeId,
     findSpawnPoint,
+    sampleBlendedFogTint,
     sampleTerrain,
     WATER_LEVEL,
   } from './procgen/biomes';
@@ -593,7 +594,7 @@
           }
         }
 
-        const fogTint = BIOMES[terrain.biome].fogTint;
+        const fogTint = sampleBlendedFogTint(terrain);
 
         const shakeX = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
         const shakeY = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;

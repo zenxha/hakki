@@ -11,6 +11,14 @@ export const CHUNK_SUBDIVS = 44;
 export const WATER_SUBDIVS = 48;
 export const WATER_HALF_SPAN = 190;
 
+export interface TerrainChunkData {
+  key: string;
+  cx: number;
+  cz: number;
+  vertices: Float32Array<ArrayBuffer>;
+  indices: Uint32Array<ArrayBuffer>;
+}
+
 export interface TerrainChunkGpu {
   key: string;
   cx: number;
@@ -32,15 +40,14 @@ const CUBE_CORNERS: ReadonlyArray<[number, number, number]> = [
 ];
 
 /**
- * Builds a watertight 3D Surface Nets chunk mesh supporting steep mountain peaks,
- * cliff overhangs, and multi-level walkable cave tunnels/chambers.
+ * Pure-CPU Surface Nets terrain chunk builder (safe to run inside a Web Worker).
+ * Supports steep mountain peaks, cliff overhangs, and multi-level walkable cave tunnels/chambers.
  */
-export function buildTerrainChunk(
-  device: GPUDevice,
+export function buildTerrainChunkData(
   cx: number,
   cz: number,
   worldSeed: number,
-): TerrainChunkGpu {
+): TerrainChunkData {
   const N = 48;
   const cellXZ = CHUNK_SIZE / N; // 2.0m horizontal grid
   const cellY = 1.5;             // 1.5m vertical resolution
@@ -306,10 +313,31 @@ export function buildTerrainChunk(
     key: `${cx},${cz}`,
     cx,
     cz,
-    vertexBuffer: createVertexBuffer(device, finalVerts),
-    indexBuffer: createIndexBuffer(device, finalIdx),
-    indexCount: finalIdx.length,
+    vertices: finalVerts,
+    indices: finalIdx,
   };
+}
+
+/** Uploads CPU-generated terrain chunk buffers to WebGPU. */
+export function uploadTerrainChunk(device: GPUDevice, data: TerrainChunkData): TerrainChunkGpu {
+  return {
+    key: data.key,
+    cx: data.cx,
+    cz: data.cz,
+    vertexBuffer: createVertexBuffer(device, data.vertices),
+    indexBuffer: createIndexBuffer(device, data.indices),
+    indexCount: data.indices.length,
+  };
+}
+
+/** Synchronous convenience helper (used for initial spawn frame before async worker streaming). */
+export function buildTerrainChunk(
+  device: GPUDevice,
+  cx: number,
+  cz: number,
+  worldSeed: number,
+): TerrainChunkGpu {
+  return uploadTerrainChunk(device, buildTerrainChunkData(cx, cz, worldSeed));
 }
 
 export function buildWaterVertices(

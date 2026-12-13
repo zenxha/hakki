@@ -13,11 +13,13 @@ import {
 } from '../procgen/microFauna';
 import {
   ALL_FLORA_KINDS,
+  type ChunkFloraBuckets,
   createFloraMeshes,
   floraRecord,
   type FloraKind,
   type FloraMeshAsset,
   generateChunkFlora,
+  registerChunkFloraColliders,
 } from './floraMesh';
 import { createIndexBuffer, createVertexBuffer, type GpuContext } from './gpu';
 import creatureWgsl from './shaders/creature.wgsl?raw';
@@ -37,11 +39,14 @@ import {
   buildWaterPlane,
   buildWaterVertices,
   CHUNK_SIZE,
+  type TerrainChunkData,
   type TerrainChunkGpu,
+  uploadTerrainChunk,
   WATER_HALF_SPAN,
   WATER_SUBDIVS,
 } from './terrainMesh';
 import { createWeaponMeshes, type WeaponGpuMesh } from './weaponMeshes';
+import type { WorldWorkerRequest, WorldWorkerResponse } from './worldWorker';
 
 const SPORE_COUNT = 2048;
 const MICROFAUNA_COUNT = 44;
@@ -351,7 +356,7 @@ export class WorldRenderer {
   private lastMicroHeightZ = Number.NaN;
 
   private floraMeshes: Record<FloraKind, FloraMeshAsset>;
-  private floraChunkCache = new Map<string, ReturnType<typeof generateChunkFlora>>();
+  private floraChunkCache = new Map<string, ChunkFloraBuckets>();
   private floraDirty = false;
   private waterPending = false;
   private floraInstanceBuffers: Record<FloraKind, GPUBuffer | null> = floraRecord(() => null);
@@ -364,6 +369,16 @@ export class WorldRenderer {
   private chunks = new Map<string, TerrainChunkGpu>();
   private lastChunkKey = '';
   private worldSeed: number;
+  private smoothedFogTint: [number, number, number] | null = null;
+
+  private worldWorker: Worker | null = null;
+  private workerGeneration = 0;
+  private inFlightChunks = new Set<string>();
+  private inFlightFlora = new Set<string>();
+  private inFlightWaterKey = '';
+  private completedChunks: TerrainChunkData[] = [];
+  private completedFlora: Array<{ key: string; cx: number; cz: number; buckets: ChunkFloraBuckets }> = [];
+  private completedWater: { key: string; vertices: Float32Array<ArrayBuffer> } | null = null;
 
   private speciesGpu = new Map<string, SpeciesGpuBuffers>();
   private speciesScratch = new Float32Array(MAX_INSTANCES_PER_SPECIES * CREATURE_INSTANCE_FLOATS);
@@ -372,6 +387,7 @@ export class WorldRenderer {
     this.gpu = gpu;
     this.canvas = canvas;
     this.worldSeed = worldSeed;
+    this.initWorldWorker();
 
     const ctx = canvas.getContext('webgpu');
     if (!ctx) throw new Error('Failed to acquire WebGPU canvas context.');
@@ -1018,8 +1034,62 @@ export class WorldRenderer {
     }
   }
 
+  private initWorldWorker(): void {
+    try {
+      if (typeof Worker === 'undefined') return;
+      const worker = new Worker(new URL('./worldWorker.ts', import.meta.url), { type: 'module' });
+      worker.onmessage = (ev: MessageEvent<WorldWorkerResponse>) => {
+        const msg = ev.data;
+        if (msg.generation !== this.workerGeneration) return;
+        if (msg.type === 'chunk') {
+          this.inFlightChunks.delete(msg.key);
+          this.completedChunks.push({
+            key: msg.key,
+            cx: msg.cx,
+            cz: msg.cz,
+            vertices: msg.vertices,
+            indices: msg.indices,
+          });
+        } else if (msg.type === 'flora') {
+          this.inFlightFlora.delete(msg.key);
+          this.completedFlora.push({
+            key: msg.key,
+            cx: msg.cx,
+            cz: msg.cz,
+            buckets: msg.buckets,
+          });
+        } else if (msg.type === 'water') {
+          if (this.inFlightWaterKey === msg.key) this.inFlightWaterKey = '';
+          this.completedWater = { key: msg.key, vertices: msg.vertices };
+        }
+      };
+      worker.onerror = () => {
+        // Fall back seamlessly to staggered synchronous streaming if worker fails
+        this.worldWorker?.terminate();
+        this.worldWorker = null;
+        this.inFlightChunks.clear();
+        this.inFlightFlora.clear();
+        this.inFlightWaterKey = '';
+      };
+      this.worldWorker = worker;
+    } catch {
+      this.worldWorker = null;
+    }
+  }
+
+  private postWorkerJob(req: WorldWorkerRequest): void {
+    this.worldWorker?.postMessage(req);
+  }
+
   setWorldSeed(worldSeed: number, sim: EcosystemSim): void {
     this.worldSeed = worldSeed;
+    this.workerGeneration++;
+    this.inFlightChunks.clear();
+    this.inFlightFlora.clear();
+    this.inFlightWaterKey = '';
+    this.completedChunks.length = 0;
+    this.completedFlora.length = 0;
+    this.completedWater = null;
     for (const chunk of this.chunks.values()) {
       chunk.vertexBuffer.destroy();
       chunk.indexBuffer.destroy();
@@ -1030,6 +1100,7 @@ export class WorldRenderer {
     this.waterPending = false;
     this.lastChunkKey = '';
     this.waterCenterKey = '';
+    this.smoothedFogTint = null;
     this.lastMicroRegionKey = '';
     this.lastMicroHeightX = Number.NaN;
     this.lastMicroHeightZ = Number.NaN;
@@ -1094,15 +1165,19 @@ export class WorldRenderer {
     });
   }
 
-  private uploadMergedFlora(cx: number, cz: number): void {
+  private uploadMergedFlora(cx: number, cz: number, allowSyncBuild = false): void {
     const merged = floraRecord<number[]>(() => []);
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
-        const k = `${cx + dx},${cz + dz}`;
+        const kx = cx + dx;
+        const kz = cz + dz;
+        const k = `${kx},${kz}`;
         let buckets = this.floraChunkCache.get(k);
         if (!buckets) {
-          buckets = generateChunkFlora(cx + dx, cz + dz, this.worldSeed);
+          if (!allowSyncBuild) continue;
+          buckets = generateChunkFlora(kx, kz, this.worldSeed);
           this.floraChunkCache.set(k, buckets);
+          registerChunkFloraColliders(kx, kz, this.worldSeed, buckets);
         }
         for (const kind of ALL_FLORA_KINDS) {
           const src = buckets[kind];
@@ -1146,23 +1221,9 @@ export class WorldRenderer {
     const isInitialLoad = this.chunks.size === 0;
 
     const needed = new Set<string>();
-    const missingChunks: Array<{ kx: number; kz: number; k: string; d2: number }> = [];
-    const missingFlora: Array<{ kx: number; kz: number; k: string; d2: number }> = [];
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
-        const kx = cx + dx;
-        const kz = cz + dz;
-        const k = `${kx},${kz}`;
-        needed.add(k);
-        const mx = (kx + 0.5) * CHUNK_SIZE - px;
-        const mz = (kz + 0.5) * CHUNK_SIZE - pz;
-        const d2 = mx * mx + mz * mz;
-        if (!this.chunks.has(k)) {
-          missingChunks.push({ kx, kz, k, d2 });
-        }
-        if (!this.floraChunkCache.has(k)) {
-          missingFlora.push({ kx, kz, k, d2 });
-        }
+        needed.add(`${cx + dx},${cz + dz}`);
       }
     }
 
@@ -1186,12 +1247,63 @@ export class WorldRenderer {
       }
     }
 
-    // Initial load: populate full 3x3 grid synchronously so first frame is complete
+    // Drain completed off-thread Web Worker buffers (< 0.5ms GPU uploads on main thread)
+    if (this.completedChunks.length > 0) {
+      for (let i = 0; i < this.completedChunks.length; i++) {
+        const data = this.completedChunks[i];
+        if (needed.has(data.key) && !this.chunks.has(data.key)) {
+          this.chunks.set(data.key, uploadTerrainChunk(this.gpu.device, data));
+        }
+      }
+      this.completedChunks.length = 0;
+    }
+
+    if (this.completedFlora.length > 0) {
+      for (let i = 0; i < this.completedFlora.length; i++) {
+        const item = this.completedFlora[i];
+        if (needed.has(item.key)) {
+          this.floraChunkCache.set(item.key, item.buckets);
+          registerChunkFloraColliders(item.cx, item.cz, this.worldSeed, item.buckets);
+          this.floraDirty = true;
+        }
+      }
+      this.completedFlora.length = 0;
+    }
+
+    if (this.completedWater) {
+      if (this.completedWater.key === key) {
+        this.gpu.device.queue.writeBuffer(this.waterMesh.vertexBuffer, 0, this.completedWater.vertices);
+        this.waterCenterKey = key;
+        this.waterPending = false;
+      }
+      this.completedWater = null;
+    }
+
+    const missingChunks: Array<{ kx: number; kz: number; k: string; d2: number }> = [];
+    const missingFlora: Array<{ kx: number; kz: number; k: string; d2: number }> = [];
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const kx = cx + dx;
+        const kz = cz + dz;
+        const k = `${kx},${kz}`;
+        const mx = (kx + 0.5) * CHUNK_SIZE - px;
+        const mz = (kz + 0.5) * CHUNK_SIZE - pz;
+        const d2 = mx * mx + mz * mz;
+        if (!this.chunks.has(k) && !this.inFlightChunks.has(k)) {
+          missingChunks.push({ kx, kz, k, d2 });
+        }
+        if (!this.floraChunkCache.has(k) && !this.inFlightFlora.has(k)) {
+          missingFlora.push({ kx, kz, k, d2 });
+        }
+      }
+    }
+
+    // Initial load: populate full 3x3 grid synchronously so first frame is complete with zero void flash
     if (isInitialLoad) {
       for (const m of missingChunks) {
         this.chunks.set(m.k, buildTerrainChunk(this.gpu.device, m.kx, m.kz, this.worldSeed));
       }
-      this.uploadMergedFlora(cx, cz);
+      this.uploadMergedFlora(cx, cz, true);
       this.floraDirty = false;
       this.waterCenterKey = key;
       this.waterPending = false;
@@ -1202,8 +1314,60 @@ export class WorldRenderer {
       return;
     }
 
-    // Stagger streaming work strictly to ONE unit per frame to eliminate chunk-border frame drops:
-    // Priority 1: nearest missing terrain chunk (1/frame)
+    // Async Web Worker path: zero main-thread mesh/flora/water stalls while streaming chunks
+    if (this.worldWorker) {
+      if (missingChunks.length > 0) {
+        missingChunks.sort((a, b) => a.d2 - b.d2);
+        for (let i = 0; i < missingChunks.length; i++) {
+          const m = missingChunks[i];
+          this.inFlightChunks.add(m.k);
+          this.postWorkerJob({
+            type: 'chunk',
+            generation: this.workerGeneration,
+            worldSeed: this.worldSeed,
+            cx: m.kx,
+            cz: m.kz,
+          });
+        }
+      }
+
+      if (this.waterPending && this.inFlightWaterKey !== key) {
+        this.inFlightWaterKey = key;
+        this.postWorkerJob({
+          type: 'water',
+          generation: this.workerGeneration,
+          worldSeed: this.worldSeed,
+          key,
+          offsetX: (cx + 0.5) * CHUNK_SIZE,
+          offsetZ: (cz + 0.5) * CHUNK_SIZE,
+          halfSpan: WATER_HALF_SPAN,
+          subdivs: WATER_SUBDIVS,
+        });
+      }
+
+      if (missingFlora.length > 0) {
+        missingFlora.sort((a, b) => a.d2 - b.d2);
+        for (let i = 0; i < missingFlora.length; i++) {
+          const mf = missingFlora[i];
+          this.inFlightFlora.add(mf.k);
+          this.postWorkerJob({
+            type: 'flora',
+            generation: this.workerGeneration,
+            worldSeed: this.worldSeed,
+            cx: mf.kx,
+            cz: mf.kz,
+          });
+        }
+      }
+
+      if (this.floraDirty) {
+        this.uploadMergedFlora(cx, cz, false);
+        this.floraDirty = false;
+      }
+      return;
+    }
+
+    // Fallback (no Web Worker): stagger synchronous work strictly to ONE unit per frame
     if (missingChunks.length > 0) {
       missingChunks.sort((a, b) => a.d2 - b.d2);
       const m = missingChunks[0];
@@ -1211,7 +1375,6 @@ export class WorldRenderer {
       return;
     }
 
-    // Priority 2: re-center water plane on its own frame
     if (this.waterPending) {
       this.waterPending = false;
       this.waterCenterKey = key;
@@ -1222,21 +1385,22 @@ export class WorldRenderer {
       return;
     }
 
-    // Priority 3: populate cached flora for at most 1 new chunk per frame, then upload merged buffers once ready
     if (missingFlora.length > 0) {
       missingFlora.sort((a, b) => a.d2 - b.d2);
       const mf = missingFlora[0];
-      this.floraChunkCache.set(mf.k, generateChunkFlora(mf.kx, mf.kz, this.worldSeed));
+      const buckets = generateChunkFlora(mf.kx, mf.kz, this.worldSeed);
+      this.floraChunkCache.set(mf.k, buckets);
+      registerChunkFloraColliders(mf.kx, mf.kz, this.worldSeed, buckets);
       this.floraDirty = true;
       if (missingFlora.length === 1) {
-        this.uploadMergedFlora(cx, cz);
+        this.uploadMergedFlora(cx, cz, false);
         this.floraDirty = false;
       }
       return;
     }
 
     if (this.floraDirty) {
-      this.uploadMergedFlora(cx, cz);
+      this.uploadMergedFlora(cx, cz, false);
       this.floraDirty = false;
     }
   }
@@ -1334,13 +1498,31 @@ export class WorldRenderer {
     );
     const lightViewProj = mat4.multiply(lightProj, lightView);
 
+    // Exponentially damp biome sky/fog tint over time so rapid crossings or cliff leaps transition smoothly
+    if (!this.smoothedFogTint) {
+      this.smoothedFogTint = [fogTint[0], fogTint[1], fogTint[2]];
+    } else {
+      const fogLerp = 1.0 - Math.exp(-Math.min(0.1, Math.max(0.001, dt)) * 1.15);
+      this.smoothedFogTint[0] += (fogTint[0] - this.smoothedFogTint[0]) * fogLerp;
+      this.smoothedFogTint[1] += (fogTint[1] - this.smoothedFogTint[1]) * fogLerp;
+      this.smoothedFogTint[2] += (fogTint[2] - this.smoothedFogTint[2]) * fogLerp;
+    }
+
     const frameData = new Float32Array(FRAME_UNIFORM_FLOATS);
     frameData.set(viewProj, 0);
     frameData.set(invViewProj, 16);
     frameData.set(lightViewProj, 32);
     frameData.set([camPos[0], camPos[1], camPos[2], time], 48);
     frameData.set([sunNormX, sunNormY, sunNormZ, timeOfDay], 52);
-    frameData.set([fogTint[0] * dayScale, fogTint[1] * dayScale, fogTint[2] * dayScale, 0.0068], 56);
+    frameData.set(
+      [
+        this.smoothedFogTint[0] * dayScale,
+        this.smoothedFogTint[1] * dayScale,
+        this.smoothedFogTint[2] * dayScale,
+        0.0068,
+      ],
+      56,
+    );
     frameData.set([lanternX, lanternY, lanternZ, lanternIntensity], 60);
     this.gpu.device.queue.writeBuffer(this.frameUniformBuffer, 0, frameData);
 
@@ -1666,10 +1848,11 @@ export class WorldRenderer {
         sPass.drawIndexed(chunk.indexCount);
       }
 
-      // Flora shadow casters (trees, canopies, giant mushrooms)
+      // Flora shadow casters (trees, canopies, giant mushrooms; skip small ground-cover foliage >= 20)
       sPass.setPipeline(this.shadowFloraPipeline);
       sPass.setBindGroup(0, this.frameBindGroup);
       for (const kind of ALL_FLORA_KINDS) {
+        if (kind >= 20) continue;
         const count = this.floraCounts[kind];
         const bg = this.floraBindGroups[kind];
         if (!bg || count === 0) continue;
@@ -2073,6 +2256,8 @@ export class WorldRenderer {
   }
 
   destroy(): void {
+    this.worldWorker?.terminate();
+    this.worldWorker = null;
     this.depthTexture?.destroy();
     this.shadowDepthTex.destroy();
     this.dummyShadowTex.destroy();

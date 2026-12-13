@@ -17,9 +17,13 @@ import { buildTreeGeometries } from './treeMeshes';
 // 8..17: trees from treeMeshes.ts (willow, corkscrew pine, parasol acacia, bottle baobab, stilt mangrove,
 // antler tree, bellcap drifter, pagoda tree, halo tree, tree fern)
 // 18: sea anemone / tube-sponge colony, 19: lacy sea fan / deep crinoid plume
-export const ALL_FLORA_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] as const;
+// 20: meadow/tidal grass clump, 21: forest fern rosette, 22: canyon scrub/agave tuft, 23: basalt moss/crystal tuft
+export const ALL_FLORA_KINDS = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+] as const;
 export type FloraKind = (typeof ALL_FLORA_KINDS)[number];
-export type LandFloraKind = Exclude<FloraKind, 6 | 7 | 18 | 19>;
+export type GroundFoliageKind = 20 | 21 | 22 | 23;
+export type LandFloraKind = Exclude<FloraKind, 6 | 7 | 18 | 19 | GroundFoliageKind>;
 
 export const LANTERN_WILLOW = 8;
 export const CORKSCREW_PINE = 9;
@@ -31,6 +35,10 @@ export const BELLCAP_DRIFTER = 14;
 export const PAGODA_TREE = 15;
 export const HALO_TREE = 16;
 export const TREE_FERN = 17;
+export const GRASS_CLUMP: GroundFoliageKind = 20;
+export const FERN_CLUMP: GroundFoliageKind = 21;
+export const SCRUB_CLUMP: GroundFoliageKind = 22;
+export const BASALT_TUFT: GroundFoliageKind = 23;
 
 /** Build a record with one entry per flora kind. */
 export function floraRecord<T>(make: (kind: FloraKind) => T): Record<FloraKind, T> {
@@ -331,6 +339,111 @@ export function createFloraMeshes(device: GPUDevice): Record<FloraKind, FloraMes
     );
   }
 
+  // Helper: tapered curving foliage blade (double-sided via cullMode:'none', 3 segments -> 5 tris)
+  const addCurvedBlade = (
+    verts: number[],
+    idxs: number[],
+    bx: number,
+    bz: number,
+    yaw: number,
+    halfW: number,
+    height: number,
+    leanOut: number,
+    droop: number,
+    segs = 3,
+    taperPow = 0.85,
+  ) => {
+    const start = verts.length / 7;
+    const dx = Math.cos(yaw);
+    const dz = Math.sin(yaw);
+    const px = -dz;
+    const pz = dx;
+    for (let s = 0; s < segs; s++) {
+      const f = s / segs;
+      const w = halfW * Math.pow(1 - f * 0.88, taperPow);
+      const out = leanOut * f * (0.45 + 0.55 * f);
+      const y = height * f - droop * f * f * f;
+      const cx = bx + dx * out;
+      const cz = bz + dz * out;
+      // Upward-tilted organic leaf normal so grass/ferns blend smoothly with terrain sunlight
+      const nx = dx * (0.35 + f * 0.35);
+      const ny = 0.88 - f * 0.25;
+      const nz = dz * (0.35 + f * 0.35);
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      verts.push(cx - px * w, y, cz - pz * w, nx / nLen, ny / nLen, nz / nLen, f);
+      verts.push(cx + px * w, y, cz + pz * w, nx / nLen, ny / nLen, nz / nLen, f);
+    }
+    // Pointed blade tip vertex
+    const tipX = bx + dx * leanOut;
+    const tipY = height - droop;
+    const tipZ = bz + dz * leanOut;
+    const tnx = dx * 0.6;
+    const tny = 0.8;
+    const tnz = dz * 0.6;
+    const tnLen = Math.hypot(tnx, tny, tnz) || 1;
+    verts.push(tipX, tipY, tipZ, tnx / tnLen, tny / tnLen, tnz / tnLen, 1.0);
+
+    for (let s = 0; s < segs - 1; s++) {
+      const r0 = start + s * 2;
+      const r1 = r0 + 2;
+      idxs.push(r0, r0 + 1, r1 + 1, r0, r1 + 1, r1);
+    }
+    const lastRow = start + (segs - 1) * 2;
+    const tipIdx = start + segs * 2;
+    idxs.push(lastRow, lastRow + 1, tipIdx);
+  };
+
+  // 20: Meadow & Tidal Grass Clump (11 lush arching blades fanning out across ~0.95m footprint)
+  const grassV: number[] = [];
+  const grassI: number[] = [];
+  for (let b = 0; b < 11; b++) {
+    const ang = (b / 11) * Math.PI * 2 + (b % 3) * 0.24;
+    const ringR = b < 4 ? 0.08 + (b % 2) * 0.07 : 0.22 + (b % 3) * 0.09;
+    const bx = Math.cos(ang) * ringR;
+    const bz = Math.sin(ang) * ringR;
+    const h = b < 4 ? 0.72 + (b % 3) * 0.14 : 0.48 + (b % 4) * 0.11;
+    const lean = 0.28 + (b % 4) * 0.11;
+    const droop = 0.12 + (b % 3) * 0.07;
+    addCurvedBlade(grassV, grassI, bx, bz, ang + (b % 2 === 0 ? 0.18 : -0.15), 0.062, h, lean, droop, 3, 0.85);
+  }
+
+  // 21: Forest Fern Rosette (2 concentric tiers of wide arching fronds)
+  const fernV: number[] = [];
+  const fernI: number[] = [];
+  for (let f = 0; f < 6; f++) {
+    const ang = (f / 6) * Math.PI * 2 + 0.12;
+    addCurvedBlade(fernV, fernI, Math.cos(ang) * 0.08, Math.sin(ang) * 0.08, ang, 0.145, 0.62 + (f % 2) * 0.09, 0.76, 0.28, 3, 0.62);
+  }
+  for (let f = 0; f < 5; f++) {
+    const ang = (f / 5) * Math.PI * 2 + 0.48;
+    addCurvedBlade(fernV, fernI, Math.cos(ang) * 0.04, Math.sin(ang) * 0.04, ang, 0.115, 0.82 + (f % 2) * 0.10, 0.44, 0.18, 3, 0.68);
+  }
+
+  // 22: Canyon Scrub / Spiky Agave & Bunchgrass Rosette
+  const scrubV: number[] = [];
+  const scrubI: number[] = [];
+  for (let b = 0; b < 9; b++) {
+    const ang = (b / 9) * Math.PI * 2 + (b % 2) * 0.22;
+    const inner = b < 3;
+    const bx = Math.cos(ang) * (inner ? 0.05 : 0.14);
+    const bz = Math.sin(ang) * (inner ? 0.05 : 0.14);
+    const h = inner ? 0.64 + (b % 2) * 0.11 : 0.38 + (b % 3) * 0.10;
+    const lean = inner ? 0.20 : 0.44 + (b % 2) * 0.12;
+    addCurvedBlade(scrubV, scrubI, bx, bz, ang, inner ? 0.085 : 0.095, h, lean, 0.04, 2, 0.95);
+  }
+
+  // 23: Basalt Moss & Jagged Volcanic Crystal-Grass Tuft
+  const basaltV: number[] = [];
+  const basaltI: number[] = [];
+  for (let b = 0; b < 8; b++) {
+    const ang = (b / 8) * Math.PI * 2 + (b % 3) * 0.19;
+    const bx = Math.cos(ang) * (0.07 + (b % 2) * 0.11);
+    const bz = Math.sin(ang) * (0.07 + (b % 2) * 0.11);
+    const h = 0.30 + (b % 4) * 0.09;
+    const lean = 0.22 + (b % 3) * 0.09;
+    addCurvedBlade(basaltV, basaltI, bx, bz, ang, 0.075, h, lean, 0.03, 2, 1.05);
+  }
+
   const make = (v: number[], i: number[]): FloraMeshAsset => ({
     vertexBuffer: createVertexBuffer(device, new Float32Array(v)),
     indexBuffer: createIndexBuffer(device, new Uint16Array(i)),
@@ -359,6 +472,10 @@ export function createFloraMeshes(device: GPUDevice): Record<FloraKind, FloraMes
     17: make(trees[17].vertices, trees[17].indices),
     18: make(spongeV, spongeI),
     19: make(fanV, fanI),
+    20: make(grassV, grassI),
+    21: make(fernV, fernI),
+    22: make(scrubV, scrubI),
+    23: make(basaltV, basaltI),
   };
 }
 
@@ -822,6 +939,128 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
     );
   }
 
+  // Dedicated biome-specific clustered ground-foliage pass (meadow grass, forest ferns, canyon scrub, basalt tufts)
+  const groundPalettes: Record<BiomeId, Array<[number, number, number]>> = {
+    meadow: [
+      [0.20, 0.56, 0.30],
+      [0.28, 0.64, 0.32],
+      [0.16, 0.50, 0.36],
+      [0.36, 0.62, 0.26],
+    ],
+    forest: [
+      [0.11, 0.38, 0.23],
+      [0.16, 0.46, 0.27],
+      [0.12, 0.42, 0.31],
+      [0.22, 0.48, 0.24],
+    ],
+    tidal: [
+      [0.24, 0.56, 0.46],
+      [0.34, 0.62, 0.48],
+      [0.44, 0.60, 0.38],
+      [0.18, 0.50, 0.48],
+    ],
+    canyon: [
+      [0.44, 0.48, 0.24],
+      [0.58, 0.46, 0.24],
+      [0.36, 0.46, 0.28],
+      [0.64, 0.42, 0.22],
+    ],
+    basalt: [
+      [0.18, 0.22, 0.34],
+      [0.24, 0.28, 0.42],
+      [0.22, 0.36, 0.46],
+      [0.30, 0.26, 0.44],
+    ],
+  };
+
+  for (let pIdx = 0; pIdx < 36; pIdx++) {
+    const px = originX + rng() * CHUNK_SIZE;
+    const pz = originZ + rng() * CHUNK_SIZE;
+    const s0 = sampleTerrain(px, pz, worldSeed);
+    if (s0.height < WATER_LEVEL + 0.08) continue;
+
+    // Low-frequency meadow-patchiness envelope creates lush clearings & natural bare rock/soil breaks
+    const patchEnv = fbm2D(px * 0.026 + 5.1, pz * 0.026 - 3.8, worldSeed + 7717, 2);
+    const biomePatchThreshold = s0.biome === 'meadow' ? -0.35 : s0.biome === 'forest' ? -0.25 : s0.biome === 'tidal' ? -0.18 : 0.02;
+    if (patchEnv < biomePatchThreshold) continue;
+
+    // Skip steep cliff walls & cave mouths at patch center
+    const hPx = sampleTerrain(px + 1.5, pz, worldSeed).height;
+    const hPz = sampleTerrain(px, pz + 1.5, worldSeed).height;
+    if (Math.hypot(hPx - s0.height, hPz - s0.height) > 1.05) continue;
+    if (sampleTerrainDensityFromHeight(px, s0.height - 0.6, pz, s0.height, worldSeed) <= 0.08) continue;
+
+    const pal = groundPalettes[s0.biome];
+    const patchTint = pal[Math.floor(rng() * pal.length)];
+    const patchRadius = s0.biome === 'meadow' || s0.biome === 'forest' ? 3.2 + rng() * 4.4 : 2.2 + rng() * 3.0;
+    const clumpCount =
+      s0.biome === 'meadow'
+        ? 7 + Math.floor(rng() * 6)
+        : s0.biome === 'forest'
+          ? 6 + Math.floor(rng() * 5)
+          : s0.biome === 'tidal'
+            ? 5 + Math.floor(rng() * 5)
+            : s0.biome === 'canyon'
+              ? 4 + Math.floor(rng() * 4)
+              : 3 + Math.floor(rng() * 4);
+
+    for (let c = 0; c < clumpCount; c++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * patchRadius;
+      const wx = px + Math.cos(ang) * dist;
+      const wz = pz + Math.sin(ang) * dist;
+      if (wx < originX || wx >= originX + CHUNK_SIZE || wz < originZ || wz >= originZ + CHUNK_SIZE) continue;
+
+      const s = sampleTerrain(wx, wz, worldSeed);
+      if (s.height < WATER_LEVEL + 0.06) continue;
+      const hx = sampleTerrain(wx + 1.2, wz, worldSeed).height;
+      const hz = sampleTerrain(wx, wz + 1.2, worldSeed).height;
+      if (Math.hypot(hx - s.height, hz - s.height) > 0.88) continue;
+      if (sampleTerrainDensityFromHeight(wx, s.height - 0.55, wz, s.height, worldSeed) <= 0.08) continue;
+
+      let kind: GroundFoliageKind;
+      if (s.biome === 'forest') {
+        kind = rng() < 0.72 ? FERN_CLUMP : GRASS_CLUMP;
+      } else if (s.biome === 'meadow') {
+        kind = s.moisture > 0.56 && rng() < 0.26 ? FERN_CLUMP : GRASS_CLUMP;
+      } else if (s.biome === 'tidal') {
+        kind = GRASS_CLUMP;
+      } else if (s.biome === 'canyon') {
+        kind = SCRUB_CLUMP;
+      } else {
+        kind = BASALT_TUFT;
+      }
+
+      const scaleXZ =
+        kind === FERN_CLUMP
+          ? 0.85 + rng() * 0.65
+          : kind === GRASS_CLUMP
+            ? 0.85 + rng() * 0.72
+            : 0.72 + rng() * 0.58;
+      const scaleY =
+        kind === GRASS_CLUMP && s.biome === 'tidal'
+          ? 1.05 + rng() * 0.65
+          : 0.75 + rng() * 0.62;
+      const col = jitterColor(rng, patchTint, 0.14);
+      const glow = kind === BASALT_TUFT && rng() < 0.45 ? 0.35 : 0.0;
+
+      buckets[kind].push(
+        wx,
+        s.height - 0.08,
+        wz,
+        scaleXZ,
+        col[0],
+        col[1],
+        col[2],
+        glow,
+        rng() * Math.PI * 2,
+        rng() * 10,
+        kind,
+        scaleY,
+      );
+    }
+  }
+
   // Dedicated denser underwater reef, kelp-forest & abyssal sponge pass when chunk has water
   if (anyUnderwater) {
     for (let i = 0; i < 165; i++) {
@@ -966,12 +1205,14 @@ const TREE_COLLIDER_PROFILES: Partial<
 const COLLIDER_TREE_KINDS: readonly FloraKind[] = [0, 1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 const chunkColliderCache = new Map<string, TreeCollider[]>();
 
-function getChunkTreeColliders(cx: number, cz: number, worldSeed: number): TreeCollider[] {
+/** Populates the chunk tree collider cache directly from pre-generated flora buckets (e.g. from the Web Worker). */
+export function registerChunkFloraColliders(
+  cx: number,
+  cz: number,
+  worldSeed: number,
+  buckets: ChunkFloraBuckets,
+): TreeCollider[] {
   const key = `${worldSeed}:${cx},${cz}`;
-  const cached = chunkColliderCache.get(key);
-  if (cached) return cached;
-
-  const buckets = generateChunkFlora(cx, cz, worldSeed);
   const out: TreeCollider[] = [];
   for (const kind of COLLIDER_TREE_KINDS) {
     const prof = TREE_COLLIDER_PROFILES[kind];
@@ -1001,6 +1242,15 @@ function getChunkTreeColliders(cx: number, cz: number, worldSeed: number): TreeC
     if (firstKey !== undefined) chunkColliderCache.delete(firstKey);
   }
   return out;
+}
+
+function getChunkTreeColliders(cx: number, cz: number, worldSeed: number): TreeCollider[] {
+  const key = `${worldSeed}:${cx},${cz}`;
+  const cached = chunkColliderCache.get(key);
+  if (cached) return cached;
+
+  const buckets = generateChunkFlora(cx, cz, worldSeed);
+  return registerChunkFloraColliders(cx, cz, worldSeed, buckets);
 }
 
 /** Returns all tree collision cylinders/canopy hook targets inside the active 3x3 chunk window. */
