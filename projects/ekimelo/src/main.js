@@ -8,6 +8,14 @@ import { EkiMeloSynth, SYNTH_PRESETS, SYNTH_PRESETS_BY_ID } from './synth.js';
 import { encodeMidi, decodeMidi } from './midi.js';
 import { TokyoRailMap } from './map.js';
 import { MelodyVisualizer } from './visualizer.js';
+import {
+  getTokyoTimeParts,
+  formatClockHour,
+  evaluateAtmosphere,
+  getServiceSchedule,
+  applyAtmosphereToDocument,
+  TIME_PRESETS,
+} from './atmosphere.js';
 
 const DISPLAY_ERAS = ERAS.filter((e) => e.id !== 'all');
 const ERAS_BY_ID = Object.fromEntries(ERAS.map((e) => [e.id, e]));
@@ -57,6 +65,9 @@ const state = {
   catalogQuery: '',
   detailsOpen: false,
   loadSeq: 0,
+  lockedHour: null, // null = live Asia/Tokyo JST, number = locked decimal hour [0..24)
+  clockOpen: false,
+  atmosphere: null,
 };
 
 // DOM references
@@ -75,7 +86,6 @@ const zoomOutBtn = document.getElementById('zoom-out-btn');
 const zoomFitBtn = document.getElementById('zoom-fit-btn');
 const catalogFiltersEl = document.getElementById('catalog-filters');
 const catalogGridEl = document.getElementById('catalog-grid');
-const statusSummaryEl = document.getElementById('status-summary');
 const nowPlayingTitleEl = document.getElementById('now-playing-title');
 const stationEyebrowEl = document.getElementById('station-eyebrow');
 const stationNameEl = document.getElementById('station-name');
@@ -100,7 +110,6 @@ const tremoloValEl = document.getElementById('tremolo-val');
 const paToggleBtn = document.getElementById('pa-toggle');
 const ambienceToggleBtn = document.getElementById('ambience-toggle');
 const loopBtn = document.getElementById('loop-btn');
-const exportMidiBtn = document.getElementById('export-midi-btn');
 const detailsExportBtn = document.getElementById('details-export-btn');
 const midiFileInput = document.getElementById('midi-file-input');
 const pianoRollCanvas = document.getElementById('piano-roll');
@@ -113,8 +122,31 @@ const detailsMetaEl = document.getElementById('details-meta');
 const detailsPlayBtn = document.getElementById('details-play-btn');
 const detailsPlayLabelEl = document.getElementById('details-play-label');
 const dropOverlay = document.getElementById('drop-overlay');
+const clockBtn = document.getElementById('clock-btn');
+const clockReadoutEl = document.getElementById('clock-readout');
+const clockPhaseEl = document.getElementById('clock-phase');
+const clockPopover = document.getElementById('clock-popover');
+const clockPopStatusEl = document.getElementById('clock-pop-status');
+const clockLiveBtn = document.getElementById('clock-live-btn');
+const timeScrubInput = document.getElementById('time-scrub');
+const clockPresetsEl = document.getElementById('clock-presets');
 
-const visualizer = new MelodyVisualizer(pianoRollCanvas, scopeCanvas, synth);
+const SPRING_MELODIES = new Set([
+  'sakura-sakura-a',
+  'sakura-sakura-b',
+  'haru',
+  'haru-tremolo',
+  'hana-no-hokorobi',
+  'spring-box',
+]);
+
+const visualizer = new MelodyVisualizer(pianoRollCanvas, scopeCanvas, synth, {
+  onNoteOnset: ({ midi, velocity }) => {
+    const isBell = state.synthId === 'departure-bell' || state.melody?.id === 'hassha-bell';
+    const isSpring = SPRING_MELODIES.has(state.melody?.id);
+    railMap.emitNoteOnset(state.stationId, { midi, velocity, isBell, isSpring });
+  },
+});
 
 const railMap = new TokyoRailMap(mapRootEl, {
   onSelectStation: (stationId, autoPlay) => {
@@ -277,7 +309,7 @@ async function activateMelody(mel, synthId, pitchShift, autoPlay, onFinished = n
     if (autoPlay) startPlayback(onFinished);
   } catch (err) {
     if (seq !== state.loadSeq) return;
-    statusSummaryEl.textContent = `failed to load ${mel.midiFile}`;
+    detailsMetaEl.textContent = `failed to load ${mel.midiFile}`;
   }
 }
 
@@ -365,6 +397,11 @@ function syncControlsUI() {
     ambience: state.ambience,
     loop: state.loop,
   });
+
+  railMap.setPlaybackContext({
+    melodyId: state.melody?.id,
+    paMode: state.paMode,
+  });
 }
 
 function resetSfx() {
@@ -388,16 +425,13 @@ function updateStatusSummary() {
   const src = getActivePlaybackSource();
   if (state.customMidi) {
     nowPlayingTitleEl.textContent = state.customMidi.trackName;
-    statusSummaryEl.textContent = `${state.customMidi.trackName} · ${state.customMidi.notes.length} notes`;
     detailsTitleEl.textContent = state.customMidi.trackName;
     detailsMetaEl.textContent = `${state.customMidi.notes.length} notes`;
     return;
   }
   const m = state.melody;
-  const fileLabel = m.midiFile || 'jnr bell';
   const noteInfo = src ? `${src.notes.length} notes · ${Math.round(src.bpm * state.speedRatio)} bpm` : 'loading';
   nowPlayingTitleEl.textContent = m.titleJa;
-  statusSummaryEl.textContent = `${fileLabel} · ${noteInfo}`;
   detailsTitleEl.textContent = m.titleJa;
   detailsMetaEl.textContent = noteInfo;
 }
@@ -585,7 +619,7 @@ async function handleMidiFile(file) {
     updateVisualizer();
     startPlayback();
   } catch (err) {
-    statusSummaryEl.textContent = `invalid midi: ${err.message}`;
+    detailsMetaEl.textContent = `invalid midi: ${err.message}`;
   }
 }
 
@@ -646,7 +680,7 @@ archiveSearchEl.addEventListener('input', () => {
 
 zoomInBtn.addEventListener('click', () => railMap.zoomBy(1.25));
 zoomOutBtn.addEventListener('click', () => railMap.zoomBy(1 / 1.25));
-zoomFitBtn.addEventListener('click', () => railMap.fitDefault());
+zoomFitBtn.addEventListener('click', () => railMap.fitDefault(true));
 
 pitchDownBtn.addEventListener('click', () => {
   state.pitchShift = Math.max(-6, state.pitchShift - 1);
@@ -710,7 +744,6 @@ loopBtn.addEventListener('click', () => {
   if (synth.isPlaying) startPlayback();
 });
 
-exportMidiBtn.addEventListener('click', exportCurrentMidi);
 detailsExportBtn.addEventListener('click', exportCurrentMidi);
 
 detailsBtn.addEventListener('click', () => {
@@ -782,20 +815,145 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
-// Boot: fetch real MLIT Tokyo rail geometry and select Tokyo Station
+// === 24H TOKYO JST CLOCK & SOLAR ATMOSPHERE ===
+function getActiveDecimalHour() {
+  if (state.lockedHour !== null) return state.lockedHour;
+  return getTokyoTimeParts().decimalHour;
+}
+
+function syncAtmosphereAndClock() {
+  const hour = getActiveDecimalHour();
+  const atmo = evaluateAtmosphere(hour);
+  const sched = getServiceSchedule(hour);
+  state.atmosphere = atmo;
+
+  applyAtmosphereToDocument(atmo);
+  railMap.setAtmosphere(atmo);
+
+  const timeStr = formatClockHour(hour);
+  const isLocked = state.lockedHour !== null;
+  clockReadoutEl.textContent = `${timeStr} jst`;
+  clockPhaseEl.textContent = isLocked ? `${atmo.phase} · lock` : atmo.phase;
+  clockBtn.classList.toggle('is-locked', isLocked);
+  clockLiveBtn.classList.toggle('active', !isLocked);
+
+  const minuteVal = Math.round(((hour % 24) + 24) % 24 * 60) % 1440;
+  if (document.activeElement !== timeScrubInput) {
+    timeScrubInput.value = String(minuteVal);
+  }
+  clockPopStatusEl.textContent = `${isLocked ? 'locked' : 'tokyo live'} · ${sched.label}`;
+}
+
+function setLockedHour(hour) {
+  state.lockedHour = ((hour % 24) + 24) % 24;
+  syncAtmosphereAndClock();
+}
+
+function unlockClockLive() {
+  state.lockedHour = null;
+  syncAtmosphereAndClock();
+}
+
+function initClockControls() {
+  clockPresetsEl.innerHTML = '';
+  for (const preset of TIME_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'txt-btn';
+    btn.textContent = preset.label;
+    btn.addEventListener('click', () => setLockedHour(preset.hour));
+    clockPresetsEl.appendChild(btn);
+  }
+
+  let dragStartX = 0;
+  let dragStartHour = 0;
+  let didScrubDrag = false;
+
+  clockBtn.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    dragStartX = ev.clientX;
+    dragStartHour = getActiveDecimalHour();
+    didScrubDrag = false;
+
+    const onMove = (me) => {
+      const dx = me.clientX - dragStartX;
+      if (Math.abs(dx) > 4) {
+        didScrubDrag = true;
+        setLockedHour(dragStartHour + dx / 18);
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  });
+
+  clockBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (didScrubDrag) {
+      didScrubDrag = false;
+      return;
+    }
+    state.clockOpen = !state.clockOpen;
+    clockPopover.classList.toggle('hidden', !state.clockOpen);
+    clockBtn.setAttribute('aria-expanded', String(state.clockOpen));
+  });
+
+  clockBtn.addEventListener('dblclick', (ev) => {
+    ev.stopPropagation();
+    unlockClockLive();
+  });
+
+  clockPopover.addEventListener('click', (ev) => ev.stopPropagation());
+
+  document.addEventListener('click', () => {
+    if (!state.clockOpen) return;
+    state.clockOpen = false;
+    clockPopover.classList.add('hidden');
+    clockBtn.setAttribute('aria-expanded', 'false');
+  });
+
+  timeScrubInput.addEventListener('input', () => {
+    const mins = parseInt(timeScrubInput.value, 10) || 0;
+    setLockedHour(mins / 60);
+  });
+
+  clockLiveBtn.addEventListener('click', unlockClockLive);
+
+  const params = new URLSearchParams(window.location.search);
+  const paramHour = params.get('hour');
+  if (paramHour !== null && paramHour !== '' && !Number.isNaN(Number(paramHour))) {
+    state.lockedHour = ((Number(paramHour) % 24) + 24) % 24;
+  }
+
+  syncAtmosphereAndClock();
+  setInterval(() => {
+    if (state.lockedHour === null) syncAtmosphereAndClock();
+  }, 15000);
+}
+
+// Boot: fetch real MLIT Tokyo rail + real OSM Tokyo geography and select Tokyo Station
 async function boot() {
+  initClockControls();
   archiveCountEl.textContent = String(MELODIES_LIST.length);
   populateSynthSelect();
   renderEraBar();
   renderCatalogFilters();
   renderCatalog();
   try {
-    const res = await fetch('./data/tokyo-rail.json');
-    const railData = await res.json();
-    await railMap.load(railData);
+    const [railRes, geoRes] = await Promise.all([
+      fetch('./data/tokyo-rail.json'),
+      fetch('./data/tokyo-geography.json').catch(() => null),
+    ]);
+    const railData = await railRes.json();
+    const geoData = geoRes && geoRes.ok ? await geoRes.json() : null;
+    await railMap.load(railData, geoData);
   } catch {
-    await railMap.load(null);
+    await railMap.load(null, null);
   }
+  railMap.setAtmosphere(state.atmosphere);
   railMap.setEra(state.eraId);
   selectStation('tokyo', false);
 }

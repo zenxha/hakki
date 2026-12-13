@@ -10,13 +10,32 @@
   <div class="app">
     <!-- Full-Viewport Real MLIT Tokyo Rail Map -->
     <div id="tokyo-map-root" class="map-canvas"></div>
+    <!-- Minecraft-style directional solar wash & subtle analog grain -->
+    <div class="atmosphere-wash" aria-hidden="true"></div>
+    <div class="analog-grain" aria-hidden="true"></div>
 
-    <!-- Floating Quiet Top Bar: Brand (left) + Map Time Lens & Tour (center over map) -->
+    <!-- Floating Quiet Top Bar: Brand + JST Clock (left) + Map Time Lens & Tour (center over map) -->
     <header class="topbar">
       <div class="float-bar">
         <a class="brand-home" href="../">HAKKI</a>
         <span class="slash">/</span>
         <span class="brand-sub">ekimelo</span>
+        <span class="sep">·</span>
+        <div class="clock-wrap">
+          <button id="clock-btn" class="txt-btn clock-btn" type="button" aria-expanded="false" title="Tokyo JST clock — click to scrub 24h daylight &amp; train schedule, drag horizontally to scrub">
+            <span class="sun-glyph" id="sun-glyph" aria-hidden="true"></span>
+            <span id="clock-readout">16:27 jst</span>
+            <span class="clock-phase" id="clock-phase">dusk</span>
+          </button>
+          <div id="clock-popover" class="clock-popover hidden" role="dialog" aria-label="Tokyo time of day">
+            <div class="clock-pop-head">
+              <span id="clock-pop-status" class="mono-muted">tokyo live · regular</span>
+              <button id="clock-live-btn" class="txt-btn" type="button">live</button>
+            </div>
+            <input id="time-scrub" class="time-scrub" type="range" min="0" max="1439" step="1" value="987" aria-label="Time of day (JST)" />
+            <div class="clock-presets" id="clock-presets"></div>
+          </div>
+        </div>
       </div>
 
       <div class="float-bar map-lens">
@@ -83,10 +102,7 @@
             <span>piano roll &amp; sfx</span>
             <span id="sfx-dot" class="sfx-dot hidden" title="Custom sound/FX active"></span>
           </button>
-          <button id="export-midi-btn" class="txt-btn" type="button">export .mid</button>
         </div>
-
-        <div id="status-summary" class="mono-muted">ready</div>
       </div>
     </aside>
 
@@ -94,17 +110,17 @@
     <div class="map-bottom-right">
       <div id="map-hover-hud" class="map-hover-hud"></div>
       <div class="line-key" aria-label="Line colors">
-        <span style="--c:#80c342">jy yamanote</span>
-        <span style="--c:#f15a22">jc chuo</span>
-        <span style="--c:#ffd400">jb sobu</span>
-        <span style="--c:#00b2e5">jk keihin-tohoku</span>
+        <span style="--c:var(--line-jy)">jy yamanote</span>
+        <span style="--c:var(--line-jc)">jc chuo</span>
+        <span style="--c:var(--line-jb)">jb sobu</span>
+        <span style="--c:var(--line-jk)">jk keihin-tohoku</span>
       </div>
       <div class="map-zoom-bar">
         <button id="zoom-in-btn" class="step-btn" type="button" aria-label="Zoom in">+</button>
         <button id="zoom-out-btn" class="step-btn" type="button" aria-label="Zoom out">−</button>
         <button id="zoom-fit-btn" class="txt-btn" type="button" style="padding:0 6px;font-size:11px">fit</button>
       </div>
-      <div class="map-attrib">国土数値情報 N02-25 (kaname) · shtr-m.net</div>
+      <div class="map-attrib">国土数値情報 N02-25 · © OpenStreetMap · shtr-m.net</div>
     </div>
 
     <!-- Piano Roll & SFX Studio Popup -->

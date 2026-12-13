@@ -8,6 +8,24 @@ import { encodeMidi, decodeMidi, midiToName, nameToMidi, midiToFreq } from '../s
 import { MELODIES_LIST, MELODIES_BY_ID } from '../src/melodies.js';
 import { STATIONS, STATIONS_BY_ID, ERAS, getStationEntryForEra } from '../src/stations.js';
 import { SYNTH_PRESETS, SYNTH_PRESETS_BY_ID } from '../src/synth.js';
+import {
+  project,
+  coordsToSvgPath,
+  TOKYO_BAY_POLYGON,
+  RECLAIMED_ISLANDS,
+  TOKYO_RIVERS,
+  TOKYO_PARKS,
+  GEO_LABELS,
+} from '../src/geography.js';
+import {
+  evaluateAtmosphere,
+  contrastRatio,
+  formatClockHour,
+  getServiceSchedule,
+} from '../src/atmosphere.js';
+import { buildTrack, sampleTrack, TokyoTrainFleet } from '../src/trains.js';
+import { decodePolyline, stitchRailSegments } from '../src/map.js';
+import { TokyoParticleLayer } from '../src/particles.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIDIS_DIR = path.resolve(__dirname, '..', 'midis');
@@ -122,4 +140,122 @@ test('Real MLIT Tokyo rail geometry JSON covers all 33 stations and primary line
   }
   assert.equal(rail.primary.JY.length, 30, 'Expected 30 Yamanote MLIT segments');
   assert.ok(rail.context.length > 400, 'Expected Central Tokyo context rail web');
+
+  // Stitching bridges MLIT station platform gaps into seamless single lines
+  assert.equal(stitchRailSegments(rail.primary.JY, rail.precision, { maxGapWorld: 20, closeLoop: true }).length, 1);
+  assert.equal(stitchRailSegments(rail.primary.JC, rail.precision, { maxGapWorld: 20 }).length, 1);
+  assert.equal(stitchRailSegments(rail.primary.JB, rail.precision, { maxGapWorld: 20 }).length, 1);
+  assert.equal(stitchRailSegments(rail.primary.JK, rail.precision, { maxGapWorld: 20 }).length, 1);
+
+  // Real OpenStreetMap Tokyo geography JSON (bay, islands, rivers, moats, parks)
+  const geoPath = path.resolve(__dirname, '..', 'data', 'tokyo-geography.json');
+  assert.ok(fs.existsSync(geoPath), 'Missing data/tokyo-geography.json');
+  const geo = JSON.parse(fs.readFileSync(geoPath, 'utf8'));
+  assert.ok(geo.water.length > 200, 'Expected real OSM Tokyo water polygons');
+  assert.ok(geo.waterShores.length > 200, 'Expected real OSM Tokyo shoreline strokes');
+  assert.ok(geo.parks.length > 100, 'Expected real OSM Tokyo park polygons');
+});
+
+test('Tokyo geography layer covers bay, islands, rivers, and parks with valid Tokyo coords', () => {
+  assert.ok(TOKYO_BAY_POLYGON.length >= 10);
+  assert.ok(RECLAIMED_ISLANDS.length >= 5);
+  assert.ok(TOKYO_RIVERS.length >= 5);
+  assert.ok(TOKYO_PARKS.length >= 6);
+  assert.ok(GEO_LABELS.length >= 6);
+
+  const bayPath = coordsToSvgPath(TOKYO_BAY_POLYGON, true);
+  assert.ok(bayPath.startsWith('M') && bayPath.endsWith('Z'));
+
+  // Imperial Palace projects near origin (0, 0)
+  const palace = project(139.7528, 35.6852);
+  assert.ok(Math.abs(palace.x) < 100 && Math.abs(palace.y) < 100);
+
+  // Rivers flow downstream toward lower latitude / Tokyo Bay
+  const sumida = TOKYO_RIVERS.find((r) => r.id === 'sumida');
+  assert.ok(sumida);
+  assert.ok(sumida.coords[0][1] > sumida.coords[sumida.coords.length - 1][1]);
+});
+
+test('24h solar atmosphere maintains crisp contrast across all 96 quarter-hours and drives Tokyo schedule', () => {
+  for (let q = 0; q < 96; q++) {
+    const h = q * 0.25;
+    const atmo = evaluateAtmosphere(h);
+    const ratio = contrastRatio(atmo.rgb.fg, atmo.rgb.bg);
+    assert.ok(ratio >= 4.2, `Low fg/bg contrast ${ratio.toFixed(2)} at hour ${h}`);
+  }
+
+  assert.equal(evaluateAtmosphere(12.5).isLightTheme, true);
+  assert.equal(evaluateAtmosphere(23.0).isLightTheme, false);
+  assert.equal(formatClockHour(16.5), '16:30');
+  assert.equal(formatClockHour(0.05), '00:03');
+
+  // Tokyo rail service rhythm
+  assert.equal(getServiceSchedule(2.5).mode, 'overnight');
+  assert.equal(getServiceSchedule(2.5).jyCount, 0);
+  assert.equal(getServiceSchedule(8.25).mode, 'rush-am');
+  assert.ok(getServiceSchedule(8.25).jyCount >= 18);
+  assert.equal(getServiceSchedule(13.0).mode, 'daytime');
+  assert.equal(getServiceSchedule(18.5).mode, 'rush-pm');
+  assert.equal(getServiceSchedule(23.5).mode, 'last-train');
+});
+
+test('Ambient Tokyo train fleet stitches MLIT tracks and adapts density to JST clock', () => {
+  const railPath = path.resolve(__dirname, '..', 'data', 'tokyo-rail.json');
+  const rail = JSON.parse(fs.readFileSync(railPath, 'utf8'));
+
+  const jySegs = rail.primary.JY.map((enc) => decodePolyline(enc, rail.precision));
+  const jyTrack = buildTrack(jySegs, project, true);
+  assert.ok(jyTrack.length > 1200, `Expected full Yamanote track length, got ${jyTrack.length}`);
+  const startPt = sampleTrack(jyTrack, 0);
+  const wrapPt = sampleTrack(jyTrack, jyTrack.length);
+  assert.ok(Math.hypot(startPt.x - wrapPt.x, startPt.y - wrapPt.y) < 1.5, 'Closed JY loop should wrap seamlessly');
+
+  const stationWorldPos = new Map(
+    STATIONS.map((s) => {
+      const c = rail.stations[s.id];
+      return [s.id, project(c[0], c[1])];
+    })
+  );
+
+  let departures = 0;
+  const fleet = new TokyoTrainFleet({
+    railData: rail,
+    decodePolyline,
+    project,
+    stations: STATIONS,
+    stationWorldPos,
+    onDeparture: () => { departures++; },
+  });
+
+  // Morning rush activates full fleet
+  fleet.setHour(8.25);
+  const activeRush = fleet.trains.filter((t) => fleet.isSlotActive(t)).length;
+  assert.ok(activeRush >= 28, `Expected dense rush-hour fleet, got ${activeRush}`);
+
+  // Stepping forward moves trains along tracks and eventually triggers station departures
+  for (let i = 0; i < 400; i++) fleet.step(0.05, false);
+  assert.ok(departures > 0, 'Expected trains to dwell and depart from stations');
+
+  // Overnight maintenance puts passenger fleet to sleep
+  fleet.setHour(2.5);
+  const activeNight = fleet.trains.filter((t) => fleet.isSlotActive(t)).length;
+  assert.equal(activeNight, 0);
+});
+
+test('TokyoParticleLayer manages river currents, bay glints, air specks, and restrained pulses', () => {
+  const layer = new TokyoParticleLayer(null);
+  assert.ok(layer.currents.length > 20, 'Expected flowing river current particles');
+  assert.ok(layer.bayGlints.length > 10, 'Expected Tokyo Bay water glints');
+  assert.ok(layer.airMotes.length > 8, 'Expected subtle seasonal air specks');
+
+  layer.setAtmosphere(evaluateAtmosphere(17.1));
+  layer.emitTrainDeparture({ x: 100, y: 20, line: 'JY' });
+  layer.emitNoteOnset({ x: 100, y: 20, midi: 72, velocity: 108, isBell: false });
+  // Immediate rapid note onset is throttled so rapid passages never strobe
+  layer.emitNoteOnset({ x: 100, y: 20, midi: 76, velocity: 108, isBell: false });
+  assert.equal(layer.ripples.length, 2);
+
+  // Stepping past lifetime expires ephemeral ripples cleanly
+  for (let i = 0; i < 60; i++) layer.step(0.05, false);
+  assert.equal(layer.ripples.length, 0);
 });
