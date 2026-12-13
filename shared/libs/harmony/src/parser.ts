@@ -604,6 +604,13 @@ export function parseProgression(
           entry.chord.beats = entry.explicitBeats ?? fallbackBeats;
           chords.push(entry.chord);
         }
+      } else if (hasBarlines && beatsPerBar === 4 && barChords.length === 3) {
+        // Musical 4/4 default for a 3-chord bar: 2 + 1 + 1 beats (e.g. | vi7 v7 I7 |)
+        const pattern = [2, 1, 1];
+        for (let i = 0; i < barChords.length; i++) {
+          barChords[i].chord.beats = pattern[i];
+          chords.push(barChords[i].chord);
+        }
       } else {
         const beatsEach = hasBarlines ? beatsPerBar / barChords.length : beatsPerBar;
         for (const entry of barChords) {

@@ -256,6 +256,79 @@ export function adjustChordBeatsInMeasure(
 }
 
 /**
+ * Splits a chord inside its measure into two consecutive chords whose beats sum
+ * strictly to the original chord's beats (e.g. 4 -> 2+2, 3 -> 2+1, 2 -> 1+1).
+ * Requires chord.beats >= 2; otherwise returns chords unchanged.
+ */
+export function splitChordInMeasure(
+  chords: readonly ChordSpec[],
+  chordIndex: number,
+  beatsPerBar = 4
+): ChordSpec[] {
+  const bpb = Math.max(2, Math.round(beatsPerBar));
+  if (chordIndex < 0 || chordIndex >= chords.length) {
+    return chords.map((c) => ({ ...c }));
+  }
+
+  const enforced = enforceMeasureBeats(chords, bpb);
+  const target = enforced.chords[chordIndex];
+  const origBeats = target.beats ?? bpb;
+  if (origBeats < 2) {
+    return enforced.chords;
+  }
+
+  const firstBeats = Math.ceil(origBeats / 2);
+  const secondBeats = Math.floor(origBeats / 2);
+
+  const next = enforced.chords.map((c) => ({ ...c }));
+  next.splice(
+    chordIndex,
+    1,
+    { ...target, beats: firstBeats },
+    { ...target, beats: secondBeats }
+  );
+
+  return next;
+}
+
+/**
+ * Removes a chord from the progression while preserving strict measure sums:
+ * - If the chord shares a measure with siblings, its beats merge into an adjacent sibling.
+ * - If it is the sole chord in its measure, the entire measure is removed (as long as >= 1 chord remains).
+ */
+export function removeChordFromMeasure(
+  chords: readonly ChordSpec[],
+  chordIndex: number,
+  beatsPerBar = 4
+): ChordSpec[] {
+  const bpb = Math.max(2, Math.round(beatsPerBar));
+  if (chords.length <= 1 || chordIndex < 0 || chordIndex >= chords.length) {
+    return chords.map((c) => ({ ...c }));
+  }
+
+  const enforced = enforceMeasureBeats(chords, bpb);
+  const measure = enforced.measures.find((m) =>
+    m.slots.some((s) => s.chordIndex === chordIndex)
+  );
+  if (!measure) {
+    return enforced.chords;
+  }
+
+  const next = enforced.chords.map((c) => ({ ...c }));
+  if (measure.slots.length >= 2) {
+    const localIdx = measure.slots.findIndex((s) => s.chordIndex === chordIndex);
+    const absorbSlot =
+      localIdx > 0 ? measure.slots[localIdx - 1] : measure.slots[localIdx + 1];
+    const removedBeats = measure.slots[localIdx].beats;
+    next[absorbSlot.chordIndex].beats =
+      Math.round(((next[absorbSlot.chordIndex].beats ?? 1) + removedBeats) * 2) / 2;
+  }
+  next.splice(chordIndex, 1);
+
+  return next;
+}
+
+/**
  * Formats a progression with explicit `|` barlines (and `:N` beat suffixes
  * whenever a multi-chord measure has unequal beat durations) for lossless
  * round-trip editing.

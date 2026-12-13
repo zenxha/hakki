@@ -48,7 +48,7 @@ const PRESET_SEEDS: readonly PresetSeed[] = [
     defaultStyle: 'rootless',
     defaultSpice: 2,
     beatsPerBar: 4,
-    progression: '| IVmaj7 III7 | vi7 v7 | I7 IVmaj7 | III7 vi7 |',
+    progression: '| IVmaj7 III7 | vi7:2 v7:1 I7:1 | IVmaj7 III7 | vi7 |',
   },
   {
     id: 'backdoor-neo-soul',
