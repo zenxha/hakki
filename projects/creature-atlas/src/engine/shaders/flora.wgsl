@@ -117,7 +117,7 @@ fn computeFloraWorldPos(in: VertexIn, instIdx: u32) -> FloraWorldPos {
   var lp = vec3<f32>(mp.x * scaleXZ * distScale, mp.y * scaleY * distScale, mp.z * scaleXZ * distScale);
 
   // Subtle organic lean per instance
-  let lean = sin(yaw * 3.7 + inst.extra.y) * 0.14 * swayMask;
+  let lean = sin(yaw * 3.7 + inst.extra.y) * 0.14 * swayMask * distScale;
   lp.x += lean;
 
   let swayAmp = swayAmpFor(kind);
@@ -211,7 +211,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let inst = instances[in.instIdx];
   let n = normalize(in.normal);
   let sun = normalize(frame.sunDir.xyz);
-  let dayFactor = smoothstep(-0.12, 0.28, sun.y);
+  let eclipse = clamp(frame.sunDir.w, 0.0, 1.0);
+  let dayFactor = smoothstep(-0.12, 0.28, sun.y) * (1.0 - eclipse * 0.88);
   let ndl = max(dot(n, sun), 0.0);
   let kind = inst.extra.z;
 
@@ -303,7 +304,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   // razor-crisp planar facets, Schlick Fresnel glass reflection, prismatic dispersion,
   // subsurface internal glow, and sharp sun + lantern facet glints!
   if (kindId(kind) == 1u) {
-    let viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
+    let toCamC = frame.cameraPos.xyz - in.worldPos;
+    let viewDir = toCamC / max(0.0001, length(toCamC));
     // Planar face normal from screen-space worldPos derivatives for razor-sharp crystal facets
     var flatN = normalize(cross(dpx, dpy) + vec3<f32>(0.0, 0.00001, 0.0));
     if (dot(flatN, n) < 0.0) {
@@ -325,7 +327,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     // Sharp sun facet specular + backlit subsurface transmission
     let cNdl = max(dot(cn, sun), 0.0);
-    let halfSun = normalize(sun + viewDir);
+    let halfSunRaw = sun + viewDir;
+    let halfSun = halfSunRaw / max(0.0001, length(halfSunRaw));
     let sunSpec = pow(max(dot(cn, halfSun), 0.0), 116.0) * (0.85 + 0.95 * dayFactor) * mix(1.0, shadow, dayFactor);
     let backTrans = pow(max(dot(viewDir, -sun), 0.0), 3.0) * (0.28 + 0.55 * in.tipMask) * dayFactor * waterLightAtten;
 
@@ -335,7 +338,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
       let toL = frame.lanternLight.xyz - in.worldPos;
       let dL = length(toL);
       let lDir = toL / max(0.001, dL);
-      let halfL = normalize(lDir + viewDir);
+      let halfLRaw = lDir + viewDir;
+      let halfL = halfLRaw / max(0.0001, length(halfLRaw));
       let lAtten = frame.lanternLight.w / (1.0 + dL * dL * 0.009 + dL * 0.03);
       let lRange = 1.0 - smoothstep(32.0, 58.0, dL);
       let lGlint = pow(max(dot(cn, halfL), 0.0), 84.0) * 2.35 + pow(max(dot(viewDir, -lDir), 0.0), 2.5) * 0.45;

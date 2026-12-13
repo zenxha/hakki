@@ -93,19 +93,26 @@ fn vnoise(p: vec2<f32>) -> f32 {
   return noise2Grad(p).x;
 }
 
-// Triplanar single-octave sample returning vec4(value, worldGrad.xyz)
+// Triplanar single-octave sample returning vec4(value, worldGrad.xyz); skips negligible axes
 fn triNoiseGrad(wp: vec3<f32>, w: vec3<f32>, freq: f32) -> vec4<f32> {
-  let gx = noise2Grad(wp.zy * freq);
-  let gy = noise2Grad(wp.xz * freq);
-  let gz = noise2Grad(wp.xy * freq);
-
-  let val = gx.x * w.x + gy.x * w.y + gz.x * w.z;
-  let grad = (
-    vec3<f32>(0.0, gx.z, gx.y) * w.x +
-    vec3<f32>(gy.y, 0.0, gy.z) * w.y +
-    vec3<f32>(gz.y, gz.z, 0.0) * w.z
-  ) * freq;
-  return vec4<f32>(val, grad.x, grad.y, grad.z);
+  var val = 0.0;
+  var grad = vec3<f32>(0.0);
+  if (w.x > 0.01) {
+    let gx = noise2Grad(wp.zy * freq);
+    val += gx.x * w.x;
+    grad += vec3<f32>(0.0, gx.z, gx.y) * w.x;
+  }
+  if (w.y > 0.01) {
+    let gy = noise2Grad(wp.xz * freq);
+    val += gy.x * w.y;
+    grad += vec3<f32>(gy.y, 0.0, gy.z) * w.y;
+  }
+  if (w.z > 0.01) {
+    let gz = noise2Grad(wp.xy * freq);
+    val += gz.x * w.z;
+    grad += vec3<f32>(gz.y, gz.z, 0.0) * w.z;
+  }
+  return vec4<f32>(val, grad.x * freq, grad.y * freq, grad.z * freq);
 }
 
 // Distance-filtered 4-octave triplanar fBm (value + world-space surface gradient)
@@ -168,11 +175,25 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let strata = mix(strataCoarse, strataCoarse * 0.72 + strataFine * 0.28, ridgeFade);
   let strataDerivY = cos(strataPhase) * 1.08 + cos(h * 6.8 + strataWarp * 1.8) * 0.95 * ridgeFade;
 
-  // Fine sand ripples in tidal shallows & submerged beds
+  // Smooth biome blending based on elevation/moisture/heat + explicit basalt override (e.g. nuclear crater floors)
+  let forcedBasalt = smoothstep(3.45, 3.95, in.info.z);
+  let wTidal = (1.0 - smoothstep(1.2, 3.8, h)) * (1.0 - forcedBasalt);
+  let wBasalt = max(smoothstep(17.5, 24.5, h), forcedBasalt);
+  let dryWeight = smoothstep(0.54, 0.32, moisture) + smoothstep(0.56, 0.72, heat) * 0.6;
+  let wCanyon = clamp(dryWeight, 0.0, 1.0) * (1.0 - wTidal) * (1.0 - wBasalt);
+  let lushRem = max(0.0, 1.0 - wTidal - wBasalt - wCanyon);
+  let wForest = lushRem * smoothstep(0.52, 0.66, moisture) * smoothstep(3.0, 6.0, h);
+  let wMeadow = max(0.0, lushRem - wForest);
+
+  // Fine sand ripples in tidal shallows & submerged beds (skip when non-tidal or far)
   let rippleFade = 1.0 - smoothstep(10.0, 40.0, dist);
-  let ripplePhase = in.worldPos.x * 3.1 + in.worldPos.z * 1.4 + vnoise(in.worldPos.xz * 0.42) * 3.6;
-  let sandRipple = (sin(ripplePhase) * 0.5 + 0.5) * rippleFade;
-  let rippleGrad = vec3<f32>(3.1, 0.0, 1.4) * (cos(ripplePhase) * 0.16 * rippleFade);
+  var sandRipple = 0.0;
+  var rippleGrad = vec3<f32>(0.0);
+  if (rippleFade > 0.005 && wTidal > 0.01) {
+    let ripplePhase = in.worldPos.x * 3.1 + in.worldPos.z * 1.4 + vnoise(in.worldPos.xz * 0.42) * 3.6;
+    sandRipple = (sin(ripplePhase) * 0.5 + 0.5) * rippleFade;
+    rippleGrad = vec3<f32>(3.1, 0.0, 1.4) * (cos(ripplePhase) * 0.16 * rippleFade);
+  }
 
   let sporeSpots = smoothstep(0.66, 0.84, vnoise(in.worldPos.xz * 0.35 + vec2<f32>(4.2, 4.2)));
   let microMottle = vnoise(in.worldPos.xz * 0.11 + vec2<f32>(12.7, -8.3));
@@ -194,15 +215,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   let basaltBase = mix(vec3<f32>(0.08, 0.09, 0.14), vec3<f32>(0.23, 0.25, 0.34), ridgeVal * 0.6 + grain * 0.4);
   let basaltCol = mix(basaltBase, vec3<f32>(0.05, 0.06, 0.09), smoothstep(0.65, 0.92, 1.0 - ridgeVal) * 0.45);
-
-  // Smooth biome blending based on elevation/moisture/heat
-  let wTidal = 1.0 - smoothstep(1.2, 3.8, h);
-  let wBasalt = smoothstep(17.5, 24.5, h);
-  let dryWeight = smoothstep(0.54, 0.32, moisture) + smoothstep(0.56, 0.72, heat) * 0.6;
-  let wCanyon = clamp(dryWeight, 0.0, 1.0) * (1.0 - wTidal) * (1.0 - wBasalt);
-  let lushRem = max(0.0, 1.0 - wTidal - wBasalt - wCanyon);
-  let wForest = lushRem * smoothstep(0.52, 0.66, moisture) * smoothstep(3.0, 6.0, h);
-  let wMeadow = max(0.0, lushRem - wForest);
 
   var albedo = tidalCol * wTidal + meadowCol * wMeadow + forestCol * wForest + canyonCol * wCanyon + basaltCol * wBasalt;
 
@@ -234,10 +246,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let n = normalize(geoN - surfGrad * (0.82 * bumpDistFade));
 
   // Subtle bioluminescence in tidal shallows, deepening abyssal trenches, hadal vents, spore meadow, basalt veins, and cave walls
-  let veinTri = triNoiseGrad(in.worldPos, triW, 0.24).x;
-  let vein = smoothstep(0.84, 0.94, 1.0 - abs(veinTri - 0.5) * 2.0);
   let abyssMask = smoothstep(-8.0, -26.0, h);
   let hadalMask = smoothstep(-24.0, -60.0, h);
+  var vein = 0.0;
+  if (wBasalt > 0.01 || caveFactor > 0.01 || abyssMask > 0.01 || hadalMask > 0.01) {
+    let veinTri = triNoiseGrad(in.worldPos, triW, 0.24).x;
+    vein = smoothstep(0.84, 0.94, 1.0 - abs(veinTri - 0.5) * 2.0);
+  }
   let ventSpots = smoothstep(0.68, 0.88, vnoise(in.worldPos.xz * 0.19 - vec2<f32>(0.0, t * 0.04)));
   albedo = mix(albedo, mix(vec3<f32>(0.025, 0.045, 0.095), vec3<f32>(0.07, 0.11, 0.19), grain), abyssMask * 0.88);
   albedo = mix(albedo, vec3<f32>(0.012, 0.018, 0.042), hadalMask * 0.72);
@@ -252,7 +267,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   // Lighting (shadow bias uses geometric normal to avoid acne; diffuse & micro-specular use perturbed normal n)
   let sun = normalize(frame.sunDir.xyz);
-  let dayFactor = smoothstep(-0.10, 0.28, sun.y);
+  let eclipse = clamp(frame.sunDir.w, 0.0, 1.0);
+  let dayFactor = smoothstep(-0.10, 0.28, sun.y) * (1.0 - eclipse * 0.88);
   let shadow = sampleShadow(in.worldPos, geoN, sun, dayFactor);
   let waterLightAtten = clamp(exp(min(0.0, h) * 0.045), 0.10, 1.0);
   let ndl = max(dot(n, sun), 0.0) * (1.0 - caveFactor * 0.88) * waterLightAtten;
@@ -267,7 +283,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   // Material-dependent micro-specular (wet shoreline, basalt crystals, damp cave stone catch crisp glints)
   let specStrength = clamp(wetBand * wTidal * 0.28 + wBasalt * 0.16 + cliffMask * 0.09 + caveFactor * 0.14 + 0.03, 0.0, 0.35);
   let specPow = mix(18.0, 48.0, wetBand * wTidal + wBasalt * 0.6);
-  let halfVec = normalize(sun + viewDir);
+  let halfRaw = sun + viewDir;
+  let halfVec = halfRaw / max(0.0001, length(halfRaw));
   let sunSpec = pow(max(dot(n, halfVec), 0.0), specPow) * specStrength * ndl * sunVis * dayFactor * (1.0 - caveFactor * 0.9);
 
   // Dynamic warm lantern point light (lights dark nights & caves smoothly across wide range)
@@ -283,7 +300,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let flicker = 0.96 + 0.04 * sin(t * 9.5) * cos(t * 14.3);
     let rawL = atten * rangeFade * (0.30 + 0.70 * lWrap) * flicker * 1.65;
     lanternContrib = vec3<f32>(1.0, 0.78, 0.44) * min(2.4, rawL);
-    let lHalf = normalize(lDir + viewDir);
+    let lHalfRaw = lDir + viewDir;
+    let lHalf = lHalfRaw / max(0.0001, length(lHalfRaw));
     let lSpecAmt = pow(max(dot(n, lHalf), 0.0), specPow) * specStrength * atten * rangeFade * flicker * 0.85;
     lanternSpec = vec3<f32>(1.0, 0.84, 0.56) * min(0.8, lSpecAmt);
   }

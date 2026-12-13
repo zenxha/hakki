@@ -1768,13 +1768,8 @@ export class WorldRenderer {
       this.smoothedFogTint[2] += (fogTint[2] - this.smoothedFogTint[2]) * fogLerp;
     }
 
-    // High-yield orbital strike sky darkening: eclipses sun into smoky ember-twilight before & after detonation
+    // High-yield orbital strike sky darkening: passed in frame.sunDir.w so shadows & sun direction stay intact
     const nukeDarken = Math.max(0, Math.min(1, combat?.nukeSkyDarken ?? 0));
-    const eclipsedSunY = sunNormY * (1.0 - nukeDarken * 0.92) - nukeDarken * 0.14;
-    const eclipsedLen = Math.hypot(sunNormX, eclipsedSunY, sunNormZ) || 1;
-    const effSunX = sunNormX / eclipsedLen;
-    const effSunY = eclipsedSunY / eclipsedLen;
-    const effSunZ = sunNormZ / eclipsedLen;
 
     const ashFogR = 0.16;
     const ashFogG = 0.085;
@@ -1790,7 +1785,7 @@ export class WorldRenderer {
     frameData.set(invViewProj, 16);
     frameData.set(lightViewProj, 32);
     frameData.set([camPos[0], camPos[1], camPos[2], time], 48);
-    frameData.set([effSunX, effSunY, effSunZ, timeOfDay], 52);
+    frameData.set([sunNormX, sunNormY, sunNormZ, nukeDarken], 52);
     frameData.set([fogR, fogG, fogB, fogDens], 56);
     frameData.set([lanternX, lanternY, lanternZ, lanternIntensity], 60);
     this.gpu.device.queue.writeBuffer(this.frameUniformBuffer, 0, frameData);

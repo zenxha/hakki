@@ -95,35 +95,42 @@ fn shellDist(rayY: f32, shellAlt: f32) -> f32 {
 
 // Evaluates 3D multi-type cloud density at horizontal coords `p` and normalized slab height `h` (0..1).
 // Blends towering billowy cumulus, broad stratocumulus decks, and clustered altocumulus puffs.
-fn sampleCloudSlab(p: vec2<f32>, h: f32, wind: vec2<f32>, morph: f32) -> vec2<f32> {
-  // Large-scale isotropic weather regimes so multiple cloud types naturally share the sky
-  let regA = fbm3(p * 0.13 + wind * 0.22);
-  let regB = fbm3(p * 0.15 + vec2<f32>(19.4, -8.7) + wind * 0.18);
-
+fn sampleCloudSlab(p: vec2<f32>, h: f32, wind: vec2<f32>, morph: f32, regA: f32, regB: f32) -> vec2<f32> {
   // 1. Towering billowy cumulus (flat base, tall rounded cauliflower domes)
   let cumProfile = smoothstep(0.0, 0.20, h) * (1.0 - smoothstep(0.42, 1.0, h));
-  let cumWarp = vec2<f32>(
-    fbm3(p * 0.42 + wind + vec2<f32>(morph, 0.0)),
-    fbm3(p * 0.42 + wind + vec2<f32>(5.7, -morph + 3.1))
-  ) - vec2<f32>(0.5, 0.5);
-  let cumNoise = fbm4(p * 0.58 + wind + cumWarp * 0.42 + vec2<f32>(h * 0.18, -h * 0.14));
-  // Higher altitudes shrink inward to form rounded 3D puff tops
-  let cumThreshold = 0.44 + h * 0.24;
-  let cumMask = smoothstep(cumThreshold, cumThreshold + 0.24, cumNoise) * cumProfile;
   let cumWeight = smoothstep(0.28, 0.56, regA);
+  var cumMask = 0.0;
+  if (cumProfile > 0.002 && cumWeight > 0.002) {
+    let cumWarp = vec2<f32>(
+      fbm3(p * 0.42 + wind + vec2<f32>(morph, 0.0)),
+      fbm3(p * 0.42 + wind + vec2<f32>(5.7, -morph + 3.1))
+    ) - vec2<f32>(0.5, 0.5);
+    let cumNoise = fbm4(p * 0.58 + wind + cumWarp * 0.42 + vec2<f32>(h * 0.18, -h * 0.14));
+    // Higher altitudes shrink inward to form rounded 3D puff tops
+    let cumThreshold = 0.44 + h * 0.24;
+    cumMask = smoothstep(cumThreshold, cumThreshold + 0.24, cumNoise) * cumProfile;
+  }
 
   // 2. Broad pillowy stratocumulus banks (lower, wide soft layers with sky breaks)
   let stratoProfile = smoothstep(0.0, 0.16, h) * (1.0 - smoothstep(0.32, 0.68, h));
-  let stratoNoise = fbm3(p * 0.30 + wind * 0.78 + vec2<f32>(14.2, 6.8));
-  let stratoMask = smoothstep(0.43, 0.67, stratoNoise) * stratoProfile * 0.85;
   let stratoWeight = (1.0 - smoothstep(0.36, 0.64, regA)) * smoothstep(0.30, 0.60, regB);
+  var stratoMask = 0.0;
+  if (stratoProfile > 0.002 && stratoWeight > 0.002) {
+    let stratoNoise = fbm3(p * 0.30 + wind * 0.78 + vec2<f32>(14.2, 6.8));
+    stratoMask = smoothstep(0.43, 0.67, stratoNoise) * stratoProfile * 0.85;
+  }
 
   // 3. Clustered altocumulus flocks (mid-high isotropic cotton puff clusters, never 1-axis strips)
   let altoProfile = smoothstep(0.34, 0.58, h) * (1.0 - smoothstep(0.76, 1.0, h));
-  let altoEnvelope = smoothstep(0.42, 0.68, fbm3(p * 0.24 + wind * 1.15 + vec2<f32>(-9.3, 12.1)));
-  let altoPuffs = fbm3(p * 1.38 + wind * 1.25 + vec2<f32>(morph * 0.6, -morph * 0.5));
-  let altoMask = smoothstep(0.47, 0.72, altoPuffs) * altoEnvelope * altoProfile * 0.82;
   let altoWeight = smoothstep(0.46, 0.74, 1.0 - regB);
+  var altoMask = 0.0;
+  if (altoProfile > 0.002 && altoWeight > 0.002) {
+    let altoEnvelope = smoothstep(0.42, 0.68, fbm3(p * 0.24 + wind * 1.15 + vec2<f32>(-9.3, 12.1)));
+    if (altoEnvelope > 0.002) {
+      let altoPuffs = fbm3(p * 1.38 + wind * 1.25 + vec2<f32>(morph * 0.6, -morph * 0.5));
+      altoMask = smoothstep(0.47, 0.72, altoPuffs) * altoEnvelope * altoProfile * 0.82;
+    }
+  }
 
   let density = clamp(cumMask * cumWeight + stratoMask * stratoWeight + altoMask * altoWeight, 0.0, 1.0);
   // Return (density, puffinessFactor) so cumulus gets crisp bright dome lighting & strato stays softly diffused
@@ -156,24 +163,26 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
 
   let t = frame.cameraPos.w;
   let sun = normalize(frame.sunDir.xyz);
+  let eclipse = clamp(frame.sunDir.w, 0.0, 1.0);
   let elevation = clamp(rayDir.y, -0.2, 1.0);
   let sunHeight = sun.y;
-  let dayFactor = smoothstep(-0.18, 0.28, sunHeight);
-  let twilight = exp(-abs(sunHeight) * 6.5);
+  let dayFactor = smoothstep(-0.18, 0.28, sunHeight) * (1.0 - eclipse * 0.92);
+  let twilight = exp(-abs(sunHeight) * 6.5) * (1.0 - eclipse * 0.55);
 
   // Smoothly harmonized zenith & horizon driven by temporally damped biome fogColor
   let baseZenithDay = vec3<f32>(0.14, 0.41, 0.78);
   let biomeZenithDay = mix(baseZenithDay, frame.fogColor.rgb * 0.82, 0.24);
   let zenithNight = vec3<f32>(0.018, 0.036, 0.10);
-  let zenith = mix(zenithNight, biomeZenithDay, dayFactor);
+  let zenith = mix(mix(zenithNight, biomeZenithDay, dayFactor), vec3<f32>(0.06, 0.032, 0.028), eclipse * 0.75);
 
   let horizon = frame.fogColor.rgb + vec3<f32>(0.24, 0.11, 0.04) * twilight;
   let skyGrad = mix(horizon, zenith, pow(clamp(elevation, 0.0001, 1.0), 0.55));
 
-  // Sun disc and corona
+  // Sun disc and corona (attenuated by nuclear ash eclipse without displacing sun direction)
+  let sunAtten = 1.0 - eclipse * 0.88;
   let sunCos = max(dot(rayDir, sun), 0.0001);
-  let corona = pow(sunCos, 10.0) * (0.28 + 0.35 * twilight);
-  let disc = smoothstep(0.9982, 0.9994, sunCos) * 2.2;
+  let corona = pow(sunCos, 10.0) * (0.28 + 0.35 * twilight) * sunAtten;
+  let disc = smoothstep(0.9982, 0.9994, sunCos) * 2.2 * sunAtten;
   let sunCol = mix(vec3<f32>(1.0, 0.52, 0.25), vec3<f32>(1.0, 0.95, 0.84), dayFactor);
 
   // Multi-type 3D volumetric clouds + gradual drift + swirling isotropic high cirrus
@@ -202,21 +211,30 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     // 4-step volumetric raymarch through curved cloud slab (alt 1.55 -> 2.75) for true 3D thickness at every angle
     let altBase = 1.55;
     let altSpan = 1.20;
+    // Evaluate height-independent weather regimes once at mid-slab instead of up to 8x per pixel
+    let midDistShell = shellDist(rayDir.y, altBase + 0.5 * altSpan);
+    let midP = camScroll + rayDir.xz * (midDistShell * 0.175);
+    let regA = fbm3(midP * 0.13 + windSlow * 0.22);
+    let regB = fbm3(midP * 0.15 + vec2<f32>(19.4, -8.7) + windSlow * 0.18);
+
     var accumCol = vec3<f32>(0.0);
     var transmittance = 1.0;
 
     for (var sIdx: i32 = 0; sIdx < 4; sIdx = sIdx + 1) {
+      if (transmittance < 0.04) {
+        break;
+      }
       let h = (f32(sIdx) + 0.5) * 0.25;
       let distShell = shellDist(rayDir.y, altBase + h * altSpan);
       let p = camScroll + rayDir.xz * (distShell * 0.175);
-      let cSample = sampleCloudSlab(p, h, windSlow, morph);
+      let cSample = sampleCloudSlab(p, h, windSlow, morph, regA, regB);
       let dens = cSample.x;
 
       if (dens > 0.004) {
         // One sunward self-shadow tap (shifted toward sun horizontally & slightly upward)
         let sunStepP = p + sun.xz * 0.24;
         let sunStepH = min(0.98, h + 0.22);
-        let sunDens = sampleCloudSlab(sunStepP, sunStepH, windSlow, morph).x;
+        let sunDens = sampleCloudSlab(sunStepP, sunStepH, windSlow, morph, regA, regB).x;
 
         let lightTrans = exp(-sunDens * (1.8 + cSample.y * 0.9));
         let topBounce = mix(0.28, 1.0, h);

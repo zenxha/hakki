@@ -216,8 +216,9 @@ function smoothstep01(edge0: number, edge1: number, x: number): number {
  */
 export function sampleBlendedFogTint(sample: TerrainSample): [number, number, number] {
   const h = sample.height;
-  const wTidal = 1.0 - smoothstep01(1.2, 4.2, h);
-  const wBasalt = smoothstep01(16.5, 24.5, h);
+  const forcedBasalt = sample.biome === 'basalt' ? 1.0 : 0.0;
+  const wTidal = (1.0 - smoothstep01(1.2, 4.2, h)) * (1.0 - forcedBasalt);
+  const wBasalt = Math.max(smoothstep01(16.5, 24.5, h), forcedBasalt);
   const dryWeight = smoothstep01(0.54, 0.32, sample.moisture) + smoothstep01(0.56, 0.72, sample.heat) * 0.6;
   const wCanyon = Math.max(0, Math.min(1, dryWeight)) * (1.0 - wTidal) * (1.0 - wBasalt);
   const lushRem = Math.max(0, 1.0 - wTidal - wBasalt - wCanyon);
