@@ -93,6 +93,19 @@ html, body {
   user-select: none;
 }
 
+.map-particle-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.tokyo-map-svg.is-zoomed-out .station-node:not(.is-major):not(.is-selected):not(.is-playing) .station-label-ja {
+  opacity: 0.42;
+}
+
 /* Geographic Map Layers */
 .geo-water-bay {
   fill: var(--map-water);

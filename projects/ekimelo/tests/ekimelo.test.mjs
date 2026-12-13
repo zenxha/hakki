@@ -25,6 +25,7 @@ import {
 } from '../src/atmosphere.js';
 import { buildTrack, sampleTrack, TokyoTrainFleet } from '../src/trains.js';
 import { decodePolyline } from '../src/map.js';
+import { TokyoParticleLayer } from '../src/particles.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIDIS_DIR = path.resolve(__dirname, '..', 'midis');
@@ -225,4 +226,22 @@ test('Ambient Tokyo train fleet stitches MLIT tracks and adapts density to JST c
   fleet.setHour(2.5);
   const activeNight = fleet.trains.filter((t) => fleet.isSlotActive(t)).length;
   assert.equal(activeNight, 0);
+});
+
+test('TokyoParticleLayer manages river currents, bay glints, air motes, and audio/train ripples', () => {
+  const layer = new TokyoParticleLayer(null);
+  assert.ok(layer.currents.length > 20, 'Expected flowing river current particles');
+  assert.ok(layer.bayGlints.length > 10, 'Expected Tokyo Bay water glints');
+  assert.ok(layer.airMotes.length > 10, 'Expected seasonal air motes');
+
+  layer.setAtmosphere(evaluateAtmosphere(17.1));
+  layer.emitTrainDeparture({ x: 100, y: 20, line: 'JY' });
+  layer.emitNoteOnset({ x: 100, y: 20, midi: 72, velocity: 108, isBell: false, isSpring: true });
+  assert.equal(layer.ripples.length, 2);
+  assert.ok(layer.noteMotes.length >= 1);
+
+  // Stepping past lifetime expires ephemeral ripples & motes cleanly
+  for (let i = 0; i < 60; i++) layer.step(0.05, false);
+  assert.equal(layer.ripples.length, 0);
+  assert.equal(layer.noteMotes.length, 0);
 });

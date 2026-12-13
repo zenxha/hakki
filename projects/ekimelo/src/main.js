@@ -133,7 +133,22 @@ const clockLiveBtn = document.getElementById('clock-live-btn');
 const timeScrubInput = document.getElementById('time-scrub');
 const clockPresetsEl = document.getElementById('clock-presets');
 
-const visualizer = new MelodyVisualizer(pianoRollCanvas, scopeCanvas, synth);
+const SPRING_MELODIES = new Set([
+  'sakura-sakura-a',
+  'sakura-sakura-b',
+  'haru',
+  'haru-tremolo',
+  'hana-no-hokorobi',
+  'spring-box',
+]);
+
+const visualizer = new MelodyVisualizer(pianoRollCanvas, scopeCanvas, synth, {
+  onNoteOnset: ({ midi, velocity }) => {
+    const isBell = state.synthId === 'departure-bell' || state.melody?.id === 'hassha-bell';
+    const isSpring = SPRING_MELODIES.has(state.melody?.id);
+    railMap.emitNoteOnset(state.stationId, { midi, velocity, isBell, isSpring });
+  },
+});
 
 const railMap = new TokyoRailMap(mapRootEl, {
   onSelectStation: (stationId, autoPlay) => {
@@ -383,6 +398,11 @@ function syncControlsUI() {
     paMode: state.paMode,
     ambience: state.ambience,
     loop: state.loop,
+  });
+
+  railMap.setPlaybackContext({
+    melodyId: state.melody?.id,
+    paMode: state.paMode,
   });
 }
 
@@ -665,7 +685,7 @@ archiveSearchEl.addEventListener('input', () => {
 
 zoomInBtn.addEventListener('click', () => railMap.zoomBy(1.25));
 zoomOutBtn.addEventListener('click', () => railMap.zoomBy(1 / 1.25));
-zoomFitBtn.addEventListener('click', () => railMap.fitDefault());
+zoomFitBtn.addEventListener('click', () => railMap.fitDefault(true));
 
 pitchDownBtn.addEventListener('click', () => {
   state.pitchShift = Math.max(-6, state.pitchShift - 1);

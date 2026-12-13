@@ -8,6 +8,7 @@
 import { STATIONS, getStationEntryForEra } from './stations.js';
 import { MELODIES_BY_ID } from './melodies.js';
 import { TokyoTrainFleet } from './trains.js';
+import { TokyoParticleLayer } from './particles.js';
 import {
   project,
   coordsToSvgPath,
@@ -94,12 +95,12 @@ const GEO_LABEL_DIR = {
   takadanobaba: 'left',
   'shin-okubo': 'left',
   shinjuku: 'left',
-  yoyogi: 'right',
+  yoyogi: 'left',
   harajuku: 'left',
   shibuya: 'left',
   ebisu: 'left',
   meguro: 'left',
-  gotanda: 'bottom',
+  gotanda: 'left',
   osaki: 'bottom',
   shinagawa: 'right',
   'takanawa-gateway': 'right',
@@ -108,7 +109,7 @@ const GEO_LABEL_DIR = {
   shimbashi: 'right',
   yurakucho: 'left',
   yotsuya: 'top',
-  ochanomizu: 'top',
+  ochanomizu: 'top-left',
   asakusabashi: 'bottom',
 };
 
@@ -133,10 +134,13 @@ export class TokyoRailMap {
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
       : false;
 
-    // Camera state (world viewBox center & zoom factor)
+    // Camera state (world viewBox center & zoom factor) + smooth glide target
     this.cam = { cx: -60, cy: 10, zoom: 1.0 };
+    this.targetCam = { cx: -60, cy: 10, zoom: 1.0 };
     this.svg = null;
     this.worldG = null;
+    this.particleCanvas = null;
+    this.particles = null;
     this.dragging = false;
     this.dragMoved = false;
     this.dragStart = { x: 0, y: 0, cx: 0, cy: 0 };
@@ -158,6 +162,15 @@ export class TokyoRailMap {
       'aria-label': 'Interactive Tokyo JR rail map with MLIT track geometry',
     }, this.container);
     this.svg = svg;
+
+    // DPR-scaled particle canvas synced to the world camera
+    const pCanvas = document.createElement('canvas');
+    pCanvas.className = 'map-particle-canvas';
+    pCanvas.setAttribute('aria-hidden', 'true');
+    this.container.appendChild(pCanvas);
+    this.particleCanvas = pCanvas;
+    this.particles = new TokyoParticleLayer(pCanvas);
+    if (this.atmosphere) this.particles.setAtmosphere(this.atmosphere);
 
     // World group transformed by camera
     const worldG = el('g', { class: 'map-world' }, svg);
@@ -396,6 +409,7 @@ export class TokyoRailMap {
       if (dir === 'left') { dx = -10; dy = 4; anchor = 'end'; enY = 15; }
       else if (dir === 'top') { dx = 0; dy = -10; anchor = 'middle'; enY = -22; }
       else if (dir === 'top-right') { dx = 9; dy = -8; anchor = 'start'; enY = -20; }
+      else if (dir === 'top-left') { dx = -9; dy = -9; anchor = 'end'; enY = -21; }
       else if (dir === 'bottom') { dx = 0; dy = 17; anchor = 'middle'; enY = 28; }
 
       const labelJa = el('text', {
@@ -455,6 +469,7 @@ export class TokyoRailMap {
       stations: STATIONS,
       stationWorldPos: this.stationWorldPos,
       onDeparture: (ev) => {
+        if (this.particles) this.particles.emitTrainDeparture(ev);
         if (this.onTrainDeparture) this.onTrainDeparture(ev);
       },
     });
@@ -526,6 +541,20 @@ export class TokyoRailMap {
   }
 
   stepFrame(dt, now) {
+    // Smooth spring-damped camera glide when targetCam differs from cam
+    if (!this.dragging) {
+      const k = this.reducedMotion ? 1 : Math.min(1, dt * 11);
+      const dCx = this.targetCam.cx - this.cam.cx;
+      const dCy = this.targetCam.cy - this.cam.cy;
+      const dZ = this.targetCam.zoom - this.cam.zoom;
+      if (Math.abs(dCx) > 0.05 || Math.abs(dCy) > 0.05 || Math.abs(dZ) > 0.0005) {
+        this.cam.cx += dCx * k;
+        this.cam.cy += dCy * k;
+        this.cam.zoom += dZ * k;
+        this.updateCameraTransform();
+      }
+    }
+
     if (this.trainFleet) {
       this.trainFleet.step(dt, this.reducedMotion);
       const glowAlpha = (this.atmosphere?.nightGlow ?? 0.5) * 0.28;
@@ -541,12 +570,29 @@ export class TokyoRailMap {
         dom.halo.setAttribute('opacity', glowAlpha.toFixed(3));
       }
     }
+
+    if (this.particles && this.container) {
+      const rect = this.container.getBoundingClientRect();
+      this.particles.step(dt, this.reducedMotion);
+      this.particles.render(this.cam, Math.max(320, rect.width || window.innerWidth), Math.max(320, rect.height || window.innerHeight));
+    }
+  }
+
+  emitNoteOnset(stationId, noteInfo) {
+    if (!this.particles) return;
+    const pos = this.stationWorldPos.get(stationId);
+    if (!pos) return;
+    this.particles.emitNoteOnset({ x: pos.x, y: pos.y, ...noteInfo });
+  }
+
+  setPlaybackContext(ctx) {
+    if (this.particles) this.particles.setPlaybackContext(ctx);
   }
 
   /**
    * Frame the full Yamanote loop cleanly in the open map space beside the floating panel.
    */
-  fitDefault() {
+  fitDefault(animate = false) {
     const rect = this.container.getBoundingClientRect();
     const w = Math.max(320, rect.width || window.innerWidth);
     const h = Math.max(320, rect.height || window.innerHeight);
@@ -555,41 +601,44 @@ export class TokyoRailMap {
     // Bounding span of Yamanote loop in world units (~470w x 680h)
     const availW = isDesktop ? Math.max(360, w - 390) : w - 40;
     // Phone: visible map band sits between the stacked topbar (~120px) and the bottom sheet (46vh)
-    const topInset = 120;
-    const visibleH = isDesktop ? h - 100 : Math.max(200, h * 0.54 - topInset);
+    const topInset = isDesktop ? 68 : 120;
+    const visibleH = isDesktop ? h - 108 : Math.max(200, h * 0.54 - topInset);
     const availH = visibleH;
-    const zoom = Math.min(availW / 540, availH / 760);
+    const zoom = Math.min(availW / 540, availH / 780);
 
     // Offset center left in world coords so the loop renders right-of-panel on desktop
     const panelShiftWorldX = isDesktop ? -185 / zoom : 0;
     const visibleCenterY = topInset + visibleH / 2;
-    const sheetShiftWorldY = isDesktop ? 0 : (h / 2 - visibleCenterY) / zoom;
+    const sheetShiftWorldY = (h / 2 - visibleCenterY) / zoom;
 
-    this.cam = {
-      cx: 0 + panelShiftWorldX,
-      cy: -10 + sheetShiftWorldY,
+    const goal = {
+      cx: 12 + panelShiftWorldX,
+      cy: 18 + sheetShiftWorldY,
       zoom: Math.max(0.55, Math.min(2.2, zoom)),
     };
-    this.updateCameraTransform();
+    this.targetCam = { ...goal };
+    if (!animate) {
+      this.cam = { ...goal };
+      this.updateCameraTransform();
+    }
   }
 
   zoomBy(factor, pivotClientX = null, pivotClientY = null) {
     const rect = this.container.getBoundingClientRect();
     const w = rect.width || window.innerWidth;
     const h = rect.height || window.innerHeight;
-    const nextZoom = Math.max(0.45, Math.min(4.2, this.cam.zoom * factor));
-    const ratio = nextZoom / this.cam.zoom;
+    const baseZoom = this.targetCam.zoom;
+    const nextZoom = Math.max(0.45, Math.min(4.2, baseZoom * factor));
 
     if (pivotClientX !== null && pivotClientY !== null) {
       const px = pivotClientX - rect.left - w / 2;
       const py = pivotClientY - rect.top - h / 2;
-      const wx = this.cam.cx + px / this.cam.zoom;
-      const wy = this.cam.cy + py / this.cam.zoom;
-      this.cam.cx = wx - px / nextZoom;
-      this.cam.cy = wy - py / nextZoom;
+      const wx = this.targetCam.cx + px / baseZoom;
+      const wy = this.targetCam.cy + py / baseZoom;
+      this.targetCam.cx = wx - px / nextZoom;
+      this.targetCam.cy = wy - py / nextZoom;
     }
-    this.cam.zoom = ratio === 1 ? this.cam.zoom : nextZoom;
-    this.updateCameraTransform();
+    this.targetCam.zoom = nextZoom;
   }
 
   updateCameraTransform() {
@@ -605,10 +654,15 @@ export class TokyoRailMap {
   }
 
   updateLod() {
-    if (!this.geoLabelNodes) return;
     const z = this.cam.zoom;
-    for (const item of this.geoLabelNodes) {
-      item.node.setAttribute('opacity', z >= item.minZoom ? '1' : '0');
+    if (this.geoLabelNodes) {
+      for (const item of this.geoLabelNodes) {
+        item.node.setAttribute('opacity', z >= item.minZoom ? '1' : '0');
+      }
+    }
+    // Zoom-aware station label clarity: soften minor labels when zoomed far out
+    if (this.svg) {
+      this.svg.classList.toggle('is-zoomed-out', z < 0.72);
     }
   }
 
@@ -617,6 +671,7 @@ export class TokyoRailMap {
       if (ev.button !== 0) return;
       this.dragging = true;
       this.dragMoved = false;
+      this.targetCam = { ...this.cam };
       this.dragStart = { x: ev.clientX, y: ev.clientY, cx: this.cam.cx, cy: this.cam.cy };
       this.container.classList.add('is-dragging');
     });
@@ -628,6 +683,8 @@ export class TokyoRailMap {
       if (Math.abs(dx) > 4 || Math.abs(dy) > 4) this.dragMoved = true;
       this.cam.cx = this.dragStart.cx - dx / this.cam.zoom;
       this.cam.cy = this.dragStart.cy - dy / this.cam.zoom;
+      this.targetCam.cx = this.cam.cx;
+      this.targetCam.cy = this.cam.cy;
       this.updateCameraTransform();
     });
 
@@ -678,6 +735,9 @@ export class TokyoRailMap {
     this.atmosphere = atmo;
     if (this.trainFleet && atmo) {
       this.trainFleet.setHour(atmo.hour);
+    }
+    if (this.particles && atmo) {
+      this.particles.setAtmosphere(atmo);
     }
     this.updateVisualState();
   }

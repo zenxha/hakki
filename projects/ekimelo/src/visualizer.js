@@ -7,17 +7,19 @@
 const BLACK_PCS = new Set([1, 3, 6, 8, 10]);
 
 export class MelodyVisualizer {
-  constructor(pianoCanvas, scopeCanvas, synth) {
+  constructor(pianoCanvas, scopeCanvas, synth, { onNoteOnset = null } = {}) {
     this.pianoCanvas = pianoCanvas;
     this.pianoCtx = pianoCanvas ? pianoCanvas.getContext('2d') : null;
     this.scopeCanvas = scopeCanvas;
     this.scopeCtx = scopeCanvas ? scopeCanvas.getContext('2d') : null;
     this.synth = synth;
+    this.onNoteOnset = onNoteOnset;
     this.notes = [];
     this.durationSec = 4;
     this.pitchShift = 0;
     this.speedRatio = 1.0;
     this.waveBuf = new Uint8Array(256);
+    this.lastPlaySec = -1;
     this.rafId = null;
     this.startLoop();
   }
@@ -27,15 +29,40 @@ export class MelodyVisualizer {
     this.durationSec = Math.max(1, durationSec || 4);
     this.pitchShift = pitchShift;
     this.speedRatio = speedRatio;
+    this.lastPlaySec = -1;
     this.draw();
   }
 
   startLoop() {
     const tick = () => {
+      this.checkNoteOnsets();
       this.draw();
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
+  }
+
+  checkNoteOnsets() {
+    if (!this.onNoteOnset || !this.synth.isPlaying || !this.notes.length) {
+      this.lastPlaySec = -1;
+      return;
+    }
+    const playSec = this.synth.getPlaybackProgressSec();
+    const prev = this.lastPlaySec;
+    const windowStart = prev < 0 || playSec < prev ? -0.001 : prev;
+    let emitted = 0;
+    for (const n of this.notes) {
+      const start = n.startSec / this.speedRatio;
+      if (start > windowStart && start <= playSec) {
+        this.onNoteOnset({
+          midi: n.midi + this.pitchShift,
+          velocity: n.velocity ?? 96,
+        });
+        emitted++;
+        if (emitted >= 3) break;
+      }
+    }
+    this.lastPlaySec = playSec;
   }
 
   draw() {
