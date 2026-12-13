@@ -201,13 +201,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let stepPos = a.pos.xyz + a.vel.xyz * dt;
   var nextPos = stepPos;
 
-  // Seamless toroidal wrap around camera XZ
+  // Seamless toroidal wrap around camera XZ (single-step wrap handles teleports > span cleanly)
   let r = sim.boxRadius;
   let span = r * 2.0;
-  if (nextPos.x - cam.x > r) { nextPos.x -= span; }
-  if (nextPos.x - cam.x < -r) { nextPos.x += span; }
-  if (nextPos.z - cam.z > r) { nextPos.z -= span; }
-  if (nextPos.z - cam.z < -r) { nextPos.z += span; }
+  nextPos.x -= floor((nextPos.x - cam.x + r) / span) * span;
+  nextPos.z -= floor((nextPos.z - cam.z + r) / span) * span;
 
   // Exact local terrain heightfield grounding, hill-clearance & water bounds
   let groundY = sampleGroundHeight(nextPos.x, nextPos.z);

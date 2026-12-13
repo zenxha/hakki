@@ -138,9 +138,16 @@ function evalChamberVoid(x: number, y: number, z: number, c: CaveChamber): { dis
   }
 
   const cy = c.floorY + c.domeH * 0.34;
-  const ry = c.domeH * 0.66;
-  const minAxis = Math.min(minR, ry);
-  const dDome = (Math.hypot(rNorm, (y - cy) / ry) - 1.0) * minAxis;
+  const ry = Math.max(0.5, c.domeH * 0.66);
+  const nx = lx / c.rx;
+  const ny = (y - cy) / ry;
+  const nz = lz / c.rz;
+  const k0 = Math.hypot(nx, ny, nz);
+  // Metric Euclidean ellipsoid SDF approximation so wide, low chambers stay distance-accurate
+  const dDome =
+    k0 < 1e-4
+      ? -Math.min(c.rx, c.rz, ry)
+      : (k0 * (k0 - 1.0)) / Math.hypot(nx / c.rx, ny / ry, nz / c.rz);
 
   return {
     dist: smax(dDome, dFloor, 0.95),
@@ -465,7 +472,7 @@ function finalizeBounds(sys: Omit<CaveSystem, 'minX' | 'maxX' | 'minY' | 'maxY' 
   let minZ = Infinity;
   let maxZ = -Infinity;
 
-  const pad = 4.2; // margin for smooth-min & organic wall relief
+  const pad = 5.2; // generous margin for smooth-min (1.35) + organic wall relief (1.22) + Surface Nets cell span
   for (const t of sys.tunnels) {
     const r = Math.max(t.rA, t.rB) + pad;
     const h = Math.max(t.hA, t.hB) + pad;
@@ -1063,39 +1070,69 @@ function buildLandCave(
         openSky: false,
       });
 
-      // Upper gallery offset toward another flank or hillside shoulder
-      const upperAngle = oppositeFlank ? oppositeFlank.angle : primaryFlank.angle + Math.PI * 0.85;
-      const ux = cx + Math.cos(upperAngle) * 14.5;
-      const uz = cz + Math.sin(upperAngle) * 14.5;
-      chambers.push({
-        cx: ux,
-        floorY: upperFloorY,
-        cz: uz,
-        rx: 7.4 + rng() * 2.2,
-        rz: 6.8 + rng() * 2.0,
-        domeH: Math.min(Math.max(6.2, sampleTerrain(ux, uz, worldSeed).height - upperFloorY - 2.0), 8.2),
-        cosRot,
-        sinRot,
-        openSky: false,
-      });
+      // Upper gallery: verify terrain cover and keep safely inside flank exit distance
+      let upperAngle = oppositeFlank ? oppositeFlank.angle : primaryFlank.angle + Math.PI * 0.85;
+      let upperDist = oppositeFlank ? clamp(oppositeFlank.exitDist - 6.5, 9.5, 14.5) : 14.5;
+      let ux = cx + Math.cos(upperAngle) * upperDist;
+      let uz = cz + Math.sin(upperAngle) * upperDist;
+      let upperSurfH = sampleTerrain(ux, uz, worldSeed).height;
+      let upperAlignedWithOpposite = Boolean(oppositeFlank && oppositeFlank.exitDist >= upperDist + 5.5);
 
-      // Wide gentle curving ramp connecting lower hall (lowerFloorY) <-> upper gallery (upperFloorY)
-      // Rise = 4.4m over ~18m curved arc -> slope ~14 deg (super comfortable to walk up!)
-      addCurvedPath(
-        tunnels,
-        cx,
-        lowerFloorY,
-        cz,
-        ux,
-        upperFloorY,
-        uz,
-        (rng() < 0.5 ? 1 : -1) * 7.2,
-        4.4,
-        4.2,
-        5.8,
-        5.6,
-        4,
-      );
+      if (upperSurfH - upperFloorY < 7.6) {
+        // Search interior hillside shoulders for solid roof cover
+        upperAlignedWithOpposite = false;
+        const candidates = [
+          primaryFlank.angle + Math.PI,
+          primaryFlank.angle + Math.PI * 0.72,
+          primaryFlank.angle - Math.PI * 0.72,
+          primaryFlank.angle + Math.PI * 1.25,
+        ];
+        for (let k = 0; k < candidates.length; k++) {
+          const tryAng = candidates[k];
+          const tx = cx + Math.cos(tryAng) * 13.5;
+          const tz = cz + Math.sin(tryAng) * 13.5;
+          const th = sampleTerrain(tx, tz, worldSeed).height;
+          if (th > upperSurfH) {
+            upperAngle = tryAng;
+            upperDist = 13.5;
+            ux = tx;
+            uz = tz;
+            upperSurfH = th;
+          }
+        }
+      }
+
+      const hasValidUpper = upperSurfH - upperFloorY >= 7.6;
+      if (hasValidUpper) {
+        chambers.push({
+          cx: ux,
+          floorY: upperFloorY,
+          cz: uz,
+          rx: 7.4 + rng() * 2.2,
+          rz: 6.8 + rng() * 2.0,
+          domeH: Math.min(upperSurfH - upperFloorY - 2.0, 8.2),
+          cosRot,
+          sinRot,
+          openSky: false,
+        });
+
+        // Wide gentle curving ramp connecting lower hall (lowerFloorY) <-> upper gallery (upperFloorY)
+        addCurvedPath(
+          tunnels,
+          cx,
+          lowerFloorY,
+          cz,
+          ux,
+          upperFloorY,
+          uz,
+          (rng() < 0.5 ? 1 : -1) * 7.2,
+          4.4,
+          4.2,
+          5.8,
+          5.6,
+          4,
+        );
+      }
 
       // Lower flank entrance
       addFlankEntrance(
@@ -1112,13 +1149,14 @@ function buildLandCave(
         worldSeed,
       );
 
-      // Upper flank exit if available
+      // Opposite flank exit: attach to upper gallery only if upper gallery sits cleanly inside that flank
       if (oppositeFlank) {
+        const useUpper = hasValidUpper && upperAlignedWithOpposite;
         addFlankEntrance(
           tunnels,
-          ux,
-          upperFloorY,
-          uz,
+          useUpper ? ux : cx,
+          useUpper ? upperFloorY : lowerFloorY,
+          useUpper ? uz : cz,
           oppositeFlank,
           (rng() - 0.5) * 4.0,
           4.1,
@@ -1137,7 +1175,9 @@ function buildLandCave(
         radius: 1.6,
       });
       populateChamberDecor(cx, lowerFloorY, cz, lowerR * 0.85, 6);
-      populateChamberDecor(ux, upperFloorY, uz, 6.0, 4);
+      if (hasValidUpper) {
+        populateChamberDecor(ux, upperFloorY, uz, 6.0, 4);
+      }
     }
   } else {
     // 'nexus_warren': Central domed hub with radiating curved tubes & glowing alcoves

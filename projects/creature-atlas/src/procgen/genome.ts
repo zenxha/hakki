@@ -53,6 +53,7 @@ export interface CreatureGenome {
   biome: BiomeId;
   habitat: Habitat;
   activityCycle: ActivityCycle;
+  abyssTier: 0 | 1 | 2;
   isGargantuan: boolean;
   unindexable: boolean;
   socialStructure: SocialStructure;
@@ -785,6 +786,7 @@ export function generateSpeciesFromSeed(
     biome,
     habitat,
     activityCycle,
+    abyssTier,
     isGargantuan,
     unindexable: isAnomaly,
     socialStructure: social.structure,

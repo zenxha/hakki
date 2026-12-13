@@ -72,13 +72,22 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
   let farWorld = frame.invViewProj * vec4<f32>(in.ndc, 1.0, 1.0);
   let rayDir = normalize(farWorld.xyz / farWorld.w - frame.cameraPos.xyz);
 
-  // Underwater sky replacement when submerged
+  // Underwater sky replacement when submerged (darkens seamlessly into abyssal & hadal depths!)
   if (frame.cameraPos.y < 0.0) {
     let up = clamp(rayDir.y, -1.0, 1.0);
-    let abyss = vec3<f32>(0.01, 0.09, 0.15);
-    let surfaceTint = vec3<f32>(0.05, 0.34, 0.42);
-    let rays = pow(max(0.0001, up), 2.5) * (0.35 + 0.25 * sin(rayDir.x * 9.0 + frame.cameraPos.w * 1.4));
-    return vec4<f32>(mix(abyss, surfaceTint, up * 0.5 + 0.5) + vec3<f32>(0.18, 0.65, 0.72) * rays, 1.0);
+    let dayFactorUw = smoothstep(-0.18, 0.28, normalize(frame.sunDir.xyz).y);
+    let abyssDepth = clamp(-frame.cameraPos.y / 36.0, 0.0, 1.0);
+    let hadalDepth = clamp((-frame.cameraPos.y - 26.0) / 36.0, 0.0, 1.0);
+    let uwFogBase = mix(
+      mix(vec3<f32>(0.03, 0.23, 0.31), vec3<f32>(0.008, 0.055, 0.12), abyssDepth),
+      vec3<f32>(0.004, 0.015, 0.048),
+      hadalDepth
+    );
+    let deepFloor = uwFogBase * 0.65;
+    let surfaceTint = mix(uwFogBase * 1.45, uwFogBase, hadalDepth * 0.75);
+    let depthAtten = exp(frame.cameraPos.y * 0.095) * (0.20 + 0.80 * dayFactorUw);
+    let rays = pow(max(0.0001, up), 2.5) * (0.35 + 0.25 * sin(rayDir.x * 9.0 + frame.cameraPos.w * 1.4)) * depthAtten;
+    return vec4<f32>(mix(deepFloor, surfaceTint, up * 0.5 + 0.5) + vec3<f32>(0.18, 0.65, 0.72) * rays, 1.0);
   }
 
   let t = frame.cameraPos.w;

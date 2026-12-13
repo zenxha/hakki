@@ -70,13 +70,15 @@ export function stepPlayerTerrainCollision(
         const minFloorNy = groundedNow ? WALKABLE_NY_GROUNDED : WALKABLE_NY_AIRBORNE;
 
         if (vel.vy <= 0.45) {
-          const floorSnapCutoff = groundedNow ? -0.26 : -0.04;
+          // While swimming (inWater), never snap downward onto the seabed — only push up out of solid floor
+          const floorSnapCutoff = inWater ? 0.0 : groundedNow ? -0.26 : -0.04;
           if (gf.ny >= minFloorNy && dFeet > floorSnapCutoff) {
-            const lift = clamp(verticalLiftForDensity(dFeet, gf.ny, gf.gradMag), -0.28, 0.78);
-            if (lift <= 0 || sampleTerrainDensity(pos.x, pos.y + lift + 0.16, pos.z, worldSeed) < -0.08) {
+            const minLift = inWater ? 0.0 : -0.28;
+            const lift = clamp(verticalLiftForDensity(dFeet, gf.ny, gf.gradMag), minLift, 0.78);
+            if ((!inWater && lift <= 0) || (lift > 0 && sampleTerrainDensity(pos.x, pos.y + lift + 0.16, pos.z, worldSeed) < -0.08)) {
               pos.y += lift;
               if (vel.vy < 0) vel.vy = 0;
-              floorContact = true;
+              if (!inWater) floorContact = true;
             }
           } else if (dFeet > 0.01 && gf.ny >= 0.22) {
             // Smooth step-up over terrace lips / sharp ridges if top surface is open air
@@ -87,7 +89,7 @@ export function stepPlayerTerrainCollision(
             ) {
               pos.y += tryLift;
               if (vel.vy < 0) vel.vy = 0;
-              floorContact = gf.ny >= 0.38;
+              if (!inWater) floorContact = gf.ny >= 0.38;
             }
           }
         } else if (dFeet > 0.01 && gf.ny >= 0.24) {
@@ -207,12 +209,14 @@ export function stepPlayerTerrainCollision(
       if (dFeet > -0.35) {
         const gf = sampleTerrainDensityGradient(pos.x, footY, pos.z, worldSeed, 0.24);
         const minFloorNy = groundedNow || floorContact ? WALKABLE_NY_GROUNDED : WALKABLE_NY_AIRBORNE;
-        if (vel.vy <= 0.35 && gf.ny >= minFloorNy && dFeet > (groundedNow || floorContact ? -0.24 : -0.04)) {
-          const lift = clamp(verticalLiftForDensity(dFeet, gf.ny, gf.gradMag), -0.24, 0.52);
-          if (lift <= 0 || sampleTerrainDensity(pos.x, pos.y + lift + 0.14, pos.z, worldSeed) < -0.08) {
+        const postSnapCutoff = inWater ? 0.0 : groundedNow || floorContact ? -0.24 : -0.04;
+        if (vel.vy <= 0.35 && gf.ny >= minFloorNy && dFeet > postSnapCutoff) {
+          const minLift = inWater ? 0.0 : -0.24;
+          const lift = clamp(verticalLiftForDensity(dFeet, gf.ny, gf.gradMag), minLift, 0.52);
+          if ((!inWater && lift <= 0) || (lift > 0 && sampleTerrainDensity(pos.x, pos.y + lift + 0.14, pos.z, worldSeed) < -0.08)) {
             pos.y += lift;
             if (vel.vy < 0) vel.vy = 0;
-            floorContact = true;
+            if (!inWater) floorContact = true;
           }
         } else if (dFeet > 0.04) {
           // Feet still poking into an unwalkable steep cliff face: resolve smoothly in 3D

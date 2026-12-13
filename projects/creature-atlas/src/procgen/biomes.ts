@@ -157,7 +157,7 @@ export function sampleTerrainDensityFromHeight(
   if (caves.length === 0) return base;
 
   const caveVoid = evaluateCavesListSDF(x, y, z, caves);
-  if (caveVoid >= 3.5) return base;
+  if (caveVoid >= base + 0.85) return base;
 
   return smin(base, caveVoid, 0.85);
 }

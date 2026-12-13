@@ -241,7 +241,8 @@ export class CombatManager {
     let lz: number;
     if (hit) {
       lx = hit.x + hit.nx * 0.26;
-      ly = hit.y + Math.max(0.28, hit.ny * 0.30);
+      // Push upward on floors/walls, downward into open cave air on ceilings/overhangs
+      ly = hit.ny >= 0 ? hit.y + Math.max(0.28, hit.ny * 0.30) : hit.y + hit.ny * 0.38;
       lz = hit.z + hit.nz * 0.26;
     } else {
       const fx = origin[0] + dir[0] * 2.4;

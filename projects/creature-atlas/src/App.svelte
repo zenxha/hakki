@@ -401,14 +401,16 @@
           const uz = rz / dist;
 
           // Reel cable shorter with Right-click or Shift
-          if (canControl && (mouseDownSecondary || keys.has('ShiftLeft') || keys.has('ShiftRight'))) {
+          const reelingUp = canControl && (mouseDownSecondary || keys.has('ShiftLeft') || keys.has('ShiftRight'));
+          if (reelingUp) {
             activeHook.length = Math.max(2.4, activeHook.length - 17.5 * dt);
             velX -= ux * 24.0 * tensionBlend * dt;
             velY -= uy * 24.0 * tensionBlend * dt;
             velZ -= uz * 24.0 * tensionBlend * dt;
           }
 
-          if (dist > activeHook.length) {
+          const ropeTaut = dist > activeHook.length;
+          if (ropeTaut) {
             const excess = (dist - activeHook.length) * tensionBlend;
             playerPos.x -= ux * excess;
             playerPos.y -= uy * excess;
@@ -425,7 +427,7 @@
           // Re-verify terrain clearance after pendulum constraint pull
           const postHookVel = { vx: velX, vy: velY, vz: velZ };
           nextGrounded = stepPlayerTerrainCollision(playerPos, postHookVel, 0, eyeHeight, nextGrounded, currentlyInWater, worldSeed);
-          if (uy < -0.15) nextGrounded = false;
+          if ((ropeTaut || reelingUp) && uy < -0.15) nextGrounded = false;
           velX = postHookVel.vx;
           velY = postHookVel.vy;
           velZ = postHookVel.vz;
@@ -935,7 +937,9 @@
     mouseDownPrimary = false;
     mouseDownSecondary = false;
     draggingLook = false;
-    suppressAutoEscapeOnce = true;
+    if (pointerLocked) {
+      suppressAutoEscapeOnce = true;
+    }
   }
 
   function handlePointerLockChange(): void {
@@ -975,9 +979,12 @@
         }
       }
       suppressAutoEscapeOnce = false;
-    } else if (autoEscapeTimer) {
-      clearTimeout(autoEscapeTimer);
-      autoEscapeTimer = null;
+    } else {
+      suppressAutoEscapeOnce = false;
+      if (autoEscapeTimer) {
+        clearTimeout(autoEscapeTimer);
+        autoEscapeTimer = null;
+      }
     }
     wasPointerLocked = nowLocked;
   }
