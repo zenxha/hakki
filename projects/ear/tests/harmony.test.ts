@@ -83,13 +83,13 @@ describe('Step 5 Proof — Unified Tonic Center, Transposition & Roman Numeral E
     expect(inG.chords.map((c) => c.symbol)).toEqual(['Am7', 'D7', 'Gmaj7']);
   });
 
-  it('extracts i → ♭VI → ♭III → ♭VII around tonal center A without needing a minor-mode flag', () => {
+  it('extracts Am → F → C → G strictly relative to Ionian center C (vi → IV → I → V)', () => {
     const audio = synthFullMix(
       [
-        { notes: [57, 60, 64, 69], bassMidi: 45, startSec: 0.0, durationSec: 1.1 }, // Am (i)
-        { notes: [53, 57, 60, 65], bassMidi: 41, startSec: 1.1, durationSec: 1.1 }, // F  (bVI)
-        { notes: [48, 52, 55, 60], bassMidi: 36, startSec: 2.2, durationSec: 1.1 }, // C  (bIII)
-        { notes: [55, 59, 62, 67], bassMidi: 43, startSec: 3.3, durationSec: 1.1 }, // G  (bVII)
+        { notes: [57, 60, 64, 69], bassMidi: 45, startSec: 0.0, durationSec: 1.1 }, // Am (vi)
+        { notes: [53, 57, 60, 65], bassMidi: 41, startSec: 1.1, durationSec: 1.1 }, // F  (IV)
+        { notes: [48, 52, 55, 60], bassMidi: 36, startSec: 2.2, durationSec: 1.1 }, // C  (I)
+        { notes: [55, 59, 62, 67], bassMidi: 43, startSec: 3.3, durationSec: 1.1 }, // G  (V)
       ],
       4.5,
       22050,
@@ -100,8 +100,8 @@ describe('Step 5 Proof — Unified Tonic Center, Transposition & Roman Numeral E
     const cg = computeChromagram(pg);
     const harmony = extractHarmony(pg, cg);
 
-    expect(harmony.key.label).toBe('A');
-    expect(harmony.chords.map((c) => c.roman)).toEqual(['i', '♭VI', '♭III', '♭VII']);
+    expect(harmony.key.label).toBe('C');
+    expect(harmony.chords.map((c) => c.roman)).toEqual(['vi', 'IV', 'I', 'V']);
   });
 
   it('is transposition-invariant and supports re-centering 1 on any arbitrary pitch', () => {
