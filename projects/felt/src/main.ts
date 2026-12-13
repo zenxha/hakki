@@ -15,11 +15,16 @@ import {
   getPresetById,
   normalizePitchClass,
   parseProgression,
+  pitchClassName,
+  prefersFlats,
+  removeChordFromMeasure,
+  splitChordInMeasure,
   suggestReharms,
   timeSignatureToBeats,
   tonicLabel,
   transposeChords,
   voiceProgression,
+  type ChordQuality,
   type ChordSpec,
   type Measure,
   type NoteRole,
@@ -87,6 +92,37 @@ const DRAWER_GROUPS: ReadonlyArray<{ id: PresetCategory; label: string }> = [
   { id: 'pop-neo-soul', label: 'Pop / J-Pop / Neo-Soul' },
 ];
 
+const IONIAN_DEGREE_LABELS: readonly string[] = [
+  'I',
+  '♭II',
+  'ii',
+  '♭III',
+  'iii',
+  'IV',
+  '♯IV',
+  'V',
+  '♭VI',
+  'vi',
+  '♭VII',
+  'vii',
+];
+
+const FLAT_DEGREE_SEMIS = new Set<number>([1, 3, 8, 10]);
+
+const QUALITY_OPTIONS: ReadonlyArray<{ value: ChordQuality; label: string }> = [
+  { value: 'maj', label: 'maj' },
+  { value: 'min', label: 'min' },
+  { value: '7', label: '7' },
+  { value: 'maj7', label: 'maj7' },
+  { value: 'min7', label: 'min7' },
+  { value: 'm7b5', label: 'm7b5' },
+  { value: 'dim7', label: 'dim7' },
+  { value: 'sus4', label: 'sus4' },
+  { value: '7sus4', label: '7sus4' },
+  { value: '6', label: 'maj6' },
+  { value: 'min6', label: 'min6' },
+];
+
 // --- DOM Elements ---
 const btnPresets = document.getElementById('btn-presets') as HTMLButtonElement;
 const drawerBackdrop = document.getElementById('drawer-backdrop') as HTMLDivElement;
@@ -96,6 +132,7 @@ const presetsList = document.getElementById('presets-list') as HTMLDivElement;
 
 const stripDisplay = document.getElementById('strip-display') as HTMLDivElement;
 const chordStrip = document.getElementById('chord-strip') as HTMLDivElement;
+const btnAddBar = document.getElementById('btn-add-bar') as HTMLButtonElement;
 const btnEdit = document.getElementById('btn-edit') as HTMLButtonElement;
 const stripEditor = document.getElementById('strip-editor') as HTMLFormElement;
 const progressionInput = document.getElementById('progression-input') as HTMLInputElement;
@@ -107,10 +144,14 @@ const inspSymbol = document.getElementById('insp-symbol') as HTMLSpanElement;
 const inspRoman = document.getElementById('insp-roman') as HTMLSpanElement;
 const inspRole = document.getElementById('insp-role') as HTMLSpanElement;
 const inspScale = document.getElementById('insp-scale') as HTMLSpanElement;
+const inspRootSelect = document.getElementById('insp-root-select') as HTMLSelectElement;
+const inspQualitySelect = document.getElementById('insp-quality-select') as HTMLSelectElement;
 const inspBeats = document.getElementById('insp-beats') as HTMLDivElement;
 const btnBeatsDown = document.getElementById('btn-beats-down') as HTMLButtonElement;
 const inspBeatsVal = document.getElementById('insp-beats-val') as HTMLSpanElement;
 const btnBeatsUp = document.getElementById('btn-beats-up') as HTMLButtonElement;
+const btnSplitChord = document.getElementById('btn-split-chord') as HTMLButtonElement;
+const btnRemoveChord = document.getElementById('btn-remove-chord') as HTMLButtonElement;
 const btnRevert = document.getElementById('btn-revert') as HTMLButtonElement;
 const btnCloseInspector = document.getElementById('btn-close-inspector') as HTMLButtonElement;
 const inspNotes = document.getElementById('insp-notes') as HTMLDivElement;
@@ -459,6 +500,43 @@ function updatePlayingHighlight(
   }
 }
 
+function syncInspectorSelects(currentRoot: PitchClass, currentQuality: ChordQuality): void {
+  inspRootSelect.replaceChildren();
+  const keyPrefersFlats = prefersFlats(tonic);
+  for (let semi = 0; semi < 12; semi++) {
+    const pc = normalizePitchClass(tonic + semi);
+    const useFlats =
+      FLAT_DEGREE_SEMIS.has(semi)
+        ? true
+        : semi === 6
+          ? false
+          : keyPrefersFlats;
+    const noteName = pitchClassName(pc, useFlats).replace('#', '♯');
+    const opt = document.createElement('option');
+    opt.value = String(pc);
+    opt.textContent = `${IONIAN_DEGREE_LABELS[semi]} (${noteName})`;
+    inspRootSelect.appendChild(opt);
+  }
+  inspRootSelect.value = String(currentRoot);
+
+  inspQualitySelect.replaceChildren();
+  let hasCurrentQuality = false;
+  for (const item of QUALITY_OPTIONS) {
+    const opt = document.createElement('option');
+    opt.value = item.value;
+    opt.textContent = item.label;
+    if (item.value === currentQuality) hasCurrentQuality = true;
+    inspQualitySelect.appendChild(opt);
+  }
+  if (!hasCurrentQuality) {
+    const fallbackOpt = document.createElement('option');
+    fallbackOpt.value = currentQuality;
+    fallbackOpt.textContent = currentQuality;
+    inspQualitySelect.appendChild(fallbackOpt);
+  }
+  inspQualitySelect.value = currentQuality;
+}
+
 function renderInspector(): void {
   if (selectedIndex === null || !voicedChords[selectedIndex]) {
     inspector.classList.add('hidden');
@@ -493,6 +571,19 @@ function renderInspector(): void {
   );
   inspRole.textContent = describeHarmonicRole(vc.chord, tonic);
   inspScale.textContent = getChordScale(vc.chord, tonic, nextChord).name;
+
+  syncInspectorSelects(vc.chord.root, vc.chord.quality);
+
+  const chordBeats = vc.chord.beats ?? beatsPerBar;
+  btnSplitChord.disabled = chordBeats < 2;
+  btnSplitChord.title = btnSplitChord.disabled
+    ? 'Need at least 2 beats to split'
+    : 'Split chord into two within this bar';
+
+  btnRemoveChord.disabled = flatChords.length <= 1;
+  btnRemoveChord.title = btnRemoveChord.disabled
+    ? 'Cannot remove the last chord'
+    : 'Remove chord (merges beats into sibling or removes bar)';
 
   // Beat duration stepper (only shown for multi-chord measures)
   const measure = measures.find((m) => m.slots.some((s) => s.chordIndex === idx));
@@ -627,6 +718,101 @@ function adjustSelectedChordBeats(deltaBeats: number): void {
 
   if (changed) {
     recomputeAndSync(false);
+  }
+}
+
+function commitFlatChords(
+  nextChords: readonly ChordSpec[],
+  nextSelectedIndex: number | null,
+): void {
+  const enforced = enforceMeasureBeats(nextChords, beatsPerBar);
+  slots = enforced.chords.map((c) => ({
+    base: { ...c, tensions: c.tensions ? [...c.tensions] : undefined },
+    override: null,
+  }));
+  applySpiceGlobally = false;
+  activePresetId = null;
+  sourceText = 'custom';
+  selectedIndex =
+    nextSelectedIndex !== null && enforced.chords.length > 0
+      ? Math.max(0, Math.min(nextSelectedIndex, enforced.chords.length - 1))
+      : null;
+
+  recomputeAndSync(false);
+  renderPresetsDrawer();
+}
+
+function updateSelectedChordSpec(patch: Partial<Pick<ChordSpec, 'root' | 'quality'>>): void {
+  if (selectedIndex === null) return;
+  const ref = flatChords[selectedIndex];
+  if (!ref) return;
+  const slot = slots[ref.slotIndex];
+  if (!slot) return;
+
+  const current = ref.chord;
+  const nextQuality = patch.quality ?? current.quality;
+  const qualityChanged = patch.quality !== undefined && patch.quality !== current.quality;
+
+  const updatedChord: ChordSpec = {
+    ...current,
+    root: patch.root ?? current.root,
+    quality: nextQuality,
+    isAlt: nextQuality === '7' ? current.isAlt : undefined,
+    tensions: qualityChanged
+      ? undefined
+      : current.tensions
+        ? [...current.tensions]
+        : undefined,
+  };
+
+  if (slot.override && slot.override.length > 0) {
+    slot.override = slot.override.map((c, idx) =>
+      idx === ref.subIndex ? updatedChord : { ...c },
+    );
+  } else {
+    slot.override = [updatedChord];
+  }
+
+  recomputeAndSync(false);
+  if (selectedIndex !== null && !player.isPlaying) {
+    auditionChordAt(selectedIndex);
+  }
+}
+
+function splitSelectedChord(): void {
+  if (selectedIndex === null) return;
+  const currentChords = flatChords.map((f) => f.chord);
+  const target = currentChords[selectedIndex];
+  if (!target || (target.beats ?? beatsPerBar) < 2) return;
+
+  const nextChords = splitChordInMeasure(currentChords, selectedIndex, beatsPerBar);
+  commitFlatChords(nextChords, selectedIndex + 1);
+  if (selectedIndex !== null && !player.isPlaying) {
+    auditionChordAt(selectedIndex);
+  }
+}
+
+function removeSelectedChord(): void {
+  if (selectedIndex === null || flatChords.length <= 1) return;
+  const currentChords = flatChords.map((f) => f.chord);
+  const nextChords = removeChordFromMeasure(currentChords, selectedIndex, beatsPerBar);
+  const nextIdx = Math.min(selectedIndex, nextChords.length - 1);
+  commitFlatChords(nextChords, nextIdx);
+  if (selectedIndex !== null && !player.isPlaying) {
+    auditionChordAt(selectedIndex);
+  }
+}
+
+function appendNewBar(): void {
+  const currentChords = flatChords.map((f) => f.chord);
+  const newChord: ChordSpec = {
+    root: tonic,
+    quality: spice === 0 ? 'maj' : 'maj7',
+    beats: beatsPerBar,
+  };
+  commitFlatChords([...currentChords, newChord], currentChords.length);
+  if (selectedIndex !== null && !player.isPlaying) {
+    auditionChordAt(selectedIndex);
   }
 }
 
@@ -1011,12 +1197,22 @@ btnPresets.addEventListener('click', openDrawer);
 btnCloseDrawer.addEventListener('click', closeDrawer);
 drawerBackdrop.addEventListener('click', closeDrawer);
 
+btnAddBar.addEventListener('click', appendNewBar);
 btnEdit.addEventListener('click', openEditor);
 btnCancelEdit.addEventListener('click', closeEditor);
 stripEditor.addEventListener('submit', (e) => {
   e.preventDefault();
   applyEditorInput();
 });
+
+inspRootSelect.addEventListener('change', () => {
+  updateSelectedChordSpec({ root: normalizePitchClass(Number(inspRootSelect.value)) });
+});
+inspQualitySelect.addEventListener('change', () => {
+  updateSelectedChordSpec({ quality: inspQualitySelect.value as ChordQuality });
+});
+btnSplitChord.addEventListener('click', splitSelectedChord);
+btnRemoveChord.addEventListener('click', removeSelectedChord);
 
 btnCloseInspector.addEventListener('click', () => {
   selectedIndex = null;

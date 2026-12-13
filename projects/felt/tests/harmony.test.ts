@@ -10,11 +10,14 @@ import {
   formatProgressionWithBars,
   generateIntermediatePhrase,
   getChordScale,
+  getPresetById,
   inferTonic,
   normalizePitchClass,
   packIntoMeasures,
   parseChordToken,
   parseProgression,
+  removeChordFromMeasure,
+  splitChordInMeasure,
   suggestReharms,
   transposeChords,
   voiceProgression,
@@ -367,6 +370,82 @@ describe('measure system & strict beat enforcement', () => {
     const reparsed = parseProgression(formatted, { tonic: 0, beatsPerBar: 4 });
     expect(reparsed.errors).toEqual([]);
     expect(reparsed.chords.map((c) => c.beats)).toEqual([3, 1, 2, 2]);
+  });
+
+  it('gives Just the Two of Us exact 4-bar beat pattern ([2,2], [2,1,1], [2,2], [4])', () => {
+    const preset = getPresetById('just-the-two-of-us');
+    expect(preset).toBeDefined();
+    const measures = packIntoMeasures(preset!.chords, preset!.beatsPerBar);
+    expect(measures).toHaveLength(4);
+    expect(measures.map((m) => m.slots.map((s) => s.beats))).toEqual([
+      [2, 2],
+      [2, 1, 1],
+      [2, 2],
+      [4],
+    ]);
+    expect(measures.every((m) => m.isComplete && m.totalBeats === 4)).toBe(true);
+
+    // Verify Bar 2 Roman numerals are vi7, v7, I7
+    const bar2Romans = measures[1].slots.map((s) =>
+      formatChordSpec(s.chord, preset!.defaultTonic, 'roman'),
+    );
+    expect(bar2Romans).toEqual(['vi7', 'v7', 'I7']);
+  });
+
+  it('defaults 3-chord 4/4 bars like | vi7 v7 I7 | to [2, 1, 1]', () => {
+    const parsed = parseProgression('| vi7 v7 I7 |', { tonic: 0, beatsPerBar: 4 });
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.chords.map((c) => c.beats)).toEqual([2, 1, 1]);
+  });
+
+  it('splitChordInMeasure splits 4 -> 2+2 and 2 -> 1+1 while preserving strict bar sums', () => {
+    const chords = parseProgression('| Imaj7 | V7 |', { tonic: 0, beatsPerBar: 4 }).chords;
+
+    const split4 = splitChordInMeasure(chords, 0, 4);
+    expect(split4).toHaveLength(3);
+    expect(split4.map((c) => c.beats)).toEqual([2, 2, 4]);
+    const mSplit4 = packIntoMeasures(split4, 4);
+    expect(mSplit4).toHaveLength(2);
+    expect(mSplit4.every((m) => m.isComplete && m.totalBeats === 4)).toBe(true);
+
+    const split2 = splitChordInMeasure(split4, 1, 4);
+    expect(split2).toHaveLength(4);
+    expect(split2.map((c) => c.beats)).toEqual([2, 1, 1, 4]);
+    const mSplit2 = packIntoMeasures(split2, 4);
+    expect(mSplit2).toHaveLength(2);
+    expect(mSplit2.every((m) => m.isComplete && m.totalBeats === 4)).toBe(true);
+
+    // 1-beat chord cannot be split further
+    const unchanged = splitChordInMeasure(split2, 2, 4);
+    expect(unchanged.map((c) => c.beats)).toEqual([2, 1, 1, 4]);
+  });
+
+  it('removeChordFromMeasure merges beats into sibling or removes sole-chord bar cleanly', () => {
+    const chords = parseProgression('| IVmaj7 III7 | vi7:2 v7:1 I7:1 |', {
+      tonic: 0,
+      beatsPerBar: 4,
+    }).chords;
+
+    // Removing a chord in a multi-chord bar merges its beats into its sibling
+    const afterRemoveMiddle = removeChordFromMeasure(chords, 3, 4); // remove v7:1
+    expect(afterRemoveMiddle).toHaveLength(4);
+    expect(afterRemoveMiddle.map((c) => c.beats)).toEqual([2, 2, 3, 1]);
+    const m1 = packIntoMeasures(afterRemoveMiddle, 4);
+    expect(m1).toHaveLength(2);
+    expect(m1.every((m) => m.isComplete && m.totalBeats === 4)).toBe(true);
+
+    // Removing the sole chord of a bar removes that bar cleanly
+    const twoBars = parseProgression('| Imaj7 | V7 |', { tonic: 0, beatsPerBar: 4 }).chords;
+    const oneBar = removeChordFromMeasure(twoBars, 1, 4);
+    expect(oneBar).toHaveLength(1);
+    expect(oneBar[0].beats).toBe(4);
+    const m2 = packIntoMeasures(oneBar, 4);
+    expect(m2).toHaveLength(1);
+    expect(m2[0].isComplete && m2[0].totalBeats === 4).toBe(true);
+
+    // Removing the last remaining chord is a no-op
+    const stillOne = removeChordFromMeasure(oneBar, 0, 4);
+    expect(stillOne).toHaveLength(1);
   });
 });
 

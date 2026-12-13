@@ -35,9 +35,24 @@
         <section class="strip-section" aria-label="Chord progression">
           <div id="strip-display" class="strip-row">
             <div id="chord-strip" class="chord-strip" role="list"></div>
-            <button id="btn-edit" class="txt-btn strip-edit-btn" type="button">
-              edit
-            </button>
+            <div class="strip-actions">
+              <button
+                id="btn-add-bar"
+                class="hairline-btn strip-add-btn"
+                type="button"
+                title="Append a new measure"
+              >
+                + bar
+              </button>
+              <button
+                id="btn-edit"
+                class="txt-btn strip-edit-btn"
+                type="button"
+                title="Paste or type chord symbols / Roman numerals"
+              >
+                paste
+              </button>
+            </div>
           </div>
 
           <form id="strip-editor" class="strip-editor hidden" novalidate>
@@ -80,26 +95,6 @@
               <span id="insp-scale" class="insp-scale"></span>
             </div>
             <div class="inspector-actions">
-              <div id="insp-beats" class="insp-beats hidden" aria-label="Chord duration in beats">
-                <span class="control-label">beats</span>
-                <button
-                  id="btn-beats-down"
-                  class="step-btn"
-                  type="button"
-                  aria-label="Decrease chord beats"
-                >
-                  −
-                </button>
-                <span id="insp-beats-val" class="insp-beats-val">2</span>
-                <button
-                  id="btn-beats-up"
-                  class="step-btn"
-                  type="button"
-                  aria-label="Increase chord beats"
-                >
-                  +
-                </button>
-              </div>
               <button id="btn-revert" class="txt-btn hidden" type="button">
                 revert
               </button>
@@ -110,6 +105,60 @@
                 aria-label="Close chord inspector"
               >
                 ×
+              </button>
+            </div>
+          </div>
+
+          <div class="inspector-edit-bar" aria-label="Edit chord and measure">
+            <div class="edit-field">
+              <label class="control-label" for="insp-root-select">degree</label>
+              <select
+                id="insp-root-select"
+                class="insp-select"
+                aria-label="Chord degree and root"
+              ></select>
+            </div>
+
+            <div class="edit-field">
+              <label class="control-label" for="insp-quality-select">quality</label>
+              <select
+                id="insp-quality-select"
+                class="insp-select"
+                aria-label="Chord quality"
+              ></select>
+            </div>
+
+            <div id="insp-beats" class="insp-beats hidden" aria-label="Chord duration in beats">
+              <span class="control-label">beats</span>
+              <button
+                id="btn-beats-down"
+                class="step-btn"
+                type="button"
+                aria-label="Decrease chord beats"
+              >
+                −
+              </button>
+              <span id="insp-beats-val" class="insp-beats-val">2</span>
+              <button
+                id="btn-beats-up"
+                class="step-btn"
+                type="button"
+                aria-label="Increase chord beats"
+              >
+                +
+              </button>
+            </div>
+
+            <div class="edit-bar-actions">
+              <button id="btn-split-chord" class="hairline-btn insp-action-btn" type="button">
+                split
+              </button>
+              <button
+                id="btn-remove-chord"
+                class="hairline-btn insp-action-btn is-danger"
+                type="button"
+              >
+                remove
               </button>
             </div>
           </div>
