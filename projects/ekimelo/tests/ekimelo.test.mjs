@@ -23,6 +23,8 @@ import {
   formatClockHour,
   getServiceSchedule,
 } from '../src/atmosphere.js';
+import { buildTrack, sampleTrack, TokyoTrainFleet } from '../src/trains.js';
+import { decodePolyline } from '../src/map.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIDIS_DIR = path.resolve(__dirname, '..', 'midis');
@@ -180,4 +182,47 @@ test('24h solar atmosphere maintains crisp contrast across all 96 quarter-hours 
   assert.equal(getServiceSchedule(13.0).mode, 'daytime');
   assert.equal(getServiceSchedule(18.5).mode, 'rush-pm');
   assert.equal(getServiceSchedule(23.5).mode, 'last-train');
+});
+
+test('Ambient Tokyo train fleet stitches MLIT tracks and adapts density to JST clock', () => {
+  const railPath = path.resolve(__dirname, '..', 'data', 'tokyo-rail.json');
+  const rail = JSON.parse(fs.readFileSync(railPath, 'utf8'));
+
+  const jySegs = rail.primary.JY.map((enc) => decodePolyline(enc, rail.precision));
+  const jyTrack = buildTrack(jySegs, project, true);
+  assert.ok(jyTrack.length > 1200, `Expected full Yamanote track length, got ${jyTrack.length}`);
+  const startPt = sampleTrack(jyTrack, 0);
+  const wrapPt = sampleTrack(jyTrack, jyTrack.length);
+  assert.ok(Math.hypot(startPt.x - wrapPt.x, startPt.y - wrapPt.y) < 1.5, 'Closed JY loop should wrap seamlessly');
+
+  const stationWorldPos = new Map(
+    STATIONS.map((s) => {
+      const c = rail.stations[s.id];
+      return [s.id, project(c[0], c[1])];
+    })
+  );
+
+  let departures = 0;
+  const fleet = new TokyoTrainFleet({
+    railData: rail,
+    decodePolyline,
+    project,
+    stations: STATIONS,
+    stationWorldPos,
+    onDeparture: () => { departures++; },
+  });
+
+  // Morning rush activates full fleet
+  fleet.setHour(8.25);
+  const activeRush = fleet.trains.filter((t) => fleet.isSlotActive(t)).length;
+  assert.ok(activeRush >= 28, `Expected dense rush-hour fleet, got ${activeRush}`);
+
+  // Stepping forward moves trains along tracks and eventually triggers station departures
+  for (let i = 0; i < 400; i++) fleet.step(0.05, false);
+  assert.ok(departures > 0, 'Expected trains to dwell and depart from stations');
+
+  // Overnight maintenance puts passenger fleet to sleep
+  fleet.setHour(2.5);
+  const activeNight = fleet.trains.filter((t) => fleet.isSlotActive(t)).length;
+  assert.equal(activeNight, 0);
 });

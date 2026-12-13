@@ -176,6 +176,21 @@ html, body {
   fill: var(--map-geo-park);
 }
 
+/* Ambient Clock-Driven Trains */
+.ambient-train {
+  cursor: pointer;
+}
+.train-body {
+  stroke: var(--map-land);
+  stroke-width: 0.7;
+}
+.train-head {
+  fill: #fff8e6;
+}
+[data-theme-mode="day"] .train-head {
+  fill: #ffffff;
+}
+
 /* Directional solar wash (Minecraft-style light angle) & subtle analog matte grain */
 .atmosphere-wash {
   position: absolute;

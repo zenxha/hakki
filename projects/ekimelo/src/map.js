@@ -7,6 +7,7 @@
 
 import { STATIONS, getStationEntryForEra } from './stations.js';
 import { MELODIES_BY_ID } from './melodies.js';
+import { TokyoTrainFleet } from './trains.js';
 import {
   project,
   coordsToSvgPath,
@@ -123,6 +124,14 @@ export class TokyoRailMap {
     this.eraId = '1998';
     this.trainMarker = null;
     this.atmosphere = null;
+    this.trainFleet = null;
+    this.trainDomNodes = new Map();
+    this.onTrainDeparture = null;
+    this.animRafId = null;
+    this.lastFrameTs = 0;
+    this.reducedMotion = typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false;
 
     // Camera state (world viewBox center & zoom factor)
     this.cam = { cx: -60, cy: 10, zoom: 1.0 };
@@ -329,9 +338,12 @@ export class TokyoRailMap {
       this.geoLabelNodes.push({ node: lg, minZoom: lbl.minZoom });
     }
 
+    // Ambient clock-driven trains layer (sits cleanly beneath station rings)
+    this.trainsG = el('g', { class: 'layer-trains' }, worldG);
+
     // Tour ring marker
     this.trainMarker = el('g', { class: 'tour-train-marker', opacity: '0' }, worldG);
-    el('circle', { r: 14, fill: 'none', stroke: '#c94436', 'stroke-width': 1.4 }, this.trainMarker);
+    el('circle', { r: 14, fill: 'none', stroke: 'var(--led)', 'stroke-width': 1.4 }, this.trainMarker);
 
     // 4. Interactive Station Nodes at Exact Real Coordinates
     const stationsG = el('g', { class: 'layer-stations' }, worldG);
@@ -425,8 +437,110 @@ export class TokyoRailMap {
       this.stationNodes.set(s.id, { g, ringHalo, outer, dot, station: s });
     }
 
+    this.initTrainFleet();
     this.updateVisualState();
     this.updateCameraTransform();
+    this.startAnimationLoop();
+  }
+
+  initTrainFleet() {
+    this.trainDomNodes.clear();
+    if (!this.trainsG) return;
+    this.trainsG.innerHTML = '';
+
+    this.trainFleet = new TokyoTrainFleet({
+      railData: this.railData,
+      decodePolyline,
+      project,
+      stations: STATIONS,
+      stationWorldPos: this.stationWorldPos,
+      onDeparture: (ev) => {
+        if (this.onTrainDeparture) this.onTrainDeparture(ev);
+      },
+    });
+
+    if (this.atmosphere) {
+      this.trainFleet.setHour(this.atmosphere.hour);
+    }
+
+    const palette = this.atmosphere?.isLightTheme ? LINE_COLORS_DAY : LINE_COLORS_NIGHT;
+    for (const train of this.trainFleet.trains) {
+      const g = el('g', {
+        class: 'ambient-train',
+        'data-line': train.line,
+        opacity: '0',
+      }, this.trainsG);
+
+      // Soft nocturnal headlight halo (visible at dusk/night via --night-glow)
+      const halo = el('ellipse', {
+        cx: 1.8,
+        cy: 0,
+        rx: 5.5,
+        ry: 2.8,
+        fill: palette[train.line] || '#e2dfd6',
+        class: 'train-halo',
+      }, g);
+
+      // Minimalist capsule car body
+      const body = el('rect', {
+        x: -4.4,
+        y: -1.5,
+        width: 8.8,
+        height: 3.0,
+        rx: 1.5,
+        fill: palette[train.line] || '#e2dfd6',
+        class: 'train-body',
+      }, g);
+
+      // Crisp headlight pip at front
+      const head = el('circle', {
+        cx: 3.2,
+        cy: 0,
+        r: 0.9,
+        class: 'train-head',
+      }, g);
+
+      g.addEventListener('click', (ev) => {
+        if (this.dragMoved) return;
+        ev.stopPropagation();
+        const nearestId = this.trainFleet.findNearestStation(train);
+        if (nearestId && this.onSelectStation) {
+          this.onSelectStation(nearestId, true);
+        }
+      });
+
+      this.trainDomNodes.set(train.id, { g, halo, body, head });
+    }
+  }
+
+  startAnimationLoop() {
+    if (this.animRafId) cancelAnimationFrame(this.animRafId);
+    this.lastFrameTs = performance.now();
+    const tick = (now) => {
+      const dt = (now - this.lastFrameTs) / 1000;
+      this.lastFrameTs = now;
+      this.stepFrame(dt, now);
+      this.animRafId = requestAnimationFrame(tick);
+    };
+    this.animRafId = requestAnimationFrame(tick);
+  }
+
+  stepFrame(dt, now) {
+    if (this.trainFleet) {
+      this.trainFleet.step(dt, this.reducedMotion);
+      const glowAlpha = (this.atmosphere?.nightGlow ?? 0.5) * 0.28;
+      for (const train of this.trainFleet.trains) {
+        const dom = this.trainDomNodes.get(train.id);
+        if (!dom) continue;
+        if (train.opacity < 0.015) {
+          dom.g.setAttribute('opacity', '0');
+          continue;
+        }
+        dom.g.setAttribute('opacity', (train.opacity * 0.92).toFixed(3));
+        dom.g.setAttribute('transform', `translate(${train.x.toFixed(1)}, ${train.y.toFixed(1)}) rotate(${train.angle.toFixed(1)})`);
+        dom.halo.setAttribute('opacity', glowAlpha.toFixed(3));
+      }
+    }
   }
 
   /**
@@ -562,6 +676,9 @@ export class TokyoRailMap {
 
   setAtmosphere(atmo) {
     this.atmosphere = atmo;
+    if (this.trainFleet && atmo) {
+      this.trainFleet.setHour(atmo.hour);
+    }
     this.updateVisualState();
   }
 
@@ -573,6 +690,13 @@ export class TokyoRailMap {
       const base = code === 'JY' ? (isDay ? 0.82 : 0.65) : (isDay ? 0.72 : 0.52);
       path.setAttribute('stroke', palette[code]);
       path.setAttribute('opacity', activeLines.has(code) ? 0.96 : base * 0.62);
+    }
+    for (const train of this.trainFleet?.trains || []) {
+      const dom = this.trainDomNodes.get(train.id);
+      if (!dom) continue;
+      const c = palette[train.line] || '#e2dfd6';
+      dom.body.setAttribute('fill', c);
+      dom.halo.setAttribute('fill', c);
     }
 
     const fgColor = 'var(--fg)';
