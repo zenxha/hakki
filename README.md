@@ -61,3 +61,4 @@ node scripts/build-pages.mjs
 | [`projects/ear`](./projects/ear) | `web` | Record or drop audio to get polyphonic `.mid` for solo piano, or chords relative to `I` (`IV — V — iii — vi`) with live transposition. |
 | [`projects/creature-atlas`](./projects/creature-atlas) | `web` | Zero-asset WebGPU procedural world and fauna explorer with synthesized bio-cries and a cataloguing field atlas. |
 | [`projects/ekimelo`](./projects/ekimelo) | `web` | Interactive Tokyo rail map and historic departure melody archive (44 `.mid` files) with 8 hardware synth variations and platform PA horn acoustics. |
+| [`projects/wire-the-fly`](./projects/wire-the-fly) | `web` | Puzzle game where you wire a fruit fly's sensor neurons to its muscles and watch spiking circuits steer it around a petri dish. |

@@ -1,0 +1,13 @@
+/* Spike raster strip. */
+
+.raster-wrap {
+  border: 1px solid var(--scope-rule);
+  border-radius: var(--r);
+  padding: 2px 0;
+}
+
+.raster {
+  display: block;
+  width: 100%;
+  height: 96px;
+}
