@@ -1,10 +1,20 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { bioSynth } from './audio/bioSynth';
-  import { getActiveTreeColliders, resolveTreeCollisions } from './engine/floraMesh';
+  import { getActiveTreeColliders, raycastCrystals, resolveTreeCollisions } from './engine/floraMesh';
   import { initWebGpu } from './engine/gpu';
   import { WorldRenderer } from './engine/renderer';
-  import { CombatManager, WEAPONS, type WeaponId } from './game/combat';
+  import { CombatManager, NUKE_TIERS, WEAPONS, type WeaponId } from './game/combat';
+  import {
+    addItemToInventory,
+    canAddItemToInventory,
+    HOTBAR_SIZE,
+    type InventorySlot,
+    isToolWeapon,
+    loadInventory,
+    moveOrSwapSlots,
+    saveInventory,
+  } from './game/inventory';
   import type { PhoneAppId } from './game/phoneScreen';
   import { EcosystemSim, type TargetHit } from './game/ecosystem';
   import { stepPlayerTerrainCollision } from './game/playerCollision';
@@ -14,12 +24,13 @@
     recordSpeciesDiscovery,
     updateEntryMeta,
   } from './game/storage';
-  import FieldGuide from './lib/FieldGuide.svelte';
+  import FieldGuide, { type GuideTab } from './lib/FieldGuide.svelte';
   import HUD, { type ToastMessage } from './lib/HUD.svelte';
   import {
     BIOMES,
     type BiomeId,
     findSpawnPoint,
+    sampleBlendedFogTint,
     sampleTerrain,
     WATER_LEVEL,
   } from './procgen/biomes';
@@ -35,10 +46,20 @@
   let worldSeed = $state(4217);
   let started = $state(false);
   let guideOpen = $state(false);
+  let guideTab = $state<GuideTab>('atlas');
   let escapeOpen = $state(false);
   let pointerLocked = $state(false);
   let muted = $state(false);
   let audioVolume = $state(bioSynth.getVolume());
+  let renderDistance = $state<number>((() => {
+    try {
+      const saved = Number(localStorage.getItem('hakki_render_distance'));
+      if (Number.isInteger(saved) && saved >= 1 && saved <= 4) return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 1;
+  })());
   let timeOfDay = $state(0.24);
 
   let currentBiome = $state<BiomeId>('meadow');
@@ -50,7 +71,18 @@
   let submerged = $state(false);
   let damageFlash = $state(0);
 
-  let activeWeapon = $state<WeaponId>('magnifier');
+  // 40-slot inventory (0..9 = 10 square hotbar slots, 10..39 = 30 bag slots) + Phone pseudo-item [F]
+  let inventorySlots = $state<Array<InventorySlot | null>>(loadInventory());
+  let selectedHotbarIndex = $state(0);
+  let phoneActive = $state(false);
+  const hotbarSlots = $derived(inventorySlots.slice(0, HOTBAR_SIZE));
+  const activeWeapon = $derived.by<WeaponId>(() => {
+    if (phoneActive) return 'phone';
+    const slot = inventorySlots[selectedHotbarIndex];
+    if (!slot) return 'none';
+    return isToolWeapon(slot.itemId) ? slot.itemId : 'none';
+  });
+
   let weaponCooldownFrac = $state(0);
   let isZooming = $state(false);
   let guitarNote = $state('');
@@ -60,6 +92,15 @@
   let mapZoomIdx = $state(0);
   let clockEditing = $state(false);
   let lanternPlacedDist = $state<number | null>(null);
+
+  let miningProgress = $state(0);
+  let miningTargetDist = $state<number | null>(null);
+  let nukeState = $state<'idle' | 'targeting' | 'inbound'>('idle');
+  let nukeTierLabel = $state(combat.getCurrentNukeTier().label);
+  let nukeCraterRadius = $state(combat.getCurrentNukeTier().craterRadius);
+  let nukeTargetDist = $state<number | null>(null);
+  let nukeFlash = $state(0);
+  let impactFrameMode = $state<'none' | 'invert' | 'bw' | 'ember'>('none');
 
   let catalog = $state<Record<string, CatalogEntry>>(loadCatalog());
   let currentTarget = $state<TargetHit | null>(null);
@@ -87,6 +128,8 @@
   let dragLastY = 0;
   let lastScanTargetUid = -1;
   let lastPingStep = 0;
+  let lastMiningCrystalId = '';
+  let miningSwingAccum = 0;
   let toastSeq = 1;
   let rafId = 0;
   let latestTime = 0;
@@ -157,7 +200,19 @@
     combat.fx = [];
     combat.grappleHook = null;
     combat.placedLantern = null;
+    combat.nukeTarget = null;
+    combat.nukeDrop = null;
+    combat.nukeFlash = 0;
+    combat.nukeSkyDarken = 0;
+    combat.impactFrameTimer = 0;
     lanternPlacedDist = null;
+    miningProgress = 0;
+    miningTargetDist = null;
+    lastMiningCrystalId = '';
+    nukeState = 'idle';
+    nukeTargetDist = null;
+    nukeFlash = 0;
+    impactFrameMode = 'none';
     isSwinging = false;
     guitarNote = '';
     combat.reelFeed.clear();
@@ -190,6 +245,7 @@
       const gpu = await initWebGpu();
       const ecosystem = new EcosystemSim(initial.seed, { x: playerPos.x, z: playerPos.z }, timeOfDay);
       const worldRenderer = new WorldRenderer(gpu, canvasEl, initial.seed, ecosystem);
+      worldRenderer.setRenderDistance(renderDistance);
       sim = ecosystem;
       renderer = worldRenderer;
 
@@ -452,8 +508,10 @@
         const activeSim = sim ?? ecosystem;
 
         // Update ecosystem & enraged attacks (timeOfDay drives sleeping & nocturnal activity)
+        // Brief dramatic detonation hitstop: slows world motion during stark impact frames for massive weight
+        const worldDt = combat.impactFrameTimer > 0 ? dt * 0.08 : dt;
         activeSim.update(
-          dt,
+          worldDt,
           elapsed,
           { x: playerPos.x, y: playerPos.y - eyeHeight, z: playerPos.z },
           playerSpeed,
@@ -498,12 +556,40 @@
             grounded = false;
           },
           (amt) => {
-            screenShake = Math.min(1, screenShake + amt);
+            screenShake = Math.min(2.2, screenShake + amt);
+          },
+          (crater) => {
+            worldRenderer.applyTerrainCrater(crater);
+            combat.phoneScreen.invalidateMap();
           },
         );
+        nukeFlash = combat.nukeFlash;
+        if (combat.impactFrameTimer > 0 && combat.impactFrameTotal > 0) {
+          const prog = 1.0 - combat.impactFrameTimer / combat.impactFrameTotal;
+          impactFrameMode = prog < 0.34 ? 'invert' : prog < 0.72 ? 'bw' : 'ember';
+        } else {
+          impactFrameMode = 'none';
+        }
+        nukeState = combat.nukeDrop ? 'inbound' : combat.nukeTarget ? 'targeting' : 'idle';
+        if (combat.nukeDrop) {
+          const activeTier = NUKE_TIERS[combat.nukeDrop.tierIdx] ?? combat.getCurrentNukeTier();
+          nukeTierLabel = activeTier.label;
+          nukeCraterRadius = activeTier.craterRadius;
+        } else {
+          const curTier = combat.getCurrentNukeTier();
+          nukeTierLabel = curTier.label;
+          nukeCraterRadius = curTier.craterRadius;
+        }
+        nukeTargetDist = combat.nukeTarget
+          ? Math.hypot(
+              combat.nukeTarget.x - playerPos.x,
+              combat.nukeTarget.y - playerPos.y,
+              combat.nukeTarget.z - playerPos.z,
+            )
+          : null;
         const curWeaponDef = WEAPONS.find((w) => w.id === activeWeapon);
         weaponCooldownFrac =
-          curWeaponDef && curWeaponDef.cooldown > 0
+          curWeaponDef && activeWeapon !== 'none' && curWeaponDef.cooldown > 0
             ? Math.min(1, combat.cooldownTimer / curWeaponDef.cooldown)
             : 0;
 
@@ -513,6 +599,17 @@
         const sy = Math.sin(yaw);
         const cy = Math.cos(yaw);
         const camForward: [number, number, number] = [sy * cp, sp, cy * cp];
+        bioSynth.updateListener(
+          playerPos.x,
+          playerPos.y,
+          playerPos.z,
+          camForward[0],
+          camForward[1],
+          camForward[2],
+          0,
+          1,
+          0,
+        );
         const scanRange = zoomActive ? 46 : 34;
         const hit =
           canControl && activeWeapon === 'magnifier'
@@ -565,6 +662,62 @@
           lastScanTargetUid = -1;
         }
 
+        // Hold-M1 Crystal Pickaxe mining loop
+        if (canControl && activeWeapon === 'pickaxe') {
+          const cHit = raycastCrystals(
+            [playerPos.x, playerPos.y, playerPos.z],
+            camForward,
+            6.2,
+            worldSeed,
+            worldRenderer.getFloraChunkCache(),
+          );
+          miningTargetDist = cHit ? cHit.dist : null;
+          if (cHit && mouseDownPrimary) {
+            if (cHit.id !== lastMiningCrystalId) {
+              lastMiningCrystalId = cHit.id;
+              miningProgress = 0;
+              miningSwingAccum = 0.24;
+            }
+            miningSwingAccum += dt;
+            if (miningSwingAccum >= 0.26) {
+              miningSwingAccum = 0;
+              combat.swingAnim = 1.0;
+              bioSynth.playCrystalHit([cHit.x, cHit.y + 1.0, cHit.z]);
+              combat.spawnBioSplatter(cHit.x, cHit.y + 1.0, cHit.z, cHit.color, 5);
+              screenShake = Math.min(1, screenShake + 0.045);
+            }
+            const mineDuration = 0.85 + Math.min(0.65, cHit.scaleY * 0.22);
+            miningProgress = Math.min(1, miningProgress + dt / mineDuration);
+            if (miningProgress >= 1) {
+              const yieldCount = cHit.scaleY >= 1.55 ? 3 : cHit.scaleY >= 1.05 ? 2 : 1;
+              if (canAddItemToInventory(inventorySlots, 'crystal_shard', yieldCount) <= 0) {
+                pushToast('Inventory Full', 'Make space in Inventory [B]');
+                miningProgress = 0;
+                lastMiningCrystalId = '';
+              } else {
+                worldRenderer.destroyCrystal(cHit.cx, cHit.cz, cHit.id);
+                activeSim.spawnCrystalShards(cHit.x, cHit.y, cHit.z, cHit.color, cHit.scaleXZ, 14);
+                bioSynth.playCrystalShatter([cHit.x, cHit.y + 1.0, cHit.z]);
+                screenShake = Math.min(1, screenShake + 0.16);
+                const addedRes = addItemToInventory(inventorySlots, 'crystal_shard', yieldCount);
+                inventorySlots = addedRes.slots;
+                saveInventory(inventorySlots);
+                pushToast(`Mined Crystal Shard ×${addedRes.added}`, 'Stored in Pack [B]');
+                miningProgress = 0;
+                miningTargetDist = null;
+                lastMiningCrystalId = '';
+              }
+            }
+          } else {
+            miningProgress = Math.max(0, miningProgress - dt * 2.5);
+            if (miningProgress <= 0) lastMiningCrystalId = '';
+          }
+        } else {
+          miningProgress = Math.max(0, miningProgress - dt * 3.5);
+          miningTargetDist = null;
+          lastMiningCrystalId = '';
+        }
+
         // Periodic HUD sync
         hudUpdateAccum += dt;
         if (hudUpdateAccum > 0.1) {
@@ -582,7 +735,7 @@
           }
         }
 
-        const fogTint = BIOMES[terrain.biome].fogTint;
+        const fogTint = sampleBlendedFogTint(terrain);
 
         const shakeX = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
         const shakeY = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
@@ -665,7 +818,36 @@
 
   function triggerActiveWeapon(): void {
     const activeSim = sim;
-    if (!activeSim || !started || guideOpen || escapeOpen || activeWeapon === 'magnifier') return;
+    if (!activeSim || !started || guideOpen || escapeOpen || activeWeapon === 'magnifier' || activeWeapon === 'none') return;
+    if (activeWeapon === 'pickaxe') {
+      // Single click swings pickaxe; holding M1 mines crystals continuously in the frame loop
+      if (combat.swingAnim < 0.25) {
+        combat.swingAnim = 0.9;
+        bioSynth.playSwordSwing();
+      }
+      return;
+    }
+    if (activeWeapon === 'nuke') {
+      if (combat.cooldownTimer > 0) return;
+      if (combat.nukeDrop) {
+        bioSynth.playNukeBeep(true);
+        return;
+      }
+      if (combat.nukeTarget) {
+        combat.confirmNukeStrike();
+        pushToast('Orbital Strike Confirmed', 'Warhead descending — clear the target zone!');
+        return;
+      }
+      const cpN = Math.cos(pitch);
+      const spN = Math.sin(pitch);
+      const syN = Math.sin(yaw);
+      const cyN = Math.cos(yaw);
+      const hit = combat.markNukeTarget([playerPos.x, playerPos.y, playerPos.z], [syN * cpN, spN, cyN * cpN], worldSeed);
+      if (hit) {
+        pushToast('Strike Target Locked', 'M1 again to confirm drop · M2 to cancel');
+      }
+      return;
+    }
     if (activeWeapon === 'grapple') {
       shootGrapple();
       return;
@@ -792,22 +974,66 @@
     Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
   }
 
-  function toggleGuide(): void {
+  function selectHotbarIndex(idx: number): void {
+    const clamped = ((idx % HOTBAR_SIZE) + HOTBAR_SIZE) % HOTBAR_SIZE;
+    const prevWeapon = activeWeapon;
+    selectedHotbarIndex = clamped;
+    phoneActive = false;
+    if (prevWeapon === 'nuke' && activeWeapon !== 'nuke') {
+      combat.nukeTarget = null;
+    }
+    combat.clockEditing = false;
+    combat.phoneScreenForce = true;
+    syncPhoneUi();
+  }
+
+  function togglePhone(): void {
+    if (!started || guideOpen || escapeOpen) return;
+    const prevWeapon = activeWeapon;
+    phoneActive = !phoneActive;
+    if (prevWeapon === 'nuke' && activeWeapon !== 'nuke') {
+      combat.nukeTarget = null;
+    }
+    combat.clockEditing = false;
+    combat.phoneScreenForce = true;
+    bioSynth.playUiTick(phoneActive ? 740 : 480);
+    syncPhoneUi();
+  }
+
+  function handleSwapSlots(fromIdx: number, toIdx: number): void {
+    inventorySlots = moveOrSwapSlots(inventorySlots, fromIdx, toIdx);
+    saveInventory(inventorySlots);
+    if (activeWeapon !== 'nuke') {
+      combat.nukeTarget = null;
+    }
+  }
+
+  function toggleGuideTab(tab: GuideTab): void {
     if (!started) return;
     if (guideOpen) {
-      closeGuide();
+      if (guideTab === tab) {
+        closeGuide();
+      } else {
+        guideTab = tab;
+        bioSynth.playUiTick(660);
+      }
       return;
     }
     if (autoEscapeTimer) {
       clearTimeout(autoEscapeTimer);
       autoEscapeTimer = null;
     }
+    guideTab = tab;
     guideOpen = true;
     escapeOpen = false;
     if (document.pointerLockElement) {
       suppressAutoEscapeOnce = true;
       document.exitPointerLock();
     }
+  }
+
+  function toggleGuide(): void {
+    toggleGuideTab('atlas');
   }
 
   function toggleMute(): void {
@@ -822,6 +1048,17 @@
       bioSynth.setMuted(false);
     }
     bioSynth.setVolume(vol);
+  }
+
+  function handleSetRenderDistance(chunks: number): void {
+    const clamped = Math.max(1, Math.min(4, Math.round(chunks)));
+    renderDistance = clamped;
+    renderer?.setRenderDistance(clamped);
+    try {
+      localStorage.setItem('hakki_render_distance', String(clamped));
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   async function shareCurrentCoords(): Promise<void> {
@@ -867,46 +1104,70 @@
       return;
     }
 
-    if (e.code === 'Tab' || e.code === 'KeyF') {
-      e.preventDefault();
-      toggleGuide();
+    const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
+
+    if (e.code === 'Tab' && !hasModifier) {
+      if (!guideOpen) {
+        if (!e.repeat) {
+          e.preventDefault();
+          toggleGuideTab('atlas');
+        }
+        return;
+      }
+      // Allow standard Tab keyboard navigation inside the open modal
       return;
     }
 
-    if (e.code === 'KeyM') {
+    if (e.code === 'KeyB' && !e.repeat && !hasModifier) {
+      e.preventDefault();
+      toggleGuideTab('inventory');
+      return;
+    }
+
+    if (e.code === 'KeyF' && !e.repeat && !hasModifier) {
+      e.preventDefault();
+      togglePhone();
+      return;
+    }
+
+    if (e.code === 'KeyM' && !e.repeat && !hasModifier) {
       toggleMute();
       return;
     }
 
     if (started && !guideOpen && !escapeOpen) {
-      const prevWeapon = activeWeapon;
-      if (e.code === 'Digit1') activeWeapon = 'magnifier';
-      else if (e.code === 'Digit2') activeWeapon = 'sword';
-      else if (e.code === 'Digit3') activeWeapon = 'shotgun';
-      else if (e.code === 'Digit4') activeWeapon = 'bazooka';
-      else if (e.code === 'Digit5') activeWeapon = 'grapple';
-      else if (e.code === 'Digit6') activeWeapon = 'guitar';
-      else if (e.code === 'Digit7') activeWeapon = 'phone';
-      else if (e.code === 'Digit8') activeWeapon = 'lantern';
-      else if (e.code === 'KeyR' && !e.repeat && combat.placedLantern) {
-        combat.recallLantern();
-        lanternPlacedDist = null;
-      }
-      else if (e.code === 'KeyE' && !e.repeat && activeWeapon === 'phone' && combat.phoneApp === 'clock') {
-        combat.clockEditing = !combat.clockEditing;
-        combat.phoneScreenForce = true;
-        bioSynth.playUiTick(combat.clockEditing ? 820 : 540);
-        syncPhoneUi();
-      } else if (e.code === 'KeyQ' && !e.repeat && activeWeapon === 'phone' && combat.phoneApp !== 'home') {
-        combat.goPhoneHome();
-        syncPhoneUi();
-      } else if (e.code === 'KeyC' && !e.repeat && !inWater) {
-        isCrouching = !isCrouching;
-      }
-      if (activeWeapon !== prevWeapon) {
-        combat.clockEditing = false;
-        combat.phoneScreenForce = true;
-        syncPhoneUi();
+      if (!e.repeat && !hasModifier) {
+        if (e.code === 'Digit1') selectHotbarIndex(0);
+        else if (e.code === 'Digit2') selectHotbarIndex(1);
+        else if (e.code === 'Digit3') selectHotbarIndex(2);
+        else if (e.code === 'Digit4') selectHotbarIndex(3);
+        else if (e.code === 'Digit5') selectHotbarIndex(4);
+        else if (e.code === 'Digit6') selectHotbarIndex(5);
+        else if (e.code === 'Digit7') selectHotbarIndex(6);
+        else if (e.code === 'Digit8') selectHotbarIndex(7);
+        else if (e.code === 'Digit9') selectHotbarIndex(8);
+        else if (e.code === 'Digit0') selectHotbarIndex(9);
+        else if (e.code === 'KeyR' && combat.placedLantern) {
+          combat.recallLantern();
+          lanternPlacedDist = null;
+        } else if (e.code === 'KeyE' && activeWeapon === 'nuke') {
+          const tierDef = combat.cycleNukeTier();
+          if (!combat.nukeDrop) {
+            nukeTierLabel = tierDef.label;
+            nukeCraterRadius = tierDef.craterRadius;
+          }
+          pushToast(`Warhead Yield: ${tierDef.label}`, `${tierDef.craterRadius}m crater · ${tierDef.blastRadius}m blast radius`);
+        } else if (e.code === 'KeyE' && activeWeapon === 'phone' && combat.phoneApp === 'clock') {
+          combat.clockEditing = !combat.clockEditing;
+          combat.phoneScreenForce = true;
+          bioSynth.playUiTick(combat.clockEditing ? 820 : 540);
+          syncPhoneUi();
+        } else if (e.code === 'KeyQ' && activeWeapon === 'phone' && combat.phoneApp !== 'home') {
+          combat.goPhoneHome();
+          syncPhoneUi();
+        } else if (e.code === 'KeyC' && !inWater) {
+          isCrouching = !isCrouching;
+        }
       }
     }
 
@@ -918,14 +1179,9 @@
   }
 
   function handleWheel(e: WheelEvent): void {
-    if (!started || guideOpen || escapeOpen) return;
-    const idx = WEAPONS.findIndex((w) => w.id === activeWeapon);
+    if (!started || guideOpen || escapeOpen || phoneActive || e.deltaY === 0) return;
     const dir = e.deltaY > 0 ? 1 : -1;
-    const next = (idx + dir + WEAPONS.length) % WEAPONS.length;
-    activeWeapon = WEAPONS[next].id;
-    combat.clockEditing = false;
-    combat.phoneScreenForce = true;
-    syncPhoneUi();
+    selectHotbarIndex(selectedHotbarIndex + dir);
   }
 
   function handleWindowBlur(): void {
@@ -1040,6 +1296,10 @@
           sim,
           latestTime,
         );
+      } else if (activeWeapon === 'nuke') {
+        if (combat.cancelNukeTarget()) {
+          pushToast('Strike Cancelled', 'Target marker cleared');
+        }
       } else if (activeWeapon === 'lantern' && combat.placedLantern) {
         combat.recallLantern();
         lanternPlacedDist = null;
@@ -1141,6 +1401,17 @@
     target={currentTarget}
     {targetEntry}
     {scanProgress}
+    {miningProgress}
+    {miningTargetDist}
+    {nukeState}
+    {nukeTierLabel}
+    {nukeCraterRadius}
+    {nukeTargetDist}
+    {nukeFlash}
+    {impactFrameMode}
+    {hotbarSlots}
+    {selectedHotbarIndex}
+    {phoneActive}
     {activeWeapon}
     {weaponCooldownFrac}
     {guitarNote}
@@ -1159,20 +1430,19 @@
     {damageFlash}
     {muted}
     {audioVolume}
+    {renderDistance}
     {pointerLocked}
     {escapeOpen}
     {toasts}
-    onSelectWeapon={(id) => {
-      activeWeapon = id;
-      combat.clockEditing = false;
-      combat.phoneScreenForce = true;
-      syncPhoneUi();
-    }}
-    onOpenGuide={toggleGuide}
+    onSelectHotbarIndex={selectHotbarIndex}
+    onTogglePhone={togglePhone}
+    onOpenGuide={() => toggleGuideTab('atlas')}
+    onOpenInventory={() => toggleGuideTab('inventory')}
     onResume={resumeWorld}
     onOpenMenu={openEscapeMenu}
     onToggleMute={toggleMute}
     onSetVolume={handleSetVolume}
+    onSetRenderDistance={handleSetRenderDistance}
     onShareCoords={shareCurrentCoords}
     onRandomSeed={handleRandomSeed}
     onApplySeed={(seed) => applyWorldSeed(seed)}
@@ -1185,6 +1455,13 @@
     {catalog}
     {worldSeed}
     {renderer}
+    activeTab={guideTab}
+    slots={inventorySlots}
+    {selectedHotbarIndex}
+    {phoneActive}
+    onSwitchTab={(tab) => (guideTab = tab)}
+    onSwapSlots={handleSwapSlots}
+    onSelectHotbarIndex={selectHotbarIndex}
     onClose={closeGuide}
     onUpdateEntry={handleUpdateEntry}
   />

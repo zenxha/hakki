@@ -198,6 +198,34 @@ export function createWeaponMeshes(device: GPUDevice): Partial<Record<WeaponId, 
   lantern.addBox(0.044, 0.20, 0, 0.007, 0.032, 0.007, 0.36, 0.34, 0.30);
   lantern.addBox(0, 0.232, 0, 0.050, 0.008, 0.008, 0.44, 0.38, 0.30);
 
+  // Crystal Pickaxe: dark alloy haft, wrap grip, curved twin-pointed titanium/cyan pick head
+  const pickaxe = new SimpleMeshBuilder();
+  pickaxe.addBox(0, -0.14, 0.02, 0.018, 0.24, 0.022, 0.36, 0.24, 0.14);
+  pickaxe.addBox(0, -0.26, 0.02, 0.024, 0.07, 0.028, 0.16, 0.18, 0.22);
+  pickaxe.addBox(0, 0.12, 0.02, 0.032, 0.044, 0.036, 0.28, 0.34, 0.42);
+  // Forward curved pick spike (pointing along -Z)
+  pickaxe.addBox(0, 0.135, -0.09, 0.020, 0.024, 0.10, 0.56, 0.66, 0.78);
+  pickaxe.addBox(0, 0.11, -0.22, 0.014, 0.018, 0.075, 0.42, 0.88, 1.0, 0.55);
+  pickaxe.addBox(0, 0.075, -0.30, 0.008, 0.012, 0.045, 0.68, 0.96, 1.0, 0.85);
+  // Rear hammer/chisel counter-head
+  pickaxe.addBox(0, 0.13, 0.12, 0.022, 0.026, 0.075, 0.48, 0.54, 0.64);
+  pickaxe.addBox(0, 0.12, 0.19, 0.016, 0.020, 0.035, 0.36, 0.78, 0.94, 0.35);
+
+  // Orbital Nuke Strike Detonator: rugged handheld transmitter box with glowing red push-button & antenna
+  const nuke = new SimpleMeshBuilder();
+  // Tactical housing body + yellow/black hazard bumper rails
+  nuke.addBox(0, -0.02, 0.0, 0.076, 0.092, 0.042, 0.16, 0.18, 0.22);
+  nuke.addBox(-0.078, -0.02, 0.0, 0.010, 0.094, 0.046, 0.92, 0.72, 0.12, 0.2);
+  nuke.addBox(0.078, -0.02, 0.0, 0.010, 0.094, 0.046, 0.92, 0.72, 0.12, 0.2);
+  // Recessed dark button collar
+  nuke.addBox(0, 0.01, 0.046, 0.046, 0.046, 0.010, 0.08, 0.09, 0.12);
+  // Big glowing red launch button protruding toward user (+Z / up)
+  nuke.addBox(0, 0.01, 0.062, 0.034, 0.034, 0.018, 1.0, 0.14, 0.10, 1.15);
+  // Top telemetry antenna + amber armed LED strip
+  nuke.addBox(0.042, 0.125, -0.01, 0.007, 0.065, 0.007, 0.42, 0.46, 0.54);
+  nuke.addBox(0.042, 0.195, -0.01, 0.012, 0.012, 0.012, 1.0, 0.32, 0.12, 1.1);
+  nuke.addBox(-0.026, 0.078, 0.044, 0.024, 0.009, 0.005, 1.0, 0.68, 0.14, 0.95);
+
   return {
     sword: sword.build(device),
     shotgun: shotgun.build(device),
@@ -206,5 +234,7 @@ export function createWeaponMeshes(device: GPUDevice): Partial<Record<WeaponId, 
     guitar: guitar.build(device),
     phone: phone.build(device),
     lantern: lantern.build(device),
+    pickaxe: pickaxe.build(device),
+    nuke: nuke.build(device),
   };
 }
