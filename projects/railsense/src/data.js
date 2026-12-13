@@ -106,6 +106,16 @@ export function parseDataset({
   };
 }
 
+/**
+ * Fetch one dataset file and read its body as `kind` ('json' or 'arrayBuffer').
+ * Throws on an HTTP error, so a missing binary is never parsed as a 404 page.
+ */
+async function fetchDataFile(url, kind) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url} returned HTTP ${res.status}`);
+  return res[kind]();
+}
+
 /** Fetch all dataset files from `baseUrl` in the browser. */
 export async function loadDataset(baseUrl = './data') {
   const [
@@ -119,15 +129,15 @@ export async function loadDataset(baseUrl = './data') {
     homeMinBuf,
     homeXferBuf,
   ] = await Promise.all([
-    fetch(`${baseUrl}/stations.json`).then((r) => r.json()),
-    fetch(`${baseUrl}/shapes.json`).then((r) => r.json()),
-    fetch(`${baseUrl}/meta.json`).then((r) => r.json()),
-    fetch(`${baseUrl}/out_min.u16`).then((r) => r.arrayBuffer()),
-    fetch(`${baseUrl}/out_xfer.u8`).then((r) => r.arrayBuffer()),
-    fetch(`${baseUrl}/out_routes.u16`).then((r) => r.arrayBuffer()),
-    fetch(`${baseUrl}/out_routes_idx.u32`).then((r) => r.arrayBuffer()),
-    fetch(`${baseUrl}/home_min.u16`).then((r) => r.arrayBuffer()),
-    fetch(`${baseUrl}/home_xfer.u8`).then((r) => r.arrayBuffer()),
+    fetchDataFile(`${baseUrl}/stations.json`, 'json'),
+    fetchDataFile(`${baseUrl}/shapes.json`, 'json'),
+    fetchDataFile(`${baseUrl}/meta.json`, 'json'),
+    fetchDataFile(`${baseUrl}/out_min.u16`, 'arrayBuffer'),
+    fetchDataFile(`${baseUrl}/out_xfer.u8`, 'arrayBuffer'),
+    fetchDataFile(`${baseUrl}/out_routes.u16`, 'arrayBuffer'),
+    fetchDataFile(`${baseUrl}/out_routes_idx.u32`, 'arrayBuffer'),
+    fetchDataFile(`${baseUrl}/home_min.u16`, 'arrayBuffer'),
+    fetchDataFile(`${baseUrl}/home_xfer.u8`, 'arrayBuffer'),
   ]);
 
   return parseDataset({
