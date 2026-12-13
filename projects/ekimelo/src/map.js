@@ -22,8 +22,9 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-// Real JR East line colors (muted at draw time so the monochrome theme still leads)
-const LINE_COLORS = { JY: '#80c342', JC: '#f15a22', JB: '#ffd400', JK: '#00b2e5' };
+// Real JR East line colors — calibrated slightly deeper on warm daytime drafting paper
+const LINE_COLORS_NIGHT = { JY: '#80c342', JC: '#f15a22', JB: '#ffd400', JK: '#00b2e5' };
+const LINE_COLORS_DAY = { JY: '#5e9e28', JC: '#d94816', JB: '#c79a00', JK: '#008bb8' };
 
 /**
  * Decode a Google-encoded polyline string (precision 5) into [{lng, lat}].
@@ -121,6 +122,7 @@ export class TokyoRailMap {
     this.playingId = null;
     this.eraId = '1998';
     this.trainMarker = null;
+    this.atmosphere = null;
 
     // Camera state (world viewBox center & zoom factor)
     this.cam = { cx: -60, cy: 10, zoom: 1.0 };
@@ -244,22 +246,33 @@ export class TokyoRailMap {
       }, contextG);
     }
 
-    // 2. Secondary JR lines (Keihin-Tohoku JK, Chuo-Sobu JB, Chuo Rapid JC), tinted with their real colors
+    // 2. Secondary JR lines (Keihin-Tohoku JK, Chuo-Sobu JB, Chuo Rapid JC) with crisp under-casing
     const primary = this.railData?.primary || {};
     this.linePaths = {};
+    this.lineCasings = {};
+    const palette = this.atmosphere?.isLightTheme ? LINE_COLORS_DAY : LINE_COLORS_NIGHT;
     const jrSecondaryG = el('g', { class: 'layer-jr-secondary' }, worldG);
     for (const [code, width] of [['JK', 1.8], ['JB', 1.9], ['JC', 2.2]]) {
       const segs = primary[code] || [];
       const d = segs.map((enc) => polylineToSvgPath(enc, precision)).filter(Boolean).join(' ');
       if (d) {
+        this.lineCasings[code] = el('path', {
+          d,
+          fill: 'none',
+          stroke: 'var(--map-rail-casing)',
+          'stroke-width': width + 2.0,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+          opacity: 0.72,
+        }, jrSecondaryG);
         this.linePaths[code] = el('path', {
           d,
           fill: 'none',
-          stroke: LINE_COLORS[code],
+          stroke: palette[code],
           'stroke-width': width,
           'stroke-linecap': 'round',
           'stroke-linejoin': 'round',
-          opacity: 0.5,
+          opacity: 0.55,
         }, jrSecondaryG);
       }
     }
@@ -268,14 +281,23 @@ export class TokyoRailMap {
     const jyG = el('g', { class: 'layer-yamanote' }, worldG);
     const jyD = (primary.JY || []).map((enc) => polylineToSvgPath(enc, precision)).filter(Boolean).join(' ');
     if (jyD) {
+      this.lineCasings.JY = el('path', {
+        d: jyD,
+        fill: 'none',
+        stroke: 'var(--map-rail-casing)',
+        'stroke-width': 4.8,
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+        opacity: 0.82,
+      }, jyG);
       this.linePaths.JY = el('path', {
         d: jyD,
         fill: 'none',
-        stroke: LINE_COLORS.JY,
+        stroke: palette.JY,
         'stroke-width': 2.6,
         'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
-        opacity: 0.6,
+        opacity: 0.68,
       }, jyG);
     }
 
@@ -345,15 +367,15 @@ export class TokyoRailMap {
 
       const outer = el('circle', {
         r: s.major ? 5.6 : 3.9,
-        fill: '#0b0b0a',
-        stroke: s.major ? 'rgba(226, 223, 214, 0.82)' : 'rgba(226, 223, 214, 0.48)',
+        fill: 'var(--map-station-fill)',
+        stroke: s.major ? 'var(--map-station-ring-major)' : 'var(--map-station-ring)',
         'stroke-width': s.major ? 1.8 : 1.3,
         class: 'station-ring',
       }, g);
 
       const dot = el('circle', {
         r: s.major ? 2.4 : 1.7,
-        fill: 'rgba(226, 223, 214, 0.55)',
+        fill: 'var(--muted)',
         class: 'station-dot',
       }, g);
 
@@ -538,13 +560,28 @@ export class TokyoRailMap {
     this.trainMarker.setAttribute('transform', `translate(${pos.x.toFixed(1)}, ${pos.y.toFixed(1)})`);
   }
 
+  setAtmosphere(atmo) {
+    this.atmosphere = atmo;
+    this.updateVisualState();
+  }
+
   updateVisualState() {
-    // Lines serving the selected station stay bright; the others recede
+    const isDay = Boolean(this.atmosphere?.isLightTheme);
+    const palette = isDay ? LINE_COLORS_DAY : LINE_COLORS_NIGHT;
     const activeLines = new Set(this.stationNodes.get(this.selectedId)?.station.lines || []);
     for (const [code, path] of Object.entries(this.linePaths || {})) {
-      const base = code === 'JY' ? 0.6 : 0.5;
-      path.setAttribute('opacity', activeLines.has(code) ? 0.95 : base * 0.55);
+      const base = code === 'JY' ? (isDay ? 0.82 : 0.65) : (isDay ? 0.72 : 0.52);
+      path.setAttribute('stroke', palette[code]);
+      path.setAttribute('opacity', activeLines.has(code) ? 0.96 : base * 0.62);
     }
+
+    const fgColor = 'var(--fg)';
+    const ledColor = 'var(--led)';
+    const ringMinor = 'var(--map-station-ring)';
+    const ringMajor = 'var(--map-station-ring-major)';
+    const dotLocal = isDay ? 'rgba(33, 32, 29, 0.78)' : 'rgba(226, 223, 214, 0.78)';
+    const dotIdle = isDay ? 'rgba(95, 92, 84, 0.58)' : 'rgba(120, 117, 110, 0.58)';
+    const haloSel = isDay ? 'rgba(33, 32, 29, 0.42)' : 'rgba(226, 223, 214, 0.5)';
 
     for (const [id, item] of this.stationNodes.entries()) {
       const entry = getStationEntryForEra(item.station, this.eraId);
@@ -555,22 +592,19 @@ export class TokyoRailMap {
       item.g.classList.toggle('is-playing', isPlaying);
 
       if (isPlaying) {
-        item.dot.setAttribute('fill', '#c94436');
-        item.outer.setAttribute('stroke', '#e2dfd6');
-        item.ringHalo.setAttribute('stroke', '#c94436');
+        item.dot.setAttribute('fill', ledColor);
+        item.outer.setAttribute('stroke', fgColor);
+        item.ringHalo.setAttribute('stroke', ledColor);
         item.ringHalo.setAttribute('opacity', '0.95');
       } else if (isSelected) {
-        item.dot.setAttribute('fill', '#e2dfd6');
-        item.outer.setAttribute('stroke', '#e2dfd6');
-        item.ringHalo.setAttribute('stroke', 'rgba(226, 223, 214, 0.5)');
+        item.dot.setAttribute('fill', fgColor);
+        item.outer.setAttribute('stroke', fgColor);
+        item.ringHalo.setAttribute('stroke', haloSel);
         item.ringHalo.setAttribute('opacity', '0.85');
       } else {
         const isLocalOrBell = entry?.status === 'local' || entry?.status === 'bell';
-        item.dot.setAttribute('fill', isLocalOrBell ? 'rgba(226, 223, 214, 0.78)' : 'rgba(120, 117, 110, 0.58)');
-        item.outer.setAttribute(
-          'stroke',
-          item.station.major ? 'rgba(226, 223, 214, 0.72)' : 'rgba(226, 223, 214, 0.42)'
-        );
+        item.dot.setAttribute('fill', isLocalOrBell ? dotLocal : dotIdle);
+        item.outer.setAttribute('stroke', item.station.major ? ringMajor : ringMinor);
         item.ringHalo.setAttribute('opacity', '0');
       }
 

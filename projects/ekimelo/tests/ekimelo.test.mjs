@@ -17,6 +17,12 @@ import {
   TOKYO_PARKS,
   GEO_LABELS,
 } from '../src/geography.js';
+import {
+  evaluateAtmosphere,
+  contrastRatio,
+  formatClockHour,
+  getServiceSchedule,
+} from '../src/atmosphere.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIDIS_DIR = path.resolve(__dirname, '..', 'midis');
@@ -151,4 +157,27 @@ test('Tokyo geography layer covers bay, islands, rivers, and parks with valid To
   const sumida = TOKYO_RIVERS.find((r) => r.id === 'sumida');
   assert.ok(sumida);
   assert.ok(sumida.coords[0][1] > sumida.coords[sumida.coords.length - 1][1]);
+});
+
+test('24h solar atmosphere maintains crisp contrast across all 96 quarter-hours and drives Tokyo schedule', () => {
+  for (let q = 0; q < 96; q++) {
+    const h = q * 0.25;
+    const atmo = evaluateAtmosphere(h);
+    const ratio = contrastRatio(atmo.rgb.fg, atmo.rgb.bg);
+    assert.ok(ratio >= 4.2, `Low fg/bg contrast ${ratio.toFixed(2)} at hour ${h}`);
+  }
+
+  assert.equal(evaluateAtmosphere(12.5).isLightTheme, true);
+  assert.equal(evaluateAtmosphere(23.0).isLightTheme, false);
+  assert.equal(formatClockHour(16.5), '16:30');
+  assert.equal(formatClockHour(0.05), '00:03');
+
+  // Tokyo rail service rhythm
+  assert.equal(getServiceSchedule(2.5).mode, 'overnight');
+  assert.equal(getServiceSchedule(2.5).jyCount, 0);
+  assert.equal(getServiceSchedule(8.25).mode, 'rush-am');
+  assert.ok(getServiceSchedule(8.25).jyCount >= 18);
+  assert.equal(getServiceSchedule(13.0).mode, 'daytime');
+  assert.equal(getServiceSchedule(18.5).mode, 'rush-pm');
+  assert.equal(getServiceSchedule(23.5).mode, 'last-train');
 });

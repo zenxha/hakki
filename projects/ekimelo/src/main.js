@@ -8,6 +8,14 @@ import { EkiMeloSynth, SYNTH_PRESETS, SYNTH_PRESETS_BY_ID } from './synth.js';
 import { encodeMidi, decodeMidi } from './midi.js';
 import { TokyoRailMap } from './map.js';
 import { MelodyVisualizer } from './visualizer.js';
+import {
+  getTokyoTimeParts,
+  formatClockHour,
+  evaluateAtmosphere,
+  getServiceSchedule,
+  applyAtmosphereToDocument,
+  TIME_PRESETS,
+} from './atmosphere.js';
 
 const DISPLAY_ERAS = ERAS.filter((e) => e.id !== 'all');
 const ERAS_BY_ID = Object.fromEntries(ERAS.map((e) => [e.id, e]));
@@ -57,6 +65,9 @@ const state = {
   catalogQuery: '',
   detailsOpen: false,
   loadSeq: 0,
+  lockedHour: null, // null = live Asia/Tokyo JST, number = locked decimal hour [0..24)
+  clockOpen: false,
+  atmosphere: null,
 };
 
 // DOM references
@@ -113,6 +124,14 @@ const detailsMetaEl = document.getElementById('details-meta');
 const detailsPlayBtn = document.getElementById('details-play-btn');
 const detailsPlayLabelEl = document.getElementById('details-play-label');
 const dropOverlay = document.getElementById('drop-overlay');
+const clockBtn = document.getElementById('clock-btn');
+const clockReadoutEl = document.getElementById('clock-readout');
+const clockPhaseEl = document.getElementById('clock-phase');
+const clockPopover = document.getElementById('clock-popover');
+const clockPopStatusEl = document.getElementById('clock-pop-status');
+const clockLiveBtn = document.getElementById('clock-live-btn');
+const timeScrubInput = document.getElementById('time-scrub');
+const clockPresetsEl = document.getElementById('clock-presets');
 
 const visualizer = new MelodyVisualizer(pianoRollCanvas, scopeCanvas, synth);
 
@@ -782,8 +801,128 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
+// === 24H TOKYO JST CLOCK & SOLAR ATMOSPHERE ===
+function getActiveDecimalHour() {
+  if (state.lockedHour !== null) return state.lockedHour;
+  return getTokyoTimeParts().decimalHour;
+}
+
+function syncAtmosphereAndClock() {
+  const hour = getActiveDecimalHour();
+  const atmo = evaluateAtmosphere(hour);
+  const sched = getServiceSchedule(hour);
+  state.atmosphere = atmo;
+
+  applyAtmosphereToDocument(atmo);
+  railMap.setAtmosphere(atmo);
+
+  const timeStr = formatClockHour(hour);
+  const isLocked = state.lockedHour !== null;
+  clockReadoutEl.textContent = `${timeStr} jst`;
+  clockPhaseEl.textContent = isLocked ? `${atmo.phase} · lock` : atmo.phase;
+  clockBtn.classList.toggle('is-locked', isLocked);
+  clockLiveBtn.classList.toggle('active', !isLocked);
+
+  const minuteVal = Math.round(((hour % 24) + 24) % 24 * 60) % 1440;
+  if (document.activeElement !== timeScrubInput) {
+    timeScrubInput.value = String(minuteVal);
+  }
+  clockPopStatusEl.textContent = `${isLocked ? 'locked' : 'tokyo live'} · ${sched.label}`;
+}
+
+function setLockedHour(hour) {
+  state.lockedHour = ((hour % 24) + 24) % 24;
+  syncAtmosphereAndClock();
+}
+
+function unlockClockLive() {
+  state.lockedHour = null;
+  syncAtmosphereAndClock();
+}
+
+function initClockControls() {
+  clockPresetsEl.innerHTML = '';
+  for (const preset of TIME_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'txt-btn';
+    btn.textContent = preset.label;
+    btn.addEventListener('click', () => setLockedHour(preset.hour));
+    clockPresetsEl.appendChild(btn);
+  }
+
+  let dragStartX = 0;
+  let dragStartHour = 0;
+  let didScrubDrag = false;
+
+  clockBtn.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    dragStartX = ev.clientX;
+    dragStartHour = getActiveDecimalHour();
+    didScrubDrag = false;
+
+    const onMove = (me) => {
+      const dx = me.clientX - dragStartX;
+      if (Math.abs(dx) > 4) {
+        didScrubDrag = true;
+        setLockedHour(dragStartHour + dx / 18);
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  });
+
+  clockBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (didScrubDrag) {
+      didScrubDrag = false;
+      return;
+    }
+    state.clockOpen = !state.clockOpen;
+    clockPopover.classList.toggle('hidden', !state.clockOpen);
+    clockBtn.setAttribute('aria-expanded', String(state.clockOpen));
+  });
+
+  clockBtn.addEventListener('dblclick', (ev) => {
+    ev.stopPropagation();
+    unlockClockLive();
+  });
+
+  clockPopover.addEventListener('click', (ev) => ev.stopPropagation());
+
+  document.addEventListener('click', () => {
+    if (!state.clockOpen) return;
+    state.clockOpen = false;
+    clockPopover.classList.add('hidden');
+    clockBtn.setAttribute('aria-expanded', 'false');
+  });
+
+  timeScrubInput.addEventListener('input', () => {
+    const mins = parseInt(timeScrubInput.value, 10) || 0;
+    setLockedHour(mins / 60);
+  });
+
+  clockLiveBtn.addEventListener('click', unlockClockLive);
+
+  const params = new URLSearchParams(window.location.search);
+  const paramHour = params.get('hour');
+  if (paramHour !== null && paramHour !== '' && !Number.isNaN(Number(paramHour))) {
+    state.lockedHour = ((Number(paramHour) % 24) + 24) % 24;
+  }
+
+  syncAtmosphereAndClock();
+  setInterval(() => {
+    if (state.lockedHour === null) syncAtmosphereAndClock();
+  }, 15000);
+}
+
 // Boot: fetch real MLIT Tokyo rail geometry and select Tokyo Station
 async function boot() {
+  initClockControls();
   archiveCountEl.textContent = String(MELODIES_LIST.length);
   populateSynthSelect();
   renderEraBar();
@@ -796,6 +935,7 @@ async function boot() {
   } catch {
     await railMap.load(null);
   }
+  railMap.setAtmosphere(state.atmosphere);
   railMap.setEra(state.eraId);
   selectStation('tokyo', false);
 }
