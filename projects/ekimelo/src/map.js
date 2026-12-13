@@ -69,79 +69,155 @@ function polylineToSvgPath(encoded, precision = 5, closed = false) {
 
 /**
  * Stitch MLIT rail track segments across station platform gaps (typically 50m–260m in N02-25)
- * into continuous polylines. Supports direction-aware bridging (`minCos`) for multi-line
- * context webs so parallel/crossing lines never jump onto perpendicular tracks.
+ * into continuous polylines in O(N log N) via spatial-grid endpoint bucketing + sorted-edge merge.
+ * Supports direction-aware bridging (`minCos`) for multi-line context webs so parallel/crossing
+ * lines never jump onto perpendicular tracks.
  */
 export function stitchRailSegments(encodedSegs, precision = 5, {
   maxGapWorld = 18,
   closeLoop = false,
   minCos = -1,
 } = {}) {
-  const chains = [];
+  const segs = [];
   for (const enc of encodedSegs || []) {
     const ll = decodePolyline(enc, precision);
     if (ll.length >= 2) {
-      chains.push(ll.map(([lng, lat]) => project(lng, lat)));
+      segs.push(ll.map(([lng, lat]) => project(lng, lat)));
+    }
+  }
+  const n = segs.length;
+  if (n <= 1) {
+    if (closeLoop && n === 1 && segs[0].length >= 4) {
+      const c = segs[0];
+      if (Math.hypot(c[0].x - c[c.length - 1].x, c[0].y - c[c.length - 1].y) <= maxGapWorld) {
+        c.push(c[0]);
+      }
+    }
+    return segs;
+  }
+
+  // Precompute endpoints and outward unit tangents for each segment end (0 = start, 1 = end)
+  const cellSize = Math.max(1, maxGapWorld);
+  const grid = new Map();
+  const ends = new Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const pts = segs[i];
+    const p0 = pts[0];
+    const p1 = pts[1];
+    const d0 = Math.hypot(p0.x - p1.x, p0.y - p1.y) || 1;
+    const pn = pts[pts.length - 1];
+    const pm = pts[pts.length - 2];
+    const d1 = Math.hypot(pn.x - pm.x, pn.y - pm.y) || 1;
+
+    const e0 = { id: i * 2, seg: i, side: 0, x: p0.x, y: p0.y, tx: (p0.x - p1.x) / d0, ty: (p0.y - p1.y) / d0 };
+    const e1 = { id: i * 2 + 1, seg: i, side: 1, x: pn.x, y: pn.y, tx: (pn.x - pm.x) / d1, ty: (pn.y - pm.y) / d1 };
+    ends[e0.id] = e0;
+    ends[e1.id] = e1;
+
+    for (const e of [e0, e1]) {
+      const gx = Math.floor(e.x / cellSize);
+      const gy = Math.floor(e.y / cellSize);
+      const key = `${gx},${gy}`;
+      let bucket = grid.get(key);
+      if (!bucket) {
+        bucket = [];
+        grid.set(key, bucket);
+      }
+      bucket.push(e);
     }
   }
 
-  const endTangent = (pts, atEnd) => {
-    const a = atEnd ? pts[pts.length - 2] : pts[1];
-    const b = atEnd ? pts[pts.length - 1] : pts[0];
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const len = Math.hypot(dx, dy) || 1;
-    return [dx / len, dy / len];
-  };
-
-  while (chains.length > 1) {
-    let best = null;
-    for (let i = 0; i < chains.length; i++) {
-      const c1 = chains[i];
-      const p1s = c1[0];
-      const p1e = c1[c1.length - 1];
-      for (let j = i + 1; j < chains.length; j++) {
-        const c2 = chains[j];
-        const p2s = c2[0];
-        const p2e = c2[c2.length - 1];
-        const candidates = [
-          [p1e, p2s, false, false],
-          [p1e, p2e, false, true],
-          [p1s, p2e, true, true],
-          [p1s, p2s, true, false],
-        ];
-        for (const [a, b, rev1, rev2] of candidates) {
+  // Collect all valid cross-segment candidate bridges within maxGapWorld once
+  const candidates = [];
+  const checkCos = minCos > -0.99;
+  for (const a of ends) {
+    const gx = Math.floor(a.x / cellSize);
+    const gy = Math.floor(a.y / cellSize);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = grid.get(`${gx + dx},${gy + dy}`);
+        if (!bucket) continue;
+        for (const b of bucket) {
+          if (b.id <= a.id || b.seg === a.seg) continue;
           const dist = Math.hypot(b.x - a.x, b.y - a.y);
-          if (dist > maxGapWorld || (best && dist >= best.dist)) continue;
-          if (minCos > -0.99 && dist > 0.35) {
-            // Check that outgoing tangent of chain 1 aligns with bridge & incoming tangent of chain 2
-            const t1 = endTangent(c1, !rev1);
-            const t2 = endTangent(c2, rev2); // points INTO chain 2? endTangent(atEnd=false) points outward from start, so negate
-            const in2 = [-t2[0], -t2[1]];
+          if (dist > maxGapWorld) continue;
+          if (checkCos && dist > 0.35) {
             const bx = (b.x - a.x) / dist;
             const by = (b.y - a.y) / dist;
-            const cos1 = t1[0] * bx + t1[1] * by;
-            const cos2 = bx * in2[0] + by * in2[1];
-            if (cos1 < minCos || cos2 < minCos) continue;
+            // a's outward tangent should point toward b; b's outward tangent should point toward a
+            const cosA = a.tx * bx + a.ty * by;
+            const cosB = b.tx * -bx + b.ty * -by;
+            if (cosA < minCos || cosB < minCos) continue;
           }
-          best = { dist, i, j, rev1, rev2 };
+          candidates.push({ dist, a: a.id, b: b.id });
         }
       }
     }
-    if (!best) break;
-    const a = best.rev1 ? chains[best.i].slice().reverse() : chains[best.i];
-    const b = best.rev2 ? chains[best.j].slice().reverse() : chains[best.j];
-    chains[best.i] = best.dist < 0.2 ? a.concat(b.slice(1)) : a.concat(b);
-    chains.splice(best.j, 1);
   }
 
-  if (closeLoop) {
-    for (const c of chains) {
-      if (c.length >= 4) {
-        const d = Math.hypot(c[0].x - c[c.length - 1].x, c[0].y - c[c.length - 1].y);
-        if (d <= maxGapWorld) c.push(c[0]);
+  candidates.sort((u, v) => u.dist - v.dist);
+
+  // Greedily link shortest unused endpoints without closing premature internal loops
+  const link = new Int32Array(n * 2).fill(-1);
+  const comp = new Int32Array(n);
+  for (let i = 0; i < n; i++) comp[i] = i;
+  const find = (x) => {
+    while (comp[x] !== x) {
+      comp[x] = comp[comp[x]];
+      x = comp[x];
+    }
+    return x;
+  };
+
+  for (const c of candidates) {
+    if (link[c.a] !== -1 || link[c.b] !== -1) continue;
+    const ra = find(c.a >> 1);
+    const rb = find(c.b >> 1);
+    if (ra === rb) continue;
+    link[c.a] = c.b;
+    link[c.b] = c.a;
+    comp[ra] = rb;
+  }
+
+  // Reconstruct continuous polylines starting from unlinked endpoints
+  const visited = new Uint8Array(n);
+  const chains = [];
+
+  const traceFrom = (startEndId) => {
+    const out = [];
+    let curEnd = startEndId;
+    while (curEnd !== -1) {
+      const sIdx = curEnd >> 1;
+      if (visited[sIdx]) break;
+      visited[sIdx] = 1;
+      const pts = segs[sIdx];
+      const forward = (curEnd & 1) === 0;
+      const ordered = forward ? pts : pts.slice().reverse();
+      if (out.length > 0) {
+        const prev = out[out.length - 1];
+        const skipFirst = Math.hypot(prev.x - ordered[0].x, prev.y - ordered[0].y) < 0.2;
+        for (let k = skipFirst ? 1 : 0; k < ordered.length; k++) out.push(ordered[k]);
+      } else {
+        for (let k = 0; k < ordered.length; k++) out.push(ordered[k]);
+      }
+      const exitEnd = forward ? (sIdx * 2 + 1) : (sIdx * 2);
+      curEnd = link[exitEnd];
+    }
+    if (closeLoop && out.length >= 4) {
+      if (Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= maxGapWorld) {
+        out.push(out[0]);
       }
     }
+    return out;
+  };
+
+  for (let i = 0; i < n; i++) {
+    if (visited[i]) continue;
+    if (link[i * 2] === -1) chains.push(traceFrom(i * 2));
+    else if (link[i * 2 + 1] === -1) chains.push(traceFrom(i * 2 + 1));
+  }
+  for (let i = 0; i < n; i++) {
+    if (!visited[i]) chains.push(traceFrom(i * 2));
   }
   return chains;
 }
@@ -275,13 +351,17 @@ export class TokyoRailMap {
     if (geo && Array.isArray(geo.water) && geo.water.length > 0) {
       const gPrec = geo.precision ?? 5;
 
-      // Parks & urban green grounds (rendered underneath water so palace moats & ponds sit cleanly on top)
+      // Parks & urban green grounds (batched into 1 SVG path via consistent CW nonzero winding)
       const parksG = el('g', { class: 'geo-parks' }, geoG);
+      const parkFillParts = [];
       for (const rings of geo.parks || []) {
-        const d = rings.map((enc) => polylineToSvgPath(enc, gPrec, true)).filter(Boolean).join(' ');
-        if (d) {
-          el('path', { d, class: 'geo-osm-park', 'fill-rule': 'evenodd' }, parksG);
+        for (const enc of rings) {
+          const seg = polylineToSvgPath(enc, gPrec, true);
+          if (seg) parkFillParts.push(seg);
         }
+      }
+      if (parkFillParts.length) {
+        el('path', { d: parkFillParts.join(' '), class: 'geo-osm-park', 'fill-rule': 'nonzero' }, parksG);
       }
       const parkEdgeD = (geo.parkOutlines || [])
         .map((enc) => polylineToSvgPath(enc, gPrec, false))
@@ -291,13 +371,17 @@ export class TokyoRailMap {
         el('path', { d: parkEdgeD, class: 'geo-osm-park-edge' }, parksG);
       }
 
-      // Tokyo Bay (with exact reclaimed islands punched out via evenodd), Rivers, Canals & Moats
+      // Tokyo Bay (CW outer + CCW island holes batched into 1 SVG path), Rivers, Canals & Moats
       const waterG = el('g', { class: 'geo-water' }, geoG);
+      const waterFillParts = [];
       for (const rings of geo.water) {
-        const d = rings.map((enc) => polylineToSvgPath(enc, gPrec, true)).filter(Boolean).join(' ');
-        if (d) {
-          el('path', { d, class: 'geo-osm-water', 'fill-rule': 'evenodd' }, waterG);
+        for (const enc of rings) {
+          const seg = polylineToSvgPath(enc, gPrec, true);
+          if (seg) waterFillParts.push(seg);
         }
+      }
+      if (waterFillParts.length) {
+        el('path', { d: waterFillParts.join(' '), class: 'geo-osm-water', 'fill-rule': 'nonzero' }, waterG);
       }
       const shoreD = (geo.waterShores || [])
         .map((enc) => polylineToSvgPath(enc, gPrec, false))
