@@ -5,6 +5,9 @@ export interface SpatialAudioOptions {
   refDistance?: number;
   maxDistance?: number;
   rolloffFactor?: number;
+  /** When false, sounds beyond `maxDistance` remain spatialized & muffled at a floor gain instead of culling. */
+  cullOutsideMaxDist?: boolean;
+  minGainFloor?: number;
 }
 
 export function getCreatureAcousticRange(
@@ -84,24 +87,30 @@ class BioSynthEngine {
     uy = 1,
     uz = 0,
   ): void {
+    if (
+      !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) ||
+      !Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz) ||
+      !Number.isFinite(ux) || !Number.isFinite(uy) || !Number.isFinite(uz)
+    ) {
+      return;
+    }
     this.listenerPos[0] = x;
     this.listenerPos[1] = y;
     this.listenerPos[2] = z;
     const ctx = this.ctx;
-    if (!ctx) return;
+    if (!ctx || ctx.state !== 'running') return;
     const listener = ctx.listener;
     if (!listener) return;
-    const t = ctx.currentTime;
     if (listener.positionX) {
-      listener.positionX.setValueAtTime(x, t);
-      listener.positionY.setValueAtTime(y, t);
-      listener.positionZ.setValueAtTime(z, t);
-      listener.forwardX.setValueAtTime(fx, t);
-      listener.forwardY.setValueAtTime(fy, t);
-      listener.forwardZ.setValueAtTime(fz, t);
-      listener.upX.setValueAtTime(ux, t);
-      listener.upY.setValueAtTime(uy, t);
-      listener.upZ.setValueAtTime(uz, t);
+      listener.positionX.value = x;
+      listener.positionY.value = y;
+      listener.positionZ.value = z;
+      listener.forwardX.value = fx;
+      listener.forwardY.value = fy;
+      listener.forwardZ.value = fz;
+      listener.upX.value = ux;
+      listener.upY.value = uy;
+      listener.upZ.value = uz;
     } else {
       const legacy = listener as unknown as {
         setPosition?: (px: number, py: number, pz: number) => void;
@@ -118,35 +127,66 @@ class BioSynthEngine {
   /**
    * Creates a 3D HRTF-panned output bus for a world-space sound, or returns `null` if out of hearing range.
    * Applies distance fade near `maxDistance` and realistic low-pass muffling underwater / across water surface.
+   * Callers should attach `cleanup` to the `onended` handler of the longest-running source node.
    */
   private createSpatialOut(
     spatial?: SpatialAudioOptions,
-  ): { dest: AudioNode; gainScale: number } | null {
+  ): { dest: AudioNode; gainScale: number; cleanup: () => void } | null {
     const ctx = this.ctx;
     if (!ctx) return null;
-    if (!spatial) return { dest: this.out, gainScale: 1.0 };
+    const noop = () => {};
+    if (!spatial) return { dest: this.out, gainScale: 1.0, cleanup: noop };
 
     const [sx, sy, sz] = spatial.pos;
     const [lx, ly, lz] = this.listenerPos;
-    const dist = Math.hypot(sx - lx, sy - ly, sz - lz);
-    const maxDist = spatial.maxDistance ?? 60;
-    if (dist > maxDist) return null;
+    if (
+      !Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz) ||
+      !Number.isFinite(lx) || !Number.isFinite(ly) || !Number.isFinite(lz)
+    ) {
+      return null;
+    }
 
+    const dx = sx - lx;
+    const dy = sy - ly;
+    const dz = sz - lz;
+    const dist = Math.hypot(dx, dy, dz);
+    if (!Number.isFinite(dist)) return null;
+
+    const maxDist = Math.max(1, Number.isFinite(spatial.maxDistance) ? (spatial.maxDistance as number) : 60);
+    const cull = spatial.cullOutsideMaxDist !== false;
+    if (cull && dist > maxDist) return null;
+
+    const floorGain = Math.max(0.001, spatial.minGainFloor ?? 0.001);
     const fadeStart = maxDist * 0.72;
-    const edgeFade = dist > fadeStart ? Math.max(0.001, 1 - (dist - fadeStart) / Math.max(1, maxDist - fadeStart)) : 1.0;
+    const clampedDist = Math.min(dist, maxDist);
+    const edgeFade =
+      clampedDist > fadeStart
+        ? Math.max(floorGain, 1 - (clampedDist - fadeStart) / Math.max(1, maxDist - fadeStart))
+        : 1.0;
+
+    // For non-culled distant global events, clamp panner distance so direction & muffling stay intact smoothly
+    let px = sx;
+    let py = sy;
+    let pz = sz;
+    if (!cull && dist > maxDist && dist > 0.001) {
+      const s = maxDist / dist;
+      px = lx + dx * s;
+      py = ly + dy * s;
+      pz = lz + dz * s;
+    }
 
     const panner = ctx.createPanner();
     panner.panningModel = 'HRTF';
     panner.distanceModel = 'inverse';
-    panner.refDistance = spatial.refDistance ?? 6;
+    panner.refDistance = Math.max(0.1, Number.isFinite(spatial.refDistance) ? (spatial.refDistance as number) : 6);
     panner.maxDistance = maxDist;
-    panner.rolloffFactor = spatial.rolloffFactor ?? 1.1;
+    panner.rolloffFactor = Math.max(0, Number.isFinite(spatial.rolloffFactor) ? (spatial.rolloffFactor as number) : 1.1);
     if (panner.positionX) {
-      panner.positionX.setValueAtTime(sx, ctx.currentTime);
-      panner.positionY.setValueAtTime(sy, ctx.currentTime);
-      panner.positionZ.setValueAtTime(sz, ctx.currentTime);
+      panner.positionX.setValueAtTime(px, ctx.currentTime);
+      panner.positionY.setValueAtTime(py, ctx.currentTime);
+      panner.positionZ.setValueAtTime(pz, ctx.currentTime);
     } else {
-      (panner as unknown as { setPosition?: (x: number, y: number, z: number) => void }).setPosition?.(sx, sy, sz);
+      (panner as unknown as { setPosition?: (x: number, y: number, z: number) => void }).setPosition?.(px, py, pz);
     }
     panner.connect(this.out);
 
@@ -159,10 +199,25 @@ class BioSynthEngine {
       const crossingSurface = listenerUw !== soundUw;
       muffle.frequency.setValueAtTime(crossingSurface ? 520 : 1250, ctx.currentTime);
       muffle.connect(panner);
-      return { dest: muffle, gainScale: edgeFade * (crossingSurface ? 0.58 : 0.92) };
+      const cleanup = () => {
+        try {
+          muffle.disconnect();
+          panner.disconnect();
+        } catch {
+          // Already disconnected
+        }
+      };
+      return { dest: muffle, gainScale: edgeFade * (crossingSurface ? 0.58 : 0.92), cleanup };
     }
 
-    return { dest: panner, gainScale: edgeFade };
+    const cleanup = () => {
+      try {
+        panner.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    };
+    return { dest: panner, gainScale: edgeFade, cleanup };
   }
 
   isMuted(): boolean {
@@ -231,6 +286,9 @@ class BioSynthEngine {
       osc.connect(filter).connect(gain).connect(dest);
       osc.start(start);
       osc.stop(end + 0.01);
+      if (i === vocal.chirps - 1) {
+        osc.onended = routed.cleanup;
+      }
 
       // Optional noise channel layer
       if (this.noiseBuffer && vocal.noiseMix > 0.05) {
@@ -411,6 +469,7 @@ class BioSynthEngine {
     sub.connect(sGain).connect(dest);
     sub.start(now);
     sub.stop(now + 0.6);
+    sub.onended = routed.cleanup;
 
     if (this.noiseBuffer) {
       const n = ctx.createBufferSource();
@@ -450,6 +509,7 @@ class BioSynthEngine {
     osc.connect(gain).connect(dest);
     osc.start(now);
     osc.stop(now + 0.11);
+    osc.onended = routed.cleanup;
   }
 
   playWaterSplash(entering: boolean, pos?: [number, number, number]): void {
@@ -476,6 +536,7 @@ class BioSynthEngine {
     n.connect(filter).connect(ng).connect(dest);
     n.start(now);
     n.stop(now + 0.3);
+    n.onended = routed.cleanup;
   }
 
   playGrappleFire(latched: boolean, pos?: [number, number, number]): void {
@@ -527,6 +588,7 @@ class BioSynthEngine {
       snap.connect(sGain).connect(latchDest);
       snap.start(now + 0.055);
       snap.stop(now + 0.15);
+      snap.onended = routed.cleanup;
     }
   }
 
@@ -782,6 +844,9 @@ class BioSynthEngine {
       osc.connect(gain).connect(dest);
       osc.start(now);
       osc.stop(now + 0.18 + i * 0.03);
+      if (spatial && i === ratios.length - 1) {
+        osc.onended = spatial.cleanup;
+      }
     }
   }
 
@@ -810,6 +875,9 @@ class BioSynthEngine {
       osc.connect(gain).connect(dest);
       osc.start(t0);
       osc.stop(t0 + 0.32);
+      if (spatial && i === notes.length - 1) {
+        osc.onended = spatial.cleanup;
+      }
     }
     if (this.noiseBuffer) {
       const src = ctx.createBufferSource();
@@ -876,23 +944,32 @@ class BioSynthEngine {
     this.unlock();
     const ctx = this.ctx;
     if (!ctx) return;
-    const spatial = this.createSpatialOut({ pos, refDistance: 24, maxDistance: 240, rolloffFactor: 0.7 });
+    const dur = Math.max(0.2, Number.isFinite(duration) ? duration : 2.0);
+    const spatial = this.createSpatialOut({
+      pos,
+      refDistance: 28,
+      maxDistance: 280,
+      rolloffFactor: 0.6,
+      cullOutsideMaxDist: false,
+      minGainFloor: 0.35,
+    });
     const dest = spatial ? spatial.dest : this.out;
-    const scale = spatial ? spatial.gainScale : 0.7;
+    const scale = spatial ? spatial.gainScale : 0.35;
     const now = ctx.currentTime;
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(1480, now);
-    osc.frequency.exponentialRampToValueAtTime(260, now + duration);
+    osc.frequency.exponentialRampToValueAtTime(260, now + dur);
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.16 * scale, now + 0.35);
-    gain.gain.linearRampToValueAtTime(0.24 * scale, now + duration - 0.08);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    gain.gain.linearRampToValueAtTime(0.16 * scale, now + Math.min(0.35, dur * 0.35));
+    gain.gain.linearRampToValueAtTime(0.24 * scale, now + Math.max(0.1, dur - 0.08));
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     osc.connect(gain).connect(dest);
     osc.start(now);
-    osc.stop(now + duration + 0.04);
+    osc.stop(now + dur + 0.04);
+    if (spatial) osc.onended = spatial.cleanup;
   }
 
   playNukeExplosion(pos: [number, number, number], intensity = 1.0): void {
@@ -900,10 +977,18 @@ class BioSynthEngine {
     this.unlock();
     const ctx = this.ctx;
     if (!ctx) return;
-    const spatial = this.createSpatialOut({ pos, refDistance: 36 * intensity, maxDistance: 320 * intensity, rolloffFactor: 0.55 });
+    const clampedIntensity = Number.isFinite(intensity) ? Math.min(1.85, Math.max(0.75, intensity)) : 1.0;
+    const spatial = this.createSpatialOut({
+      pos,
+      refDistance: 36 * clampedIntensity,
+      maxDistance: 340 * clampedIntensity,
+      rolloffFactor: 0.55,
+      cullOutsideMaxDist: false,
+      minGainFloor: 0.45,
+    });
     const dest = spatial ? spatial.dest : this.out;
-    const scale = (spatial ? Math.max(0.35, spatial.gainScale) : 0.6) * Math.min(1.45, Math.max(0.75, intensity));
-    const tailScale = Math.min(1.85, Math.max(0.75, intensity));
+    const scale = (spatial ? spatial.gainScale : 0.45) * Math.min(1.45, clampedIntensity);
+    const tailScale = clampedIntensity;
     const now = ctx.currentTime;
 
     // Massive seismic sub-bass drop
@@ -949,6 +1034,9 @@ class BioSynthEngine {
       src.connect(lp).connect(ng).connect(dest);
       src.start(now);
       src.stop(now + 2.9 * tailScale);
+      if (spatial) src.onended = spatial.cleanup;
+    } else if (spatial) {
+      sub.onended = spatial.cleanup;
     }
   }
 }
