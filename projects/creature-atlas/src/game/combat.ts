@@ -152,7 +152,7 @@ export const WEAPONS: WeaponDef[] = [
   },
   {
     id: 'phone',
-    slot: 7,
+    slot: -1,
     name: 'Phone',
     cooldown: 0.16,
     accent: '#38bdf8',
@@ -335,6 +335,7 @@ export class CombatManager {
   nukeFlash = 0;
   nukeSkyDarken = 0;
   private nukeSkyDecay = 0.12;
+  private nukeTrailAccum = 0;
   impactFrameTimer = 0;
   impactFrameTotal = 0;
   buttonPressAnim = 0;
@@ -356,18 +357,11 @@ export class CombatManager {
     worldSeed: number,
   ): { x: number; y: number; z: number } | null {
     const tHit = raycastTerrain(origin, dir, 185, worldSeed);
-    const treeCols = getActiveTreeColliders(origin[0], origin[2], worldSeed);
-    const fHit = raycastTrees(treeCols, origin, dir, tHit ? tHit.dist : 185, 0.25);
-    const hit =
-      tHit && (!fHit || tHit.dist <= fHit.dist)
-        ? { x: tHit.x, y: tHit.y, z: tHit.z }
-        : fHit
-          ? { x: fHit.x, y: fHit.y, z: fHit.z }
-          : null;
-    if (!hit) {
+    if (!tHit) {
       bioSynth.playNukeBeep(true);
       return null;
     }
+    const hit = { x: tHit.x, y: tHit.y, z: tHit.z };
     this.nukeTarget = hit;
     this.buttonPressAnim = 0.65;
     this.cooldownTimer = 0.18;
@@ -387,20 +381,24 @@ export class CombatManager {
     const tgt = this.nukeTarget;
     const tierDef = this.getCurrentNukeTier();
     const startY = tgt.y + tierDef.dropHeight;
+    const v0 = 24 + tierDef.tier * 2;
+    const g = 42.0 + tierDef.tier * 4.5;
+    const fallTime = (-v0 + Math.sqrt(v0 * v0 + 2 * g * tierDef.dropHeight)) / g;
     this.nukeTarget = null;
+    this.nukeTrailAccum = 0;
     this.nukeDrop = {
       x: tgt.x,
       y: startY,
       z: tgt.z,
       targetY: tgt.y,
       startY,
-      vy: -24 - tierDef.tier * 2,
+      vy: -v0,
       tierIdx: this.nukeTierIdx,
     };
     this.buttonPressAnim = 1.0;
     this.cooldownTimer = 0.45;
     bioSynth.playNukeConfirm();
-    bioSynth.playNukeWhistle([tgt.x, tgt.y + 40, tgt.z], 1.85 + tierDef.tier * 0.25);
+    bioSynth.playNukeWhistle([tgt.x, tgt.y + 40, tgt.z], fallTime);
     return true;
   }
 
@@ -425,6 +423,7 @@ export class CombatManager {
       rimHeight: tierDef.rimHeight,
     };
     onNukeDetonate?.(crater);
+    sim.invalidateHabitatSurvey();
 
     bioSynth.playNukeExplosion([x, y, z], 0.72 + tierDef.tier * 0.26);
     sim.flushNearbyPerchers(x, y, z, 110 + tierDef.tier * 35, time);
@@ -438,8 +437,12 @@ export class CombatManager {
     // Impact frames + brief hitstop + intense nuclear flash + lingering darkened ash sky
     this.impactFrameTimer = tierDef.impactDuration;
     this.impactFrameTotal = tierDef.impactDuration;
-    this.nukeSkyDarken = Math.max(this.nukeSkyDarken, tierDef.skyDarkenPeak);
-    this.nukeSkyDecay = tierDef.skyDarkenDecay;
+    if (tierDef.skyDarkenPeak >= this.nukeSkyDarken) {
+      this.nukeSkyDarken = tierDef.skyDarkenPeak;
+      this.nukeSkyDecay = tierDef.skyDarkenDecay;
+    } else {
+      this.nukeSkyDecay = Math.min(this.nukeSkyDecay, tierDef.skyDarkenDecay);
+    }
     this.nukeFlash = Math.max(
       this.nukeFlash,
       Math.max(0.32 + tierDef.tier * 0.12, 1.15 - pDist / (160 + tierDef.tier * 45)),
@@ -454,28 +457,7 @@ export class CombatManager {
       onPlayerImpulse(pDx * invD * push, 8.0 + falloff * (12.0 + tierDef.tier * 5.0), pDz * invD * push);
     }
 
-    // Massive blast damage obliterating fauna in range & hurling gargantuans
-    const blastRadius = tierDef.blastRadius;
-    for (const c of sim.creatures) {
-      if (c.dead) continue;
-      const dx = c.x - x;
-      const dy = c.y - y;
-      const dz = c.z - z;
-      const dist = Math.hypot(dx, dy, dz);
-      const effDist = Math.max(0, dist - c.genome.size * 0.7);
-      if (effDist > blastRadius) continue;
-      const falloff = 1 - effDist / blastRadius;
-      const invD = 1 / Math.max(0.5, dist);
-      const impulseMag = 20 + falloff * (28 + tierDef.tier * 12);
-      sim.damageCreature(
-        c.uid,
-        tierDef.maxDamage * (0.2 + 0.8 * falloff),
-        [dx * invD * impulseMag, 10.0 + falloff * (16.0 + tierDef.tier * 6.0), dz * invD * impulseMag],
-        time,
-      );
-      this.spawnBioSplatter(c.x, c.y, c.z, [1.0, 0.48, 0.14], 8);
-    }
-
+    // Push signature nuclear VFX BEFORE bio-splatter so they always fit within MAX_FX_INSTANCES (256)
     const cs = tierDef.cloudScale;
     // 1. Blinding white-hot core flash
     this.fx.push({
@@ -589,6 +571,33 @@ export class CombatManager {
         pitch: 0,
         shapeKind: 0,
       });
+    }
+
+    // Massive blast damage obliterating fauna in range & hurling gargantuans (cap splatter budget)
+    const blastRadius = tierDef.blastRadius;
+    let splatterBudget = 64;
+    for (const c of sim.creatures) {
+      if (c.dead) continue;
+      const dx = c.x - x;
+      const dy = c.y - y;
+      const dz = c.z - z;
+      const dist = Math.hypot(dx, dy, dz);
+      const effDist = Math.max(0, dist - c.genome.size * 0.7);
+      if (effDist > blastRadius) continue;
+      const falloff = 1 - effDist / blastRadius;
+      const invD = 1 / Math.max(0.5, dist);
+      const impulseMag = 20 + falloff * (28 + tierDef.tier * 12);
+      sim.damageCreature(
+        c.uid,
+        tierDef.maxDamage * (0.2 + 0.8 * falloff),
+        [dx * invD * impulseMag, 10.0 + falloff * (16.0 + tierDef.tier * 6.0), dz * invD * impulseMag],
+        time,
+      );
+      if (splatterBudget > 0) {
+        const count = Math.min(6, splatterBudget);
+        this.spawnBioSplatter(c.x, c.y, c.z, [1.0, 0.48, 0.14], count);
+        splatterBudget -= count;
+      }
     }
   }
 
@@ -1151,7 +1160,9 @@ export class CombatManager {
       if (preDarkenTarget > this.nukeSkyDarken) {
         this.nukeSkyDarken = preDarkenTarget;
       }
-      if (Math.random() < 0.92) {
+      this.nukeTrailAccum += dt;
+      if (this.nukeTrailAccum >= 0.032) {
+        this.nukeTrailAccum = this.nukeTrailAccum % 0.032;
         this.fx.push({
           x: nd.x + (Math.random() - 0.5) * (0.4 + tierDef.tier * 0.25),
           y: nd.y + 1.4,
