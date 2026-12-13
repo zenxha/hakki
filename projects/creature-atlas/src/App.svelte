@@ -4,14 +4,16 @@
   import { getActiveTreeColliders, raycastCrystals, resolveTreeCollisions } from './engine/floraMesh';
   import { initWebGpu } from './engine/gpu';
   import { WorldRenderer } from './engine/renderer';
-  import { CombatManager, WEAPONS, type WeaponId } from './game/combat';
+  import { CombatManager, NUKE_TIERS, WEAPONS, type WeaponId } from './game/combat';
   import {
     addItemToInventory,
-    createDefaultInventory,
+    canAddItemToInventory,
     HOTBAR_SIZE,
     type InventorySlot,
     isToolWeapon,
+    loadInventory,
     moveOrSwapSlots,
+    saveInventory,
   } from './game/inventory';
   import type { PhoneAppId } from './game/phoneScreen';
   import { EcosystemSim, type TargetHit } from './game/ecosystem';
@@ -70,7 +72,7 @@
   let damageFlash = $state(0);
 
   // 40-slot inventory (0..9 = 10 square hotbar slots, 10..39 = 30 bag slots) + Phone pseudo-item [F]
-  let inventorySlots = $state<Array<InventorySlot | null>>(createDefaultInventory());
+  let inventorySlots = $state<Array<InventorySlot | null>>(loadInventory());
   let selectedHotbarIndex = $state(0);
   let phoneActive = $state(false);
   const hotbarSlots = $derived(inventorySlots.slice(0, HOTBAR_SIZE));
@@ -569,6 +571,15 @@
           impactFrameMode = 'none';
         }
         nukeState = combat.nukeDrop ? 'inbound' : combat.nukeTarget ? 'targeting' : 'idle';
+        if (combat.nukeDrop) {
+          const activeTier = NUKE_TIERS[combat.nukeDrop.tierIdx] ?? combat.getCurrentNukeTier();
+          nukeTierLabel = activeTier.label;
+          nukeCraterRadius = activeTier.craterRadius;
+        } else {
+          const curTier = combat.getCurrentNukeTier();
+          nukeTierLabel = curTier.label;
+          nukeCraterRadius = curTier.craterRadius;
+        }
         nukeTargetDist = combat.nukeTarget
           ? Math.hypot(
               combat.nukeTarget.x - playerPos.x,
@@ -578,7 +589,7 @@
           : null;
         const curWeaponDef = WEAPONS.find((w) => w.id === activeWeapon);
         weaponCooldownFrac =
-          curWeaponDef && curWeaponDef.cooldown > 0
+          curWeaponDef && activeWeapon !== 'none' && curWeaponDef.cooldown > 0
             ? Math.min(1, combat.cooldownTimer / curWeaponDef.cooldown)
             : 0;
 
@@ -678,20 +689,24 @@
             const mineDuration = 0.85 + Math.min(0.65, cHit.scaleY * 0.22);
             miningProgress = Math.min(1, miningProgress + dt / mineDuration);
             if (miningProgress >= 1) {
-              worldRenderer.destroyCrystal(cHit.cx, cHit.cz, cHit.id);
-              activeSim.spawnCrystalShards(cHit.x, cHit.y, cHit.z, cHit.color, cHit.scaleXZ, 14);
-              bioSynth.playCrystalShatter([cHit.x, cHit.y + 1.0, cHit.z]);
-              screenShake = Math.min(1, screenShake + 0.16);
               const yieldCount = cHit.scaleY >= 1.55 ? 3 : cHit.scaleY >= 1.05 ? 2 : 1;
-              const addedRes = addItemToInventory(inventorySlots, 'crystal_shard', yieldCount);
-              inventorySlots = addedRes.slots;
-              pushToast(
-                addedRes.added > 0 ? `Mined Crystal Shard ×${addedRes.added}` : 'Inventory Full',
-                addedRes.added > 0 ? 'Stored in Pack [B]' : 'Make space in Inventory [B]',
-              );
-              miningProgress = 0;
-              miningTargetDist = null;
-              lastMiningCrystalId = '';
+              if (canAddItemToInventory(inventorySlots, 'crystal_shard', yieldCount) <= 0) {
+                pushToast('Inventory Full', 'Make space in Inventory [B]');
+                miningProgress = 0;
+                lastMiningCrystalId = '';
+              } else {
+                worldRenderer.destroyCrystal(cHit.cx, cHit.cz, cHit.id);
+                activeSim.spawnCrystalShards(cHit.x, cHit.y, cHit.z, cHit.color, cHit.scaleXZ, 14);
+                bioSynth.playCrystalShatter([cHit.x, cHit.y + 1.0, cHit.z]);
+                screenShake = Math.min(1, screenShake + 0.16);
+                const addedRes = addItemToInventory(inventorySlots, 'crystal_shard', yieldCount);
+                inventorySlots = addedRes.slots;
+                saveInventory(inventorySlots);
+                pushToast(`Mined Crystal Shard ×${addedRes.added}`, 'Stored in Pack [B]');
+                miningProgress = 0;
+                miningTargetDist = null;
+                lastMiningCrystalId = '';
+              }
             }
           } else {
             miningProgress = Math.max(0, miningProgress - dt * 2.5);
@@ -987,6 +1002,7 @@
 
   function handleSwapSlots(fromIdx: number, toIdx: number): void {
     inventorySlots = moveOrSwapSlots(inventorySlots, fromIdx, toIdx);
+    saveInventory(inventorySlots);
     if (activeWeapon !== 'nuke') {
       combat.nukeTarget = null;
     }
@@ -1088,58 +1104,70 @@
       return;
     }
 
-    if (e.code === 'Tab') {
-      e.preventDefault();
-      toggleGuideTab('atlas');
+    const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
+
+    if (e.code === 'Tab' && !hasModifier) {
+      if (!guideOpen) {
+        if (!e.repeat) {
+          e.preventDefault();
+          toggleGuideTab('atlas');
+        }
+        return;
+      }
+      // Allow standard Tab keyboard navigation inside the open modal
       return;
     }
 
-    if (e.code === 'KeyB' && !e.repeat) {
+    if (e.code === 'KeyB' && !e.repeat && !hasModifier) {
       e.preventDefault();
       toggleGuideTab('inventory');
       return;
     }
 
-    if (e.code === 'KeyF' && !e.repeat) {
+    if (e.code === 'KeyF' && !e.repeat && !hasModifier) {
       e.preventDefault();
       togglePhone();
       return;
     }
 
-    if (e.code === 'KeyM') {
+    if (e.code === 'KeyM' && !e.repeat && !hasModifier) {
       toggleMute();
       return;
     }
 
     if (started && !guideOpen && !escapeOpen) {
-      if (e.code === 'Digit1') selectHotbarIndex(0);
-      else if (e.code === 'Digit2') selectHotbarIndex(1);
-      else if (e.code === 'Digit3') selectHotbarIndex(2);
-      else if (e.code === 'Digit4') selectHotbarIndex(3);
-      else if (e.code === 'Digit5') selectHotbarIndex(4);
-      else if (e.code === 'Digit6') selectHotbarIndex(5);
-      else if (e.code === 'Digit7') selectHotbarIndex(6);
-      else if (e.code === 'Digit8') selectHotbarIndex(7);
-      else if (e.code === 'Digit9') selectHotbarIndex(8);
-      else if (e.code === 'Digit0') selectHotbarIndex(9);
-      else if (e.code === 'KeyR' && !e.repeat && combat.placedLantern) {
-        combat.recallLantern();
-        lanternPlacedDist = null;
-      } else if (e.code === 'KeyE' && !e.repeat && activeWeapon === 'nuke') {
-        const tierDef = combat.cycleNukeTier();
-        nukeTierLabel = tierDef.label;
-        nukeCraterRadius = tierDef.craterRadius;
-        pushToast(`Warhead Yield: ${tierDef.label}`, `${tierDef.craterRadius}m crater · ${tierDef.blastRadius}m blast radius`);
-      } else if (e.code === 'KeyE' && !e.repeat && activeWeapon === 'phone' && combat.phoneApp === 'clock') {
-        combat.clockEditing = !combat.clockEditing;
-        combat.phoneScreenForce = true;
-        bioSynth.playUiTick(combat.clockEditing ? 820 : 540);
-        syncPhoneUi();
-      } else if (e.code === 'KeyQ' && !e.repeat && activeWeapon === 'phone' && combat.phoneApp !== 'home') {
-        combat.goPhoneHome();
-        syncPhoneUi();
-      } else if (e.code === 'KeyC' && !e.repeat && !inWater) {
-        isCrouching = !isCrouching;
+      if (!e.repeat && !hasModifier) {
+        if (e.code === 'Digit1') selectHotbarIndex(0);
+        else if (e.code === 'Digit2') selectHotbarIndex(1);
+        else if (e.code === 'Digit3') selectHotbarIndex(2);
+        else if (e.code === 'Digit4') selectHotbarIndex(3);
+        else if (e.code === 'Digit5') selectHotbarIndex(4);
+        else if (e.code === 'Digit6') selectHotbarIndex(5);
+        else if (e.code === 'Digit7') selectHotbarIndex(6);
+        else if (e.code === 'Digit8') selectHotbarIndex(7);
+        else if (e.code === 'Digit9') selectHotbarIndex(8);
+        else if (e.code === 'Digit0') selectHotbarIndex(9);
+        else if (e.code === 'KeyR' && combat.placedLantern) {
+          combat.recallLantern();
+          lanternPlacedDist = null;
+        } else if (e.code === 'KeyE' && activeWeapon === 'nuke') {
+          const tierDef = combat.cycleNukeTier();
+          if (!combat.nukeDrop) {
+            nukeTierLabel = tierDef.label;
+            nukeCraterRadius = tierDef.craterRadius;
+          }
+          pushToast(`Warhead Yield: ${tierDef.label}`, `${tierDef.craterRadius}m crater · ${tierDef.blastRadius}m blast radius`);
+        } else if (e.code === 'KeyE' && activeWeapon === 'phone' && combat.phoneApp === 'clock') {
+          combat.clockEditing = !combat.clockEditing;
+          combat.phoneScreenForce = true;
+          bioSynth.playUiTick(combat.clockEditing ? 820 : 540);
+          syncPhoneUi();
+        } else if (e.code === 'KeyQ' && activeWeapon === 'phone' && combat.phoneApp !== 'home') {
+          combat.goPhoneHome();
+          syncPhoneUi();
+        } else if (e.code === 'KeyC' && !inWater) {
+          isCrouching = !isCrouching;
+        }
       }
     }
 
@@ -1151,7 +1179,7 @@
   }
 
   function handleWheel(e: WheelEvent): void {
-    if (!started || guideOpen || escapeOpen) return;
+    if (!started || guideOpen || escapeOpen || phoneActive || e.deltaY === 0) return;
     const dir = e.deltaY > 0 ? 1 : -1;
     selectHotbarIndex(selectedHotbarIndex + dir);
   }
@@ -1430,6 +1458,7 @@
     activeTab={guideTab}
     slots={inventorySlots}
     {selectedHotbarIndex}
+    {phoneActive}
     onSwitchTab={(tab) => (guideTab = tab)}
     onSwapSlots={handleSwapSlots}
     onSelectHotbarIndex={selectHotbarIndex}

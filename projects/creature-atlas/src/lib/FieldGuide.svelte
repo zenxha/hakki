@@ -23,6 +23,7 @@
     activeTab: GuideTab;
     slots: ReadonlyArray<InventorySlot | null>;
     selectedHotbarIndex: number;
+    phoneActive?: boolean;
     onSwitchTab: (tab: GuideTab) => void;
     onSwapSlots: (fromIdx: number, toIdx: number) => void;
     onSelectHotbarIndex: (idx: number) => void;
@@ -38,6 +39,7 @@
     activeTab,
     slots,
     selectedHotbarIndex,
+    phoneActive = false,
     onSwitchTab,
     onSwapSlots,
     onSelectHotbarIndex,
@@ -53,9 +55,25 @@
   let pickedIdx = $state<number | null>(null);
   let inspectedIdx = $state<number | null>(null);
   let pointerOriginIdx: number | null = null;
+  let activePointerId: number | null = null;
   let pointerStartX = 0;
   let pointerStartY = 0;
   let suppressNextClick = false;
+  let suppressClickTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function resetDragState(): void {
+    pointerOriginIdx = null;
+    activePointerId = null;
+    dragFromIdx = null;
+    dragOverIdx = null;
+    isDragging = false;
+  }
+
+  $effect(() => {
+    void activeTab;
+    resetDragState();
+    pickedIdx = null;
+  });
 
   const bagIndices = Array.from({ length: BAG_SIZE }, (_, i) => HOTBAR_SIZE + i);
   const hotbarIndices = Array.from({ length: HOTBAR_SIZE }, (_, i) => i);
@@ -83,6 +101,7 @@
     if (e.button !== 0 || !slots[idx]) return;
     e.preventDefault();
     pointerOriginIdx = idx;
+    activePointerId = e.pointerId;
     pointerStartX = e.clientX;
     pointerStartY = e.clientY;
     dragX = e.clientX;
@@ -92,7 +111,11 @@
   }
 
   function handleWindowPointerMove(e: PointerEvent): void {
-    if (pointerOriginIdx === null) return;
+    if (pointerOriginIdx === null || e.pointerId !== activePointerId) return;
+    if ((e.buttons & 1) === 0) {
+      resetDragState();
+      return;
+    }
     dragX = e.clientX;
     dragY = e.clientY;
     if (!isDragging) {
@@ -105,20 +128,22 @@
   }
 
   function finishPointerDrag(e: PointerEvent, cancelled = false): void {
-    if (pointerOriginIdx === null) return;
+    if (pointerOriginIdx === null || e.pointerId !== activePointerId) return;
     if (isDragging && dragFromIdx !== null && !cancelled) {
-      const targetIdx = findSlotIndexAt(e.clientX, e.clientY) ?? dragOverIdx;
+      const targetIdx = findSlotIndexAt(e.clientX, e.clientY);
       if (targetIdx !== null && targetIdx !== dragFromIdx) {
         onSwapSlots(dragFromIdx, targetIdx);
         bioSynth.playUiTick(620);
         inspectedIdx = targetIdx;
       }
       suppressNextClick = true;
+      if (suppressClickTimer) clearTimeout(suppressClickTimer);
+      suppressClickTimer = setTimeout(() => {
+        suppressNextClick = false;
+        suppressClickTimer = null;
+      }, 0);
     }
-    pointerOriginIdx = null;
-    dragFromIdx = null;
-    dragOverIdx = null;
-    isDragging = false;
+    resetDragState();
   }
 
   function handleSlotClick(idx: number): void {
@@ -214,6 +239,7 @@
   onpointermove={handleWindowPointerMove}
   onpointerup={(e) => finishPointerDrag(e, false)}
   onpointercancel={(e) => finishPointerDrag(e, true)}
+  onblur={resetDragState}
 />
 
 <div class="overlay" role="dialog" aria-modal="true" aria-label={activeTab === 'atlas' ? 'Xenobiology Field Atlas' : 'Field Inventory'}>
@@ -251,7 +277,7 @@
             <div class="eyebrow mono">WORLD SEED #{worldSeed} // XENOBIOLOGY ARCHIVE</div>
             <h2>Field Atlas <span class="count mono">{allEntries.length} Catalogued</span></h2>
           </div>
-          <button class="close-btn" onclick={onClose}>Resume [Tab]</button>
+          <button class="close-btn" onclick={onClose}>Resume [Esc]</button>
         </header>
 
         <div class="filters">
@@ -387,6 +413,7 @@
                   style={def ? `--i-accent: ${def.accent}` : ''}
                   onpointerdown={(e) => handleSlotPointerDown(e, idx)}
                   onmouseenter={() => (inspectedIdx = idx)}
+                  onfocus={() => (inspectedIdx = idx)}
                   onclick={() => handleSlotClick(idx)}
                   onkeydown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -423,13 +450,14 @@
                   data-slot-idx={idx}
                   class="inv-slot hotbar-slot"
                   class:filled={Boolean(slot)}
-                  class:equipped={selectedHotbarIndex === idx}
+                  class:equipped={!phoneActive && selectedHotbarIndex === idx}
                   class:picked={pickedIdx === idx}
                   class:dragging-src={isDragging && dragFromIdx === idx}
                   class:drag-over={isDragging && dragOverIdx === idx && dragFromIdx !== idx}
                   style={def ? `--i-accent: ${def.accent}` : ''}
                   onpointerdown={(e) => handleSlotPointerDown(e, idx)}
                   onmouseenter={() => (inspectedIdx = idx)}
+                  onfocus={() => (inspectedIdx = idx)}
                   onclick={() => handleSlotClick(idx)}
                   onkeydown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -609,6 +637,7 @@
   .inv-slot {
     position: relative;
     aspect-ratio: 1 / 1;
+    touch-action: none;
     background: rgba(255, 255, 255, 0.035);
     border: 1px solid var(--border-subtle);
     border-radius: 10px;

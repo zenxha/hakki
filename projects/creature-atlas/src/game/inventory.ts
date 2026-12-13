@@ -206,14 +206,76 @@ export function moveOrSwapSlots(
   return next;
 }
 
+const INVENTORY_STORAGE_KEY = 'hakki_inventory_v1';
+
+export function loadInventory(): Array<InventorySlot | null> {
+  try {
+    const raw = localStorage.getItem(INVENTORY_STORAGE_KEY);
+    if (!raw) return createDefaultInventory();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length !== TOTAL_INVENTORY_SLOTS) {
+      return createDefaultInventory();
+    }
+    return parsed.map((entry): InventorySlot | null => {
+      if (!entry || typeof entry !== 'object') return null;
+      const itemId = (entry as { itemId?: unknown }).itemId;
+      const count = (entry as { count?: unknown }).count;
+      if (typeof itemId !== 'string' || !(itemId in ITEMS)) return null;
+      const def = ITEMS[itemId as ItemId];
+      const safeCount =
+        typeof count === 'number' && Number.isFinite(count)
+          ? Math.max(1, Math.min(def.stackable ? def.maxStack : 1, Math.floor(count)))
+          : 1;
+      return { itemId: itemId as ItemId, count: safeCount };
+    });
+  } catch {
+    return createDefaultInventory();
+  }
+}
+
+export function saveInventory(slots: ReadonlyArray<InventorySlot | null>): void {
+  try {
+    localStorage.setItem(INVENTORY_STORAGE_KEY, JSON.stringify(slots));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function canAddItemToInventory(
+  slots: ReadonlyArray<InventorySlot | null>,
+  itemId: ItemId,
+  count = 1,
+): number {
+  const safeCount = Number.isFinite(count) ? Math.floor(count) : 0;
+  if (safeCount <= 0) return 0;
+  const def = ITEMS[itemId];
+  let capacity = 0;
+  if (def.stackable) {
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (s && s.itemId === itemId && s.count < def.maxStack) {
+        capacity += def.maxStack - s.count;
+      }
+    }
+  }
+  for (let i = 0; i < slots.length; i++) {
+    if (!slots[i]) {
+      capacity += def.stackable ? def.maxStack : 1;
+    }
+  }
+  return Math.min(safeCount, capacity);
+}
+
 export function addItemToInventory(
   slots: ReadonlyArray<InventorySlot | null>,
   itemId: ItemId,
   count = 1,
 ): { slots: Array<InventorySlot | null>; added: number } {
-  const def = ITEMS[itemId];
+  const safeCount = Number.isFinite(count) ? Math.floor(count) : 0;
   const next = slots.map((s) => (s ? { ...s } : null));
-  let remaining = count;
+  if (safeCount <= 0) return { slots: next, added: 0 };
+  const def = ITEMS[itemId];
+  let remaining = safeCount;
 
   // 1. Top up existing partial stacks (preferring bag or hotbar wherever already present)
   if (def.stackable) {
@@ -245,5 +307,5 @@ export function addItemToInventory(
     }
   }
 
-  return { slots: next, added: count - remaining };
+  return { slots: next, added: safeCount - remaining };
 }

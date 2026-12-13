@@ -349,6 +349,8 @@
               class:empty={!slot}
               style="--w-accent: {def ? def.accent : '#64748b'}"
               onclick={() => onSelectHotbarIndex(idx)}
+              aria-label={def ? `${def.name}, hotbar slot ${hotbarKeyLabel(idx)}` : `Empty hotbar slot ${hotbarKeyLabel(idx)}`}
+              aria-pressed={active}
               title={def ? `${def.name} [${hotbarKeyLabel(idx)}]` : `Empty slot [${hotbarKeyLabel(idx)}]`}
             >
               <span class="slot-num mono">{hotbarKeyLabel(idx)}</span>
@@ -373,10 +375,12 @@
           class:active={phoneActive}
           style="--w-accent: #38bdf8"
           onclick={onTogglePhone}
+          aria-label="Toggle Phone (F)"
+          aria-pressed={phoneActive}
           title="Toggle Phone [F] (returns to last item when put away)"
         >
           <span class="slot-num mono phone-key">F</span>
-          <span class="slot-icon phone-icon">▯</span>
+          <span class="slot-icon phone-icon" aria-hidden="true">▯</span>
           <div class="slot-name">Phone</div>
         </button>
       </div>
@@ -533,6 +537,20 @@
     pointer-events: none;
     background: radial-gradient(circle at center, rgba(255, 252, 240, 1) 0%, rgba(255, 185, 92, 0.92) 55%, rgba(249, 115, 22, 0.75) 100%);
     z-index: 9;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .impact-frame.invert,
+    .impact-frame.bw,
+    .impact-frame.ember {
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      background: rgba(255, 180, 90, 0.22);
+    }
+
+    .nuke-flash {
+      opacity: 0.25 !important;
+    }
   }
 
   .hud {
@@ -799,8 +817,8 @@
 
   .slot {
     position: relative;
-    width: 58px;
-    height: 58px;
+    width: clamp(38px, 7.2vw, 58px);
+    height: clamp(38px, 7.2vw, 58px);
     padding: 5px 4px;
     display: flex;
     flex-direction: column;
