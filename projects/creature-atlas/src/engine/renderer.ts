@@ -25,6 +25,7 @@ import {
   type ChunkFloraBuckets,
   clearChunkColliderCache,
   createFloraMeshes,
+  evictChunkColliderCache,
   floraRecord,
   type FloraKind,
   type FloraMeshAsset,
@@ -389,12 +390,16 @@ export class WorldRenderer {
 
   private worldWorker: Worker | null = null;
   private workerGeneration = 0;
-  private inFlightChunks = new Set<string>();
-  private inFlightFlora = new Set<string>();
+  private workerEditVersion = 0;
+  private inFlightChunks = new Map<string, number>();
+  private inFlightFlora = new Map<string, number>();
   private inFlightWaterKey = '';
-  private completedChunks: TerrainChunkData[] = [];
-  private completedFlora: Array<{ key: string; cx: number; cz: number; buckets: ChunkFloraBuckets }> = [];
-  private completedWater: { key: string; vertices: Float32Array<ArrayBuffer> } | null = null;
+  private chunkMinEditVersion = new Map<string, number>();
+  private floraMinEditVersion = new Map<string, number>();
+  private priorityRemeshChunks = new Map<string, { kx: number; kz: number }>();
+  private completedChunks: Array<TerrainChunkData & { editVersion: number }> = [];
+  private completedFlora: Array<{ key: string; cx: number; cz: number; editVersion: number; buckets: ChunkFloraBuckets }> = [];
+  private completedWater: { key: string; editVersion: number; vertices: Float32Array<ArrayBuffer> } | null = null;
 
   private speciesGpu = new Map<string, SpeciesGpuBuffers>();
   private speciesScratch = new Float32Array(MAX_INSTANCES_PER_SPECIES * CREATURE_INSTANCE_FLOATS);
@@ -1058,25 +1063,35 @@ export class WorldRenderer {
         const msg = ev.data;
         if (msg.generation !== this.workerGeneration) return;
         if (msg.type === 'chunk') {
-          this.inFlightChunks.delete(msg.key);
+          if (this.inFlightChunks.get(msg.key) === msg.editVersion) {
+            this.inFlightChunks.delete(msg.key);
+          }
+          const minVer = this.chunkMinEditVersion.get(msg.key) ?? 0;
+          if (msg.editVersion < minVer) return;
           this.completedChunks.push({
             key: msg.key,
             cx: msg.cx,
             cz: msg.cz,
+            editVersion: msg.editVersion,
             vertices: msg.vertices,
             indices: msg.indices,
           });
         } else if (msg.type === 'flora') {
-          this.inFlightFlora.delete(msg.key);
+          if (this.inFlightFlora.get(msg.key) === msg.editVersion) {
+            this.inFlightFlora.delete(msg.key);
+          }
+          const minVer = this.floraMinEditVersion.get(msg.key) ?? 0;
+          if (msg.editVersion < minVer) return;
           this.completedFlora.push({
             key: msg.key,
             cx: msg.cx,
             cz: msg.cz,
+            editVersion: msg.editVersion,
             buckets: msg.buckets,
           });
         } else if (msg.type === 'water') {
           if (this.inFlightWaterKey === msg.key) this.inFlightWaterKey = '';
-          this.completedWater = { key: msg.key, vertices: msg.vertices };
+          this.completedWater = { key: msg.key, editVersion: msg.editVersion, vertices: msg.vertices };
         }
       };
       worker.onerror = () => {
@@ -1088,6 +1103,7 @@ export class WorldRenderer {
         this.inFlightWaterKey = '';
       };
       this.worldWorker = worker;
+      this.syncWorkerWorldEdits();
     } catch {
       this.worldWorker = null;
     }
@@ -1130,8 +1146,13 @@ export class WorldRenderer {
   /** Shatters and removes a single crystal spire immediately (< 0.1ms) and syncs to worker. */
   destroyCrystal(cx: number, cz: number, crystalId: string): void {
     markCrystalDestroyed(crystalId);
-    this.syncWorkerWorldEdits();
+    this.workerEditVersion++;
     const k = `${cx},${cz}`;
+    this.floraMinEditVersion.set(k, this.workerEditVersion);
+    if (this.inFlightFlora.has(k)) {
+      this.inFlightFlora.delete(k);
+    }
+    this.syncWorkerWorldEdits();
     const buckets = this.floraChunkCache.get(k);
     if (buckets && removeCrystalFromBuckets(buckets, crystalId)) {
       registerChunkFloraColliders(cx, cz, this.worldSeed, buckets);
@@ -1141,11 +1162,14 @@ export class WorldRenderer {
 
   /** Carves a nuclear crater, clears foliage inside blast radius, and re-meshes affected chunks off-thread. */
   applyTerrainCrater(crater: TerrainCrater): void {
-    addTerrainCrater(crater);
+    const evicted = addTerrainCrater(crater);
+    this.workerEditVersion++;
     clearChunkColliderCache();
     this.syncWorkerWorldEdits();
 
-    // Immediately strip all flora instances inside the blast zone from cached chunks for instant visual impact
+    // Immediately strip all flora instances inside the blast zone and re-project rim foliage heights
+    const rimOuterR = crater.radius * 1.48;
+    const rimOuterR2 = rimOuterR * rimOuterR;
     for (const [k, buckets] of this.floraChunkCache) {
       const [kxStr, kzStr] = k.split(',');
       const kx = Number(kxStr);
@@ -1155,56 +1179,77 @@ export class WorldRenderer {
         const src = buckets[kind];
         if (src.length === 0) continue;
         const kept: number[] = [];
-        let dropped = false;
+        let modified = false;
         for (let i = 0; i < src.length; i += 12) {
-          if (isPointInCraterBlast(src[i], src[i + 2], 1.18)) {
-            dropped = true;
+          const fx = src[i];
+          const fz = src[i + 2];
+          if (isPointInCraterBlast(fx, fz, 1.18)) {
+            modified = true;
             continue;
           }
-          for (let j = 0; j < 12; j++) kept.push(src[i + j]);
+          let fy = src[i + 1];
+          const dx = fx - crater.x;
+          const dz = fz - crater.z;
+          if (dx * dx + dz * dz <= rimOuterR2) {
+            const newH = sampleTerrain(fx, fz, this.worldSeed).height;
+            if (Math.abs(newH - fy) > 0.05 && fy >= WATER_LEVEL - 0.6) {
+              fy = newH;
+              modified = true;
+            }
+          }
+          kept.push(fx, fy, fz);
+          for (let j = 3; j < 12; j++) kept.push(src[i + j]);
         }
-        if (dropped) {
+        if (modified) {
           buckets[kind] = new Float32Array(kept);
           touched = true;
         }
       }
+      // Re-register colliders for ALL cached chunks so untouched chunks don't hitch on main thread
+      registerChunkFloraColliders(kx, kz, this.worldSeed, buckets);
       if (touched) {
-        registerChunkFloraColliders(kx, kz, this.worldSeed, buckets);
         this.floraDirty = true;
       }
     }
 
-    // Re-mesh overlapping loaded terrain chunks off-thread (or sync fallback) so the crater opens smoothly
-    const reach = crater.radius * 1.55 + 4;
-    const minCx = Math.floor((crater.x - reach) / CHUNK_SIZE);
-    const maxCx = Math.floor((crater.x + reach) / CHUNK_SIZE);
-    const minCz = Math.floor((crater.z - reach) / CHUNK_SIZE);
-    const maxCz = Math.floor((crater.z + reach) / CHUNK_SIZE);
+    const queueAffectedChunks = (c: TerrainCrater) => {
+      const reach = c.radius * 1.55 + 4;
+      const minCx = Math.floor((c.x - reach) / CHUNK_SIZE);
+      const maxCx = Math.floor((c.x + reach) / CHUNK_SIZE);
+      const minCz = Math.floor((c.z - reach) / CHUNK_SIZE);
+      const maxCz = Math.floor((c.z + reach) / CHUNK_SIZE);
 
-    for (let kz = minCz; kz <= maxCz; kz++) {
-      for (let kx = minCx; kx <= maxCx; kx++) {
-        const k = `${kx},${kz}`;
-        if (!this.chunks.has(k)) continue;
-        if (this.worldWorker) {
-          this.inFlightChunks.add(k);
-          this.postWorkerJob({
-            type: 'chunk',
-            generation: this.workerGeneration,
-            worldSeed: this.worldSeed,
-            cx: kx,
-            cz: kz,
-          });
-        } else {
-          const old = this.chunks.get(k);
-          old?.vertexBuffer.destroy();
-          old?.indexBuffer.destroy();
-          this.chunks.set(k, buildTerrainChunk(this.gpu.device, kx, kz, this.worldSeed));
+      for (let kz = minCz; kz <= maxCz; kz++) {
+        for (let kx = minCx; kx <= maxCx; kx++) {
+          const k = `${kx},${kz}`;
+          this.chunkMinEditVersion.set(k, this.workerEditVersion);
+          this.floraMinEditVersion.set(k, this.workerEditVersion);
+          if (this.inFlightFlora.has(k)) {
+            this.inFlightFlora.delete(k);
+          }
+          const loaded = this.chunks.has(k);
+          const inFlight = this.inFlightChunks.has(k);
+          if (!loaded && !inFlight) continue;
+          if (this.worldWorker) {
+            this.inFlightChunks.delete(k);
+            this.priorityRemeshChunks.set(k, { kx, kz });
+          } else if (loaded) {
+            const old = this.chunks.get(k);
+            old?.vertexBuffer.destroy();
+            old?.indexBuffer.destroy();
+            this.chunks.set(k, buildTerrainChunk(this.gpu.device, kx, kz, this.worldSeed));
+          }
         }
       }
+    };
+
+    queueAffectedChunks(crater);
+    if (evicted) {
+      queueAffectedChunks(evicted);
     }
 
     // Also refresh water vertices if the crater floor reaches near or below sea level
-    if (crater.y - crater.depth < WATER_LEVEL + 2.5) {
+    if (crater.y - crater.depth < WATER_LEVEL + 2.5 || (evicted && evicted.y - evicted.depth < WATER_LEVEL + 2.5)) {
       this.waterPending = true;
     }
   }
@@ -1215,9 +1260,13 @@ export class WorldRenderer {
     resetDestroyedCrystals();
     clearChunkColliderCache();
     this.workerGeneration++;
+    this.workerEditVersion++;
     this.inFlightChunks.clear();
     this.inFlightFlora.clear();
     this.inFlightWaterKey = '';
+    this.chunkMinEditVersion.clear();
+    this.floraMinEditVersion.clear();
+    this.priorityRemeshChunks.clear();
     this.completedChunks.length = 0;
     this.completedFlora.length = 0;
     this.completedWater = null;
@@ -1353,7 +1402,7 @@ export class WorldRenderer {
     const R = this.renderDistance;
     const floraR = Math.min(R, 2);
     const key = `${cx},${cz}`;
-    const waterKey = `${cx},${cz}:${R}`;
+    const waterKey = `${cx},${cz}:${R}:${this.workerEditVersion}`;
     const chunkMoved = key !== this.lastChunkKey || this.renderDistanceDirty;
     const isInitialLoad = this.chunks.size === 0;
 
@@ -1385,6 +1434,13 @@ export class WorldRenderer {
       for (const k of this.floraChunkCache.keys()) {
         if (!neededFlora.has(k)) {
           this.floraChunkCache.delete(k);
+          const [kxStr, kzStr] = k.split(',');
+          evictChunkColliderCache(Number(kxStr), Number(kzStr), this.worldSeed);
+        }
+      }
+      for (const k of this.priorityRemeshChunks.keys()) {
+        if (!neededChunks.has(k)) {
+          this.priorityRemeshChunks.delete(k);
         }
       }
       this.floraDirty = true;
@@ -1452,20 +1508,11 @@ export class WorldRenderer {
 
     const waterHalfSpan = this.getWaterHalfSpan();
 
-    // Initial load: populate inner 3x3 synchronously so frame 1 is complete; stream outer rings off-thread!
+    // Initial load: populate inner 3x3 synchronously so frame 1 is complete; outer rings stream via bounded worker queue
     if (isInitialLoad) {
       for (const m of missingChunks) {
         if (m.inner) {
           this.chunks.set(m.k, buildTerrainChunk(this.gpu.device, m.kx, m.kz, this.worldSeed));
-        } else if (this.worldWorker) {
-          this.inFlightChunks.add(m.k);
-          this.postWorkerJob({
-            type: 'chunk',
-            generation: this.workerGeneration,
-            worldSeed: this.worldSeed,
-            cx: m.kx,
-            cz: m.kz,
-          });
         }
       }
       // Build inner 3x3 flora synchronously; stream outer flora ring off-thread if renderDistance >= 2
@@ -1492,28 +1539,43 @@ export class WorldRenderer {
       return;
     }
 
-    // Async Web Worker path: zero main-thread mesh/flora/water stalls while streaming chunks
+    // Async Web Worker path: bounded priority dispatch so craters and nearby chunks never stall behind distant work
     if (this.worldWorker) {
-      if (missingChunks.length > 0) {
-        missingChunks.sort((a, b) => a.d2 - b.d2);
-        for (let i = 0; i < missingChunks.length; i++) {
-          const m = missingChunks[i];
-          this.inFlightChunks.add(m.k);
+      const MAX_IN_FLIGHT = 2;
+      const getInFlightCount = () =>
+        this.inFlightChunks.size + this.inFlightFlora.size + (this.inFlightWaterKey ? 1 : 0);
+
+      // 1. Highest priority: crater / world-edit re-meshes
+      if (this.priorityRemeshChunks.size > 0 && getInFlightCount() < MAX_IN_FLIGHT) {
+        const priList = Array.from(this.priorityRemeshChunks.entries()).map(([pk, coord]) => {
+          const mx = (coord.kx + 0.5) * CHUNK_SIZE - px;
+          const mz = (coord.kz + 0.5) * CHUNK_SIZE - pz;
+          return { pk, kx: coord.kx, kz: coord.kz, d2: mx * mx + mz * mz };
+        });
+        priList.sort((a, b) => a.d2 - b.d2);
+        for (let i = 0; i < priList.length && getInFlightCount() < MAX_IN_FLIGHT; i++) {
+          const p = priList[i];
+          this.priorityRemeshChunks.delete(p.pk);
+          if (!neededChunks.has(p.pk)) continue;
+          this.inFlightChunks.set(p.pk, this.workerEditVersion);
           this.postWorkerJob({
             type: 'chunk',
             generation: this.workerGeneration,
+            editVersion: this.workerEditVersion,
             worldSeed: this.worldSeed,
-            cx: m.kx,
-            cz: m.kz,
+            cx: p.kx,
+            cz: p.kz,
           });
         }
       }
 
-      if (this.waterPending && this.inFlightWaterKey !== waterKey) {
+      // 2. Water depth mesh update
+      if (this.waterPending && this.inFlightWaterKey !== waterKey && getInFlightCount() < MAX_IN_FLIGHT) {
         this.inFlightWaterKey = waterKey;
         this.postWorkerJob({
           type: 'water',
           generation: this.workerGeneration,
+          editVersion: this.workerEditVersion,
           worldSeed: this.worldSeed,
           key: waterKey,
           offsetX: (cx + 0.5) * CHUNK_SIZE,
@@ -1523,14 +1585,33 @@ export class WorldRenderer {
         });
       }
 
-      if (missingFlora.length > 0) {
+      // 3. Nearest missing terrain chunks
+      if (missingChunks.length > 0 && getInFlightCount() < MAX_IN_FLIGHT) {
+        missingChunks.sort((a, b) => a.d2 - b.d2);
+        for (let i = 0; i < missingChunks.length && getInFlightCount() < MAX_IN_FLIGHT; i++) {
+          const m = missingChunks[i];
+          this.inFlightChunks.set(m.k, this.workerEditVersion);
+          this.postWorkerJob({
+            type: 'chunk',
+            generation: this.workerGeneration,
+            editVersion: this.workerEditVersion,
+            worldSeed: this.worldSeed,
+            cx: m.kx,
+            cz: m.kz,
+          });
+        }
+      }
+
+      // 4. Nearest missing flora chunks
+      if (missingFlora.length > 0 && getInFlightCount() < MAX_IN_FLIGHT) {
         missingFlora.sort((a, b) => a.d2 - b.d2);
-        for (let i = 0; i < missingFlora.length; i++) {
+        for (let i = 0; i < missingFlora.length && getInFlightCount() < MAX_IN_FLIGHT; i++) {
           const mf = missingFlora[i];
-          this.inFlightFlora.add(mf.k);
+          this.inFlightFlora.set(mf.k, this.workerEditVersion);
           this.postWorkerJob({
             type: 'flora',
             generation: this.workerGeneration,
+            editVersion: this.workerEditVersion,
             worldSeed: this.worldSeed,
             cx: mf.kx,
             cz: mf.kz,

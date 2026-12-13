@@ -1194,7 +1194,7 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
 const destroyedCrystalIds = new Set<string>();
 
 export function getCrystalId(x: number, y: number, z: number): string {
-  return `${Math.round(x * 10)},${Math.round(y * 10)},${Math.round(z * 10)}`;
+  return `${Math.round(Math.fround(x) * 10)},${Math.round(Math.fround(y) * 10)},${Math.round(Math.fround(z) * 10)}`;
 }
 
 export function markCrystalDestroyed(id: string): void {
@@ -1216,6 +1216,10 @@ export function resetDestroyedCrystals(): void {
 
 export function clearChunkColliderCache(): void {
   chunkColliderCache.clear();
+}
+
+export function evictChunkColliderCache(cx: number, cz: number, worldSeed: number): void {
+  chunkColliderCache.delete(`${worldSeed}:${cx},${cz}`);
 }
 
 export interface CrystalHit {
@@ -1296,16 +1300,35 @@ export function raycastCrystals(
         const boundR = Math.max(rad, h * 0.55) + 0.35;
         if (proj < -boundR || proj > bestDist + boundR) continue;
 
-        // Ray vs capsule segment (x, y + rad .. y + h - rad*0.3, z)
+        // True closest point between ray (ox, oy, oz) + t*dir (t >= 0) and vertical spire segment (x, [s0y, s1y], z)
         const s0y = y + 0.2;
         const s1y = y + h;
-        const tRay = Math.max(0.3, Math.min(bestDist, proj));
+        const hSeg = Math.max(0.01, s1y - s0y);
+        const w0x = ox - x;
+        const w0y = oy - s0y;
+        const w0z = oz - z;
+        const dotDS = dy * hSeg;
+        const segLen2 = hSeg * hSeg;
+        const dotDW = dx * w0x + dy * w0y + dz * w0z;
+        const dotSW = hSeg * w0y;
+        const denom = segLen2 - dotDS * dotDS;
+        let segY: number;
+        let tRay: number;
+        if (denom > 1e-6) {
+          const s = Math.max(0, Math.min(1, (dotDS * dotDW - dotSW) / denom));
+          segY = s0y + s * hSeg;
+          tRay = (x - ox) * dx + (segY - oy) * dy + (z - oz) * dz;
+        } else {
+          segY = oy < s0y ? s0y : oy > s1y ? s1y : oy;
+          tRay = Math.abs(dy) > 1e-6 ? (segY - oy) / dy : 0;
+        }
+        if (tRay < 0 || tRay >= bestDist) continue;
         const px = ox + dx * tRay;
         const py = oy + dy * tRay;
         const pz = oz + dz * tRay;
         const clampedY = Math.max(s0y, Math.min(s1y, py));
         const distToAxis = Math.hypot(px - x, py - clampedY, pz - z);
-        if (distToAxis <= rad + 0.24 && tRay < bestDist) {
+        if (distToAxis <= rad + 0.24) {
           bestDist = tRay;
           best = {
             id,

@@ -11,6 +11,7 @@ export type WorldWorkerRequest =
   | {
       type: 'chunk';
       generation: number;
+      editVersion: number;
       worldSeed: number;
       cx: number;
       cz: number;
@@ -18,6 +19,7 @@ export type WorldWorkerRequest =
   | {
       type: 'flora';
       generation: number;
+      editVersion: number;
       worldSeed: number;
       cx: number;
       cz: number;
@@ -25,6 +27,7 @@ export type WorldWorkerRequest =
   | {
       type: 'water';
       generation: number;
+      editVersion: number;
       worldSeed: number;
       key: string;
       offsetX: number;
@@ -42,6 +45,7 @@ export type WorldWorkerResponse =
   | {
       type: 'chunk';
       generation: number;
+      editVersion: number;
       key: string;
       cx: number;
       cz: number;
@@ -51,6 +55,7 @@ export type WorldWorkerResponse =
   | {
       type: 'flora';
       generation: number;
+      editVersion: number;
       key: string;
       cx: number;
       cz: number;
@@ -59,6 +64,7 @@ export type WorldWorkerResponse =
   | {
       type: 'water';
       generation: number;
+      editVersion: number;
       key: string;
       vertices: Float32Array<ArrayBuffer>;
     };
@@ -82,6 +88,7 @@ workerSelf.onmessage = (ev: MessageEvent<WorldWorkerRequest>) => {
       {
         type: 'chunk',
         generation: req.generation,
+        editVersion: req.editVersion,
         key: data.key,
         cx: data.cx,
         cz: data.cz,
@@ -103,6 +110,7 @@ workerSelf.onmessage = (ev: MessageEvent<WorldWorkerRequest>) => {
       {
         type: 'flora',
         generation: req.generation,
+        editVersion: req.editVersion,
         key: `${req.cx},${req.cz}`,
         cx: req.cx,
         cz: req.cz,
@@ -119,6 +127,7 @@ workerSelf.onmessage = (ev: MessageEvent<WorldWorkerRequest>) => {
       {
         type: 'water',
         generation: req.generation,
+        editVersion: req.editVersion,
         key: req.key,
         vertices,
       },

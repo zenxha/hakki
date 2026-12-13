@@ -75,11 +75,12 @@ export interface TerrainCrater {
 
 let activeCraters: TerrainCrater[] = [];
 
-export function addTerrainCrater(crater: TerrainCrater): void {
+export function addTerrainCrater(crater: TerrainCrater): TerrainCrater | null {
   activeCraters.push(crater);
   if (activeCraters.length > 64) {
-    activeCraters.shift();
+    return activeCraters.shift() ?? null;
   }
+  return null;
 }
 
 export function setTerrainCraters(craters: readonly TerrainCrater[]): void {
