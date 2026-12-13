@@ -10,6 +10,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { discoverProjects, REPO_ROOT } from './discover.mjs';
 
@@ -33,6 +34,28 @@ function copyStaticDir(src, dest) {
       return base !== 'node_modules' && base !== '.git' && base !== '.DS_Store';
     },
   });
+}
+
+const FAVICON_LINK_RE = /<link\b[^>]*\brel\s*=\s*(?:["'][^"']*\bicon\b[^"']*["']|icon\b)/i;
+
+export function ensureDefaultFavicon(html, href = '../favicon.svg') {
+  if (FAVICON_LINK_RE.test(html)) {
+    return html;
+  }
+  return html.replace(
+    /<\/head>/i,
+    `  <link rel="icon" type="image/svg+xml" href="${href}" />\n</head>`
+  );
+}
+
+function injectProjectDefaultFavicon(targetDir) {
+  const indexPath = path.join(targetDir, 'index.html');
+  if (!fs.existsSync(indexPath)) return;
+  const html = fs.readFileSync(indexPath, 'utf8');
+  const updated = ensureDefaultFavicon(html, '../favicon.svg');
+  if (updated !== html) {
+    fs.writeFileSync(indexPath, updated, 'utf8');
+  }
 }
 
 function main() {
@@ -70,6 +93,7 @@ function main() {
       }
       const targetDir = path.join(OUT_DIR, p.slug);
       copyStaticDir(srcDist, targetDir);
+      injectProjectDefaultFavicon(targetDir);
       liveUrl = `./${p.slug}/`;
     }
 
@@ -101,4 +125,6 @@ function main() {
   console.log(`\n✓ Built HAKKI Pages bundle in ./dist (${catalog.length} project(s) indexed)`);
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main();
+}
