@@ -292,6 +292,39 @@ export function compileProgression(
       }
     }
 
+    // Schedule intermediate scalewise/approach phrasing notes connecting into the next chord
+    if (ev.phraseNotes && ev.phraseNotes.length > 0) {
+      for (let p = 0; p < ev.phraseNotes.length; p++) {
+        const pn = ev.phraseNotes[p];
+        if (pn.beatOffset <= 0 || pn.beatOffset >= beats) continue;
+
+        // Apply swing to off-beat eighth subdivisions in jazz feel
+        let mappedBeat = pn.beatOffset;
+        if (feel === 'jazz') {
+          const wholeBeat = Math.floor(pn.beatOffset);
+          const frac = pn.beatOffset - wholeBeat;
+          if (Math.abs(frac - 0.5) < 0.05) {
+            mappedBeat = wholeBeat + swing;
+          }
+        }
+
+        const microTime = humanize ? detJitter(idx, 19 + p, p) * 0.004 : 0;
+        const microVel = humanize ? detJitter(idx, 31 + p, p) * 0.025 : 0;
+        const noteStart = Math.max(startSec + 0.02, startSec + mappedBeat * secPerBeat + microTime);
+        const maxRemain = Math.max(0.08, endSec - noteStart - 0.01);
+        const noteDur = Math.max(0.08, Math.min(maxRemain, pn.durationBeats * secPerBeat));
+
+        notes.push({
+          midi: pn.midi,
+          startSec: noteStart,
+          durationSec: noteDur,
+          velocity: clamp(baseVel * pn.velocityScale + microVel, 0.08, 0.92),
+          chordIndex: idx,
+          role: 'phrase',
+        });
+      }
+    }
+
     cursorSec = endSec;
   }
 
@@ -318,6 +351,7 @@ export class ProgressionPlayer {
   private events: VoicingEvent[] = [];
   private _bpm: number;
   private _feel: CompingFeel;
+  private _beatsPerBar: number;
   private _loop: boolean;
   private _swing: number;
   private _velocity: number;
@@ -344,6 +378,7 @@ export class ProgressionPlayer {
 
     this._bpm = clamp(options.bpm ?? 96, 20, 300);
     this._feel = options.feel ?? 'block';
+    this._beatsPerBar = Math.max(2, Math.round(options.beatsPerBar ?? 4));
     this._loop = options.loop ?? true;
     this._swing = clamp(options.swing ?? 0.62, 0.5, 0.75);
     this._velocity = clamp(options.velocity ?? 0.78, 0.1, 1.0);
@@ -378,6 +413,16 @@ export class ProgressionPlayer {
     this.recompileLive(false);
   }
 
+  get beatsPerBar(): number {
+    return this._beatsPerBar;
+  }
+
+  set beatsPerBar(value: number) {
+    const next = Math.max(2, Math.round(value));
+    if (next === this._beatsPerBar) return;
+    this._beatsPerBar = next;
+  }
+
   get loop(): boolean {
     return this._loop;
   }
@@ -402,6 +447,7 @@ export class ProgressionPlayer {
       bass: e.bass,
       upper: [...e.upper],
       beats: e.beats,
+      phraseNotes: e.phraseNotes ? e.phraseNotes.map((p) => ({ ...p })) : undefined,
     }));
     this.recompileLive(false);
   }
@@ -456,6 +502,9 @@ export class ProgressionPlayer {
         totalDurationSec: total,
         activeChordIndex: -1,
         activeMidis: [],
+        activePhraseMidis: [],
+        activeMeasureIndex: -1,
+        activeBeatInBar: -1,
       };
     }
 
@@ -467,6 +516,9 @@ export class ProgressionPlayer {
         totalDurationSec: total,
         activeChordIndex: this.compiled.chordTimings.length > 0 ? 0 : -1,
         activeMidis: [],
+        activePhraseMidis: [],
+        activeMeasureIndex: 0,
+        activeBeatInBar: 0,
       };
     }
 
@@ -478,6 +530,9 @@ export class ProgressionPlayer {
         totalDurationSec: total,
         activeChordIndex: -1,
         activeMidis: [],
+        activePhraseMidis: [],
+        activeMeasureIndex: -1,
+        activeBeatInBar: -1,
       };
     }
 
@@ -492,13 +547,23 @@ export class ProgressionPlayer {
     }
 
     const activeSet = new Set<number>();
+    const activePhraseSet = new Set<number>();
     for (const note of this.compiled.notes) {
       if (note.startSec > playheadSec) break;
       if (playheadSec < note.startSec + note.durationSec) {
         activeSet.add(note.midi);
+        if (note.role === 'phrase') {
+          activePhraseSet.add(note.midi);
+        }
       }
     }
     const activeMidis = Array.from(activeSet).sort((a, b) => a - b);
+    const activePhraseMidis = Array.from(activePhraseSet).sort((a, b) => a - b);
+
+    const secPerBeat = 60 / this._bpm;
+    const totalBeatsElapsed = Math.floor(playheadSec / secPerBeat);
+    const activeMeasureIndex = Math.floor(totalBeatsElapsed / this._beatsPerBar);
+    const activeBeatInBar = totalBeatsElapsed % this._beatsPerBar;
 
     return {
       isPlaying: true,
@@ -506,6 +571,9 @@ export class ProgressionPlayer {
       totalDurationSec: total,
       activeChordIndex,
       activeMidis,
+      activePhraseMidis,
+      activeMeasureIndex,
+      activeBeatInBar,
     };
   }
 

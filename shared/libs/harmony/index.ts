@@ -9,3 +9,5 @@ export * from './src/parser';
 export * from './src/voicing';
 export * from './src/reharm';
 export * from './src/presets';
+export * from './src/measures';
+export * from './src/phrasing';

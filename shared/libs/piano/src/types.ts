@@ -6,7 +6,7 @@ export type CompingFeel = 'block' | 'jazz' | 'ballad';
 
 export type SampleLoadState = 'idle' | 'loading' | 'ready' | 'fallback';
 
-export type VoiceRole = 'bass' | 'inner' | 'top';
+export type VoiceRole = 'bass' | 'inner' | 'top' | 'phrase';
 
 export interface PianoNoteEvent {
   /** MIDI note number (21 = A0 .. 108 = C8). */
@@ -23,6 +23,17 @@ export interface PianoNoteEvent {
   role?: VoiceRole;
 }
 
+export interface VoicingPhraseNote {
+  /** MIDI pitch for an intermediate scale/approach phrasing note. */
+  midi: number;
+  /** Beat offset relative to the start of this chord. */
+  beatOffset: number;
+  /** Held duration in beats. */
+  durationBeats: number;
+  /** Velocity multiplier relative to base comping velocity. */
+  velocityScale: number;
+}
+
 export interface VoicingEvent {
   /** MIDI note number for the bass voice. */
   bass: number;
@@ -30,6 +41,8 @@ export interface VoicingEvent {
   upper: number[];
   /** Duration of this chord in beats. */
   beats: number;
+  /** Optional intermediate phrasing notes connecting this chord into the next. */
+  phraseNotes?: VoicingPhraseNote[];
 }
 
 export interface CompingOptions {
@@ -37,6 +50,8 @@ export interface CompingOptions {
   bpm: number;
   /** Rhythmic accompaniment style. */
   feel: CompingFeel;
+  /** Beats per measure for beat-tick reporting (default 4). */
+  beatsPerBar?: number;
   /** Swing ratio for eighth notes in jazz feel (default 0.62). */
   swing?: number;
   /** Base velocity in [0, 1] (default 0.78). */
@@ -64,6 +79,12 @@ export interface PlaybackState {
   totalDurationSec: number;
   activeChordIndex: number;
   activeMidis: number[];
+  /** Currently sounding intermediate phrase MIDI pitches (subset of activeMidis). */
+  activePhraseMidis: number[];
+  /** Zero-based measure index at the playhead (-1 when stopped). */
+  activeMeasureIndex: number;
+  /** Zero-based beat index within the active measure (-1 when stopped). */
+  activeBeatInBar: number;
 }
 
 export interface PianoOptions {
@@ -116,6 +137,7 @@ export interface ProgressionPlayerOptions {
   pianoOptions?: PianoOptions;
   bpm?: number;
   feel?: CompingFeel;
+  beatsPerBar?: number;
   loop?: boolean;
   swing?: number;
   velocity?: number;
