@@ -1,9 +1,11 @@
 struct FrameUniforms {
   viewProj: mat4x4<f32>,
   invViewProj: mat4x4<f32>,
+  lightViewProj: mat4x4<f32>,
   cameraPos: vec4<f32>,
   sunDir: vec4<f32>,
   fogColor: vec4<f32>,
+  lanternLight: vec4<f32>,
 };
 
 struct SporeParticle {
@@ -59,10 +61,12 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
   out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.quadUv = c;
   let hueShift = fract(p.pos.w * 0.15915);
+  let abyssSnow = smoothstep(-8.0, -50.0, p.pos.y);
   let airGlow = mix(vec3<f32>(0.25, 0.95, 0.78), vec3<f32>(0.65, 0.72, 1.0), hueShift);
   let waterGlow = mix(vec3<f32>(0.38, 0.92, 1.0), vec3<f32>(0.78, 0.98, 1.0), hueShift);
-  out.glow = select(airGlow, waterGlow, underwater);
-  out.fade = smoothstep(1.2, 3.0, dist) * (1.0 - smoothstep(48.0, 72.0, dist));
+  let hadalGlow = mix(vec3<f32>(0.15, 0.98, 0.88), vec3<f32>(0.62, 0.42, 1.0), hueShift) * (1.25 + 0.45 * pulse);
+  out.glow = select(airGlow, mix(waterGlow, hadalGlow, abyssSnow), underwater);
+  out.fade = smoothstep(1.2, 3.0, dist) * (1.0 - smoothstep(48.0, 72.0, dist)) * (1.0 + abyssSnow * 0.35);
   return out;
 }
 

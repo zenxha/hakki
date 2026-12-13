@@ -5,7 +5,9 @@
   import { initWebGpu } from './engine/gpu';
   import { WorldRenderer } from './engine/renderer';
   import { CombatManager, WEAPONS, type WeaponId } from './game/combat';
+  import type { PhoneAppId } from './game/phoneScreen';
   import { EcosystemSim, type TargetHit } from './game/ecosystem';
+  import { stepPlayerTerrainCollision } from './game/playerCollision';
   import {
     type CatalogEntry,
     loadCatalog,
@@ -19,8 +21,6 @@
     type BiomeId,
     findSpawnPoint,
     sampleTerrain,
-    sampleTerrainDensity,
-    sampleTerrainDensityGradient,
     WATER_LEVEL,
   } from './procgen/biomes';
 
@@ -35,8 +35,10 @@
   let worldSeed = $state(4217);
   let started = $state(false);
   let guideOpen = $state(false);
+  let escapeOpen = $state(false);
   let pointerLocked = $state(false);
   let muted = $state(false);
+  let audioVolume = $state(bioSynth.getVolume());
   let timeOfDay = $state(0.24);
 
   let currentBiome = $state<BiomeId>('meadow');
@@ -53,6 +55,11 @@
   let isZooming = $state(false);
   let guitarNote = $state('');
   let reelIndex = $state(1);
+  let phoneApp = $state<PhoneAppId>('home');
+  let phoneHomeIndex = $state(0);
+  let mapZoomIdx = $state(0);
+  let clockEditing = $state(false);
+  let lanternPlacedDist = $state<number | null>(null);
 
   let catalog = $state<Record<string, CatalogEntry>>(loadCatalog());
   let currentTarget = $state<TargetHit | null>(null);
@@ -83,6 +90,20 @@
   let toastSeq = 1;
   let rafId = 0;
   let latestTime = 0;
+  let escapeBlend = 0;
+  let wasPointerLocked = false;
+  let suppressAutoEscapeOnce = false;
+  let pointerUnlockedAt = 0;
+  let resumeGuardUntil = 0;
+  let escapeOpenedAt = 0;
+  let autoEscapeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function syncPhoneUi(): void {
+    phoneApp = combat.phoneApp;
+    phoneHomeIndex = combat.phoneHomeIndex;
+    mapZoomIdx = combat.mapZoomIdx;
+    clockEditing = combat.clockEditing;
+  }
 
   const discoveredCount = $derived(Object.keys(catalog).length);
   const targetEntry = $derived(
@@ -130,16 +151,22 @@
     worldSeed = newSeed;
     const spawn = findSpawnPoint(newSeed);
     placePlayer(newSeed, spawn.x, spawn.z);
-    const nextSim = new EcosystemSim(newSeed, { x: playerPos.x, z: playerPos.z });
+    const nextSim = new EcosystemSim(newSeed, { x: playerPos.x, z: playerPos.z }, timeOfDay);
     sim = nextSim;
     combat.projectiles = [];
     combat.fx = [];
     combat.grappleHook = null;
+    combat.placedLantern = null;
+    lanternPlacedDist = null;
     isSwinging = false;
     guitarNote = '';
     combat.reelFeed.clear();
+    combat.phoneScreen.invalidateMap();
+    combat.clockEditing = false;
+    combat.phoneScreenForce = true;
     combat.reelIndex = 1;
     reelIndex = 1;
+    syncPhoneUi();
     currentTarget = null;
     scanProgress = 0;
     lastScanTargetUid = -1;
@@ -161,7 +188,7 @@
 
     try {
       const gpu = await initWebGpu();
-      const ecosystem = new EcosystemSim(initial.seed, { x: playerPos.x, z: playerPos.z });
+      const ecosystem = new EcosystemSim(initial.seed, { x: playerPos.x, z: playerPos.z }, timeOfDay);
       const worldRenderer = new WorldRenderer(gpu, canvasEl, initial.seed, ecosystem);
       sim = ecosystem;
       renderer = worldRenderer;
@@ -180,11 +207,21 @@
         const elapsed = now / 1000;
         latestTime = elapsed;
 
-        timeOfDay = (timeOfDay + dt * 0.002) % 1;
+        const canControl = started && !guideOpen && !escapeOpen;
+        if (canControl && activeWeapon === 'phone' && combat.phoneApp === 'clock' && combat.clockEditing) {
+          if (mouseDownPrimary) {
+            timeOfDay = (timeOfDay - dt * 0.28 + 1) % 1;
+            combat.phoneScreenForce = true;
+          } else if (mouseDownSecondary) {
+            timeOfDay = (timeOfDay + dt * 0.28) % 1;
+            combat.phoneScreenForce = true;
+          }
+        } else if (!escapeOpen && !guideOpen) {
+          timeOfDay = (timeOfDay + dt * 0.002) % 1;
+        }
+        escapeBlend += ((escapeOpen ? 1 : 0) - escapeBlend) * Math.min(1, dt * 13);
         damageFlash = Math.max(0, damageFlash - dt * 2.2);
         screenShake = Math.max(0, screenShake - dt * 2.8);
-
-        const canControl = started && !guideOpen;
         const zoomActive = canControl && activeWeapon === 'magnifier' && (mouseDownSecondary || keys.has('KeyV'));
         isZooming = zoomActive;
         const targetFov = zoomActive ? 32 : 68;
@@ -198,8 +235,8 @@
         const feetY = playerPos.y - eyeHeight;
         const waterDepth = WATER_LEVEL - terrainBefore.height;
         const currentlyInWater = wasInWater
-          ? waterDepth > 0.72 && feetY < WATER_LEVEL - 0.15
-          : waterDepth > 0.92 && feetY < WATER_LEVEL - 0.55;
+          ? (waterDepth > 0.72 || feetY < WATER_LEVEL - 0.35) && feetY < WATER_LEVEL - 0.15
+          : (waterDepth > 0.92 || feetY < WATER_LEVEL - 0.75) && feetY < WATER_LEVEL - 0.55;
         const currentlySubmerged = playerPos.y < WATER_LEVEL;
         inWater = currentlyInWater;
         submerged = currentlySubmerged;
@@ -335,9 +372,20 @@
           velY -= 22.0 * dt;
         }
 
-        playerPos.x += velX * dt;
-        playerPos.y += velY * dt;
-        playerPos.z += velZ * dt;
+        // Substepped 3D terrain & cave capsule movement + collision
+        const playerVel = { vx: velX, vy: velY, vz: velZ };
+        let nextGrounded = stepPlayerTerrainCollision(
+          playerPos,
+          playerVel,
+          dt,
+          eyeHeight,
+          grounded,
+          currentlyInWater,
+          worldSeed,
+        );
+        velX = playerVel.vx;
+        velY = playerVel.vy;
+        velZ = playerVel.vz;
 
         // Smooth ease-in pendulum tension + reel-in constraint once projectile hook latches
         const activeHook = combat.grappleHook;
@@ -353,14 +401,16 @@
           const uz = rz / dist;
 
           // Reel cable shorter with Right-click or Shift
-          if (canControl && (mouseDownSecondary || keys.has('ShiftLeft') || keys.has('ShiftRight'))) {
+          const reelingUp = canControl && (mouseDownSecondary || keys.has('ShiftLeft') || keys.has('ShiftRight'));
+          if (reelingUp) {
             activeHook.length = Math.max(2.4, activeHook.length - 17.5 * dt);
             velX -= ux * 24.0 * tensionBlend * dt;
             velY -= uy * 24.0 * tensionBlend * dt;
             velZ -= uz * 24.0 * tensionBlend * dt;
           }
 
-          if (dist > activeHook.length) {
+          const ropeTaut = dist > activeHook.length;
+          if (ropeTaut) {
             const excess = (dist - activeHook.length) * tensionBlend;
             playerPos.x -= ux * excess;
             playerPos.y -= uy * excess;
@@ -372,8 +422,15 @@
               velY -= uy * damp;
               velZ -= uz * damp;
             }
-            if (uy < -0.15) grounded = false;
+            if (uy < -0.15) nextGrounded = false;
           }
+          // Re-verify terrain clearance after pendulum constraint pull
+          const postHookVel = { vx: velX, vy: velY, vz: velZ };
+          nextGrounded = stepPlayerTerrainCollision(playerPos, postHookVel, 0, eyeHeight, nextGrounded, currentlyInWater, worldSeed);
+          if ((ropeTaut || reelingUp) && uy < -0.15) nextGrounded = false;
+          velX = postHookVel.vx;
+          velY = postHookVel.vy;
+          velZ = postHookVel.vz;
         }
 
         // Tree trunk solid collisions
@@ -389,56 +446,12 @@
         playerPos.x = treeRes.x;
         playerPos.z = treeRes.z;
 
-        // True 3D terrain & cave collision (supports cave floors, walls, ceilings, and mountain slopes)
         const terrain = sampleTerrain(playerPos.x, playerPos.z, worldSeed);
-        const footProbeY = playerPos.y - eyeHeight + 0.22;
-        const dFeet = sampleTerrainDensity(playerPos.x, footProbeY, playerPos.z, worldSeed);
-        let floorContact = false;
-        if (dFeet > -0.24) {
-          const gf = sampleTerrainDensityGradient(playerPos.x, footProbeY, playerPos.z, worldSeed);
-          const penF = (dFeet + 0.24) / Math.max(0.75, gf.gradMag);
-          if (gf.ny > 0.45) {
-            playerPos.y += gf.ny * penF;
-            if (velY < 0) velY = 0;
-            floorContact = true;
-          } else {
-            playerPos.x += gf.nx * penF;
-            playerPos.y += Math.max(0, gf.ny) * penF * 0.4;
-            playerPos.z += gf.nz * penF;
-            const vn = velX * gf.nx + velY * gf.ny + velZ * gf.nz;
-            if (vn < 0) {
-              velX -= vn * gf.nx;
-              velZ -= vn * gf.nz;
-            }
-          }
-        }
-
-        const headProbeY = playerPos.y - 0.18;
-        const dHead = sampleTerrainDensity(playerPos.x, headProbeY, playerPos.z, worldSeed);
-        if (dHead > -0.45) {
-          const gh = sampleTerrainDensityGradient(playerPos.x, headProbeY, playerPos.z, worldSeed);
-          const penH = (dHead + 0.45) / Math.max(0.75, gh.gradMag);
-          playerPos.x += gh.nx * penH;
-          playerPos.y += gh.ny * penH;
-          playerPos.z += gh.nz * penH;
-          const vn = velX * gh.nx + velY * gh.ny + velZ * gh.nz;
-          if (vn < 0) {
-            velX -= vn * gh.nx;
-            velY -= vn * gh.ny;
-            velZ -= vn * gh.nz;
-          }
-          if (gh.ny > 0.55) floorContact = true;
-        }
-
-        if (currentlyInWater) {
-          grounded = false;
-        } else {
-          grounded = floorContact;
-        }
+        grounded = currentlyInWater ? false : nextGrounded;
 
         const activeSim = sim ?? ecosystem;
 
-        // Update ecosystem & enraged attacks
+        // Update ecosystem & enraged attacks (timeOfDay drives sleeping & nocturnal activity)
         activeSim.update(
           dt,
           elapsed,
@@ -454,6 +467,7 @@
             screenShake = 0.65;
             bioSynth.playHitImpact(true);
           },
+          timeOfDay,
         );
 
         // Soft body-collision clearance so camera cannot clip inside creatures
@@ -493,38 +507,34 @@
             ? Math.min(1, combat.cooldownTimer / curWeaponDef.cooldown)
             : 0;
 
-        // Camera forward ray & scanner
+        // Camera forward ray & scanner (only active when holding Identify tool)
         const cp = Math.cos(pitch);
         const sp = Math.sin(pitch);
         const sy = Math.sin(yaw);
         const cy = Math.cos(yaw);
         const camForward: [number, number, number] = [sy * cp, sp, cy * cp];
-        const scanRange = activeWeapon === 'magnifier' ? (zoomActive ? 46 : 34) : 24;
-        const hit = canControl
-          ? activeSim.findTargetInSight([playerPos.x, playerPos.y, playerPos.z], camForward, scanRange)
-          : null;
+        const scanRange = zoomActive ? 46 : 34;
+        const hit =
+          canControl && activeWeapon === 'magnifier'
+            ? activeSim.findTargetInSight([playerPos.x, playerPos.y, playerPos.z], camForward, scanRange)
+            : null;
 
         currentTarget = hit;
 
         if (hit) {
           const c = hit.creature;
           const blocked = c.genome.unindexable || Boolean(catalog[c.genome.id]);
-          c.scanHighlight = c.genome.unindexable
-            ? 0.08 + Math.random() * 0.14
-            : !blocked && activeWeapon === 'magnifier'
-              ? 1.0
-              : 0.3;
+          c.scanHighlight = c.genome.unindexable ? 0.08 + Math.random() * 0.14 : blocked ? 0.5 : 1.0;
 
           const scanningInput =
-            !blocked &&
-            (keys.has('KeyE') || (activeWeapon === 'magnifier' && pointerLocked && mouseDownPrimary));
+            !blocked && (keys.has('KeyE') || (pointerLocked && mouseDownPrimary));
           if (scanningInput) {
             if (c.uid !== lastScanTargetUid) {
               lastScanTargetUid = c.uid;
               scanProgress = 0;
               lastPingStep = 0;
             }
-            const scanRate = activeWeapon === 'magnifier' ? (zoomActive ? 1.65 : 1.25) : 0.72;
+            const scanRate = zoomActive ? 1.65 : 1.25;
             scanProgress = Math.min(1, scanProgress + dt * scanRate);
             const step = Math.floor(scanProgress * 6);
             if (step > lastPingStep && scanProgress < 1) {
@@ -561,6 +571,15 @@
           hudUpdateAccum = 0;
           currentBiome = terrain.biome;
           playerCoords = { x: playerPos.x, z: playerPos.z };
+          if (combat.placedLantern) {
+            lanternPlacedDist = Math.hypot(
+              combat.placedLantern.x - playerPos.x,
+              combat.placedLantern.y - playerPos.y,
+              combat.placedLantern.z - playerPos.z,
+            );
+          } else {
+            lanternPlacedDist = null;
+          }
         }
 
         const fogTint = BIOMES[terrain.biome].fogTint;
@@ -583,6 +602,8 @@
           activeWeapon,
           moveBob,
           catalog,
+          escapeBlend,
+          terrain.biome,
         );
 
         rafId = requestAnimationFrame(tick);
@@ -644,13 +665,30 @@
 
   function triggerActiveWeapon(): void {
     const activeSim = sim;
-    if (!activeSim || !started || guideOpen || activeWeapon === 'magnifier') return;
+    if (!activeSim || !started || guideOpen || escapeOpen || activeWeapon === 'magnifier') return;
     if (activeWeapon === 'grapple') {
       shootGrapple();
       return;
     }
     if (activeWeapon === 'phone') {
-      reelIndex = combat.nextReel(catalog, worldSeed);
+      if (combat.phoneApp === 'home') {
+        const launched = combat.confirmHomeApp();
+        if (launched === 'atlas') {
+          toggleGuide();
+        }
+        syncPhoneUi();
+      } else if (combat.phoneApp === 'map') {
+        combat.cycleMapZoom();
+        syncPhoneUi();
+      } else if (combat.phoneApp === 'clock') {
+        if (combat.clockEditing) {
+          timeOfDay = (timeOfDay - 0.035 + 1) % 1;
+          combat.phoneScreenForce = true;
+          bioSynth.playUiTick(520);
+        }
+      } else {
+        reelIndex = combat.nextReel(catalog, worldSeed);
+      }
       return;
     }
     const cp = Math.cos(pitch);
@@ -658,6 +696,23 @@
     const sy = Math.sin(yaw);
     const cy = Math.cos(yaw);
     const dir: [number, number, number] = [sy * cp, sp, cy * cp];
+    if (activeWeapon === 'lantern') {
+      if (combat.cooldownTimer > 0) return;
+      if (combat.placedLantern) {
+        combat.recallLantern();
+        lanternPlacedDist = null;
+      } else {
+        combat.placeLantern([playerPos.x, playerPos.y, playerPos.z], dir, worldSeed);
+        if (combat.placedLantern) {
+          lanternPlacedDist = Math.hypot(
+            combat.placedLantern.x - playerPos.x,
+            combat.placedLantern.y - playerPos.y,
+            combat.placedLantern.z - playerPos.z,
+          );
+        }
+      }
+      return;
+    }
     if (activeWeapon === 'guitar') {
       if (combat.cooldownTimer > 0) return;
       const power = keys.has('ShiftLeft') || keys.has('ShiftRight');
@@ -692,13 +747,65 @@
     bioSynth.unlock();
     started = true;
     guideOpen = false;
+    escapeOpen = false;
+    Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
+  }
+
+  function openEscapeMenu(): void {
+    if (!started) return;
+    if (autoEscapeTimer) {
+      clearTimeout(autoEscapeTimer);
+      autoEscapeTimer = null;
+    }
+    escapeOpen = true;
+    escapeOpenedAt = performance.now();
+    guideOpen = false;
+    combat.phoneScreenForce = true;
+    if (document.pointerLockElement) {
+      suppressAutoEscapeOnce = true;
+      document.exitPointerLock();
+    }
+    bioSynth.playUiConfirm(true);
+  }
+
+  function resumeWorld(): void {
+    if (!started) return;
+    if (autoEscapeTimer) {
+      clearTimeout(autoEscapeTimer);
+      autoEscapeTimer = null;
+    }
+    escapeOpen = false;
+    resumeGuardUntil = performance.now() + 900;
+    bioSynth.unlock();
+    bioSynth.playUiConfirm(false);
+    Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
+  }
+
+  function closeGuide(): void {
+    if (!guideOpen) return;
+    if (autoEscapeTimer) {
+      clearTimeout(autoEscapeTimer);
+      autoEscapeTimer = null;
+    }
+    guideOpen = false;
+    resumeGuardUntil = performance.now() + 900;
     Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
   }
 
   function toggleGuide(): void {
     if (!started) return;
-    guideOpen = !guideOpen;
-    if (guideOpen && document.pointerLockElement) {
+    if (guideOpen) {
+      closeGuide();
+      return;
+    }
+    if (autoEscapeTimer) {
+      clearTimeout(autoEscapeTimer);
+      autoEscapeTimer = null;
+    }
+    guideOpen = true;
+    escapeOpen = false;
+    if (document.pointerLockElement) {
+      suppressAutoEscapeOnce = true;
       document.exitPointerLock();
     }
   }
@@ -706,6 +813,15 @@
   function toggleMute(): void {
     muted = !muted;
     bioSynth.setMuted(muted);
+  }
+
+  function handleSetVolume(vol: number): void {
+    audioVolume = vol;
+    if (muted && vol > 0) {
+      muted = false;
+      bioSynth.setMuted(false);
+    }
+    bioSynth.setVolume(vol);
   }
 
   async function shareCurrentCoords(): Promise<void> {
@@ -727,10 +843,27 @@
   }
 
   function handleKeyDown(e: KeyboardEvent): void {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-      if (e.key === 'Escape') {
+    if (e.code === 'Escape') {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         (e.target as HTMLElement).blur();
       }
+      if (guideOpen) {
+        closeGuide();
+        return;
+      }
+      if (started) {
+        if (escapeOpen) {
+          if (performance.now() - escapeOpenedAt > 180) {
+            resumeWorld();
+          }
+        } else if (performance.now() - pointerUnlockedAt > 250) {
+          openEscapeMenu();
+        }
+        return;
+      }
+    }
+
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
       return;
     }
 
@@ -740,17 +873,13 @@
       return;
     }
 
-    if (e.code === 'Escape' && guideOpen) {
-      guideOpen = false;
-      return;
-    }
-
     if (e.code === 'KeyM') {
       toggleMute();
       return;
     }
 
-    if (started && !guideOpen) {
+    if (started && !guideOpen && !escapeOpen) {
+      const prevWeapon = activeWeapon;
       if (e.code === 'Digit1') activeWeapon = 'magnifier';
       else if (e.code === 'Digit2') activeWeapon = 'sword';
       else if (e.code === 'Digit3') activeWeapon = 'shotgun';
@@ -758,8 +887,26 @@
       else if (e.code === 'Digit5') activeWeapon = 'grapple';
       else if (e.code === 'Digit6') activeWeapon = 'guitar';
       else if (e.code === 'Digit7') activeWeapon = 'phone';
-      else if (e.code === 'KeyC' && !e.repeat && !inWater) {
+      else if (e.code === 'Digit8') activeWeapon = 'lantern';
+      else if (e.code === 'KeyR' && !e.repeat && combat.placedLantern) {
+        combat.recallLantern();
+        lanternPlacedDist = null;
+      }
+      else if (e.code === 'KeyE' && !e.repeat && activeWeapon === 'phone' && combat.phoneApp === 'clock') {
+        combat.clockEditing = !combat.clockEditing;
+        combat.phoneScreenForce = true;
+        bioSynth.playUiTick(combat.clockEditing ? 820 : 540);
+        syncPhoneUi();
+      } else if (e.code === 'KeyQ' && !e.repeat && activeWeapon === 'phone' && combat.phoneApp !== 'home') {
+        combat.goPhoneHome();
+        syncPhoneUi();
+      } else if (e.code === 'KeyC' && !e.repeat && !inWater) {
         isCrouching = !isCrouching;
+      }
+      if (activeWeapon !== prevWeapon) {
+        combat.clockEditing = false;
+        combat.phoneScreenForce = true;
+        syncPhoneUi();
       }
     }
 
@@ -771,23 +918,79 @@
   }
 
   function handleWheel(e: WheelEvent): void {
-    if (!started || guideOpen) return;
+    if (!started || guideOpen || escapeOpen) return;
     const idx = WEAPONS.findIndex((w) => w.id === activeWeapon);
     const dir = e.deltaY > 0 ? 1 : -1;
     const next = (idx + dir + WEAPONS.length) % WEAPONS.length;
     activeWeapon = WEAPONS[next].id;
+    combat.clockEditing = false;
+    combat.phoneScreenForce = true;
+    syncPhoneUi();
   }
 
-  function handlePointerLockChange(): void {
-    pointerLocked = document.pointerLockElement === canvasEl;
-    if (!pointerLocked) {
-      mouseDownPrimary = false;
-      mouseDownSecondary = false;
+  function handleWindowBlur(): void {
+    if (autoEscapeTimer) {
+      clearTimeout(autoEscapeTimer);
+      autoEscapeTimer = null;
+    }
+    keys.clear();
+    mouseDownPrimary = false;
+    mouseDownSecondary = false;
+    draggingLook = false;
+    if (pointerLocked) {
+      suppressAutoEscapeOnce = true;
     }
   }
 
+  function handlePointerLockChange(): void {
+    const nowLocked = document.pointerLockElement === canvasEl;
+    pointerLocked = nowLocked;
+    if (!nowLocked) {
+      mouseDownPrimary = false;
+      mouseDownSecondary = false;
+      if (wasPointerLocked) {
+        pointerUnlockedAt = performance.now();
+        const allowAutoEscape =
+          !suppressAutoEscapeOnce &&
+          started &&
+          !guideOpen &&
+          !escapeOpen &&
+          performance.now() > resumeGuardUntil &&
+          document.hasFocus() &&
+          !document.hidden;
+        if (allowAutoEscape) {
+          if (autoEscapeTimer) clearTimeout(autoEscapeTimer);
+          autoEscapeTimer = setTimeout(() => {
+            autoEscapeTimer = null;
+            if (
+              started &&
+              !guideOpen &&
+              !escapeOpen &&
+              !pointerLocked &&
+              performance.now() > resumeGuardUntil &&
+              document.hasFocus() &&
+              !document.hidden
+            ) {
+              escapeOpen = true;
+              escapeOpenedAt = performance.now();
+              combat.phoneScreenForce = true;
+            }
+          }, 25);
+        }
+      }
+      suppressAutoEscapeOnce = false;
+    } else {
+      suppressAutoEscapeOnce = false;
+      if (autoEscapeTimer) {
+        clearTimeout(autoEscapeTimer);
+        autoEscapeTimer = null;
+      }
+    }
+    wasPointerLocked = nowLocked;
+  }
+
   function handleMouseMove(e: MouseEvent): void {
-    if (!started || guideOpen) return;
+    if (!started || guideOpen || escapeOpen) return;
     const sensScale = isZooming ? 0.5 : 1.0;
     if (pointerLocked) {
       yaw -= e.movementX * 0.0022 * sensScale;
@@ -803,11 +1006,11 @@
   }
 
   function handleCanvasMouseDown(e: MouseEvent): void {
-    if (!started || guideOpen) return;
+    if (!started || guideOpen || escapeOpen) return;
     bioSynth.unlock();
     if (e.button === 0) {
+      mouseDownPrimary = true;
       if (pointerLocked) {
-        mouseDownPrimary = true;
         triggerActiveWeapon();
       } else {
         draggingLook = true;
@@ -816,7 +1019,9 @@
         if (activeWeapon === 'phone') {
           triggerActiveWeapon();
         }
-        Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
+        if (!guideOpen && !escapeOpen) {
+          Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
+        }
       }
     } else if (e.button === 2) {
       mouseDownSecondary = true;
@@ -835,8 +1040,28 @@
           sim,
           latestTime,
         );
+      } else if (activeWeapon === 'lantern' && combat.placedLantern) {
+        combat.recallLantern();
+        lanternPlacedDist = null;
       } else if (activeWeapon === 'phone') {
-        combat.toggleLikeReel();
+        if (combat.phoneApp === 'home') {
+          combat.cycleHomeApp();
+          syncPhoneUi();
+        } else if (combat.phoneApp === 'map') {
+          combat.goPhoneHome();
+          syncPhoneUi();
+        } else if (combat.phoneApp === 'clock') {
+          if (combat.clockEditing) {
+            timeOfDay = (timeOfDay + 0.035) % 1;
+            combat.phoneScreenForce = true;
+            bioSynth.playUiTick(660);
+          } else {
+            combat.goPhoneHome();
+            syncPhoneUi();
+          }
+        } else {
+          combat.toggleLikeReel();
+        }
       }
     }
   }
@@ -858,6 +1083,7 @@
 <svelte:window
   onkeydown={handleKeyDown}
   onkeyup={handleKeyUp}
+  onblur={handleWindowBlur}
   onmousemove={handleMouseMove}
   onmouseup={handleMouseUp}
   onwheel={handleWheel}
@@ -893,9 +1119,9 @@
         <div><strong>WASD</strong> Move / Swim</div>
         <div><strong>Shift</strong> Sprint / Swim Fast</div>
         <div><strong>Space / C</strong> Jump / Ascend & Dive</div>
-        <div><strong>1–7 / Scroll</strong> Hotbar Tools</div>
-        <div><strong>Hold E / Click</strong> Scan, Fire, Grapple, Play, or Scroll</div>
-        <div><strong>Right-Click</strong> Zoom / Reel / Riff / Like</div>
+        <div><strong>1–8 / Scroll</strong> Hotbar Tools (8: Lantern)</div>
+        <div><strong>Hold E / Click</strong> Scan, Fire, Grapple, Place Lantern, or Phone</div>
+        <div><strong>Esc</strong> Phone Menu (Seed, Audio, Studio)</div>
         <div><strong>Tab / F</strong> Open Field Atlas</div>
         <div><strong>M</strong> Mute Audio</div>
       </div>
@@ -919,6 +1145,11 @@
     {weaponCooldownFrac}
     {guitarNote}
     {reelIndex}
+    {phoneApp}
+    {phoneHomeIndex}
+    {mapZoomIdx}
+    {clockEditing}
+    {lanternPlacedDist}
     {isZooming}
     {isCrouching}
     {isSprinting}
@@ -927,14 +1158,24 @@
     {submerged}
     {damageFlash}
     {muted}
+    {audioVolume}
     {pointerLocked}
+    {escapeOpen}
     {toasts}
-    onSelectWeapon={(id) => (activeWeapon = id)}
+    onSelectWeapon={(id) => {
+      activeWeapon = id;
+      combat.clockEditing = false;
+      combat.phoneScreenForce = true;
+      syncPhoneUi();
+    }}
     onOpenGuide={toggleGuide}
+    onResume={resumeWorld}
+    onOpenMenu={openEscapeMenu}
     onToggleMute={toggleMute}
+    onSetVolume={handleSetVolume}
     onShareCoords={shareCurrentCoords}
     onRandomSeed={handleRandomSeed}
-    onSetTimeOfDay={(v) => (timeOfDay = v)}
+    onApplySeed={(seed) => applyWorldSeed(seed)}
   />
 {/if}
 
@@ -944,7 +1185,7 @@
     {catalog}
     {worldSeed}
     {renderer}
-    onClose={() => (guideOpen = false)}
+    onClose={closeGuide}
     onUpdateEntry={handleUpdateEntry}
   />
 {/if}

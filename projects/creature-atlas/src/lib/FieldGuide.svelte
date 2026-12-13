@@ -138,6 +138,9 @@
                 <div class="card-sub mono">
                   <span style="color: {biome.accentColor}">{biome.name}</span>
                   <span>· {species.bodyPlan}</span>
+                  {#if species.activityCycle === 'nocturnal'}
+                    <span>· nocturnal</span>
+                  {/if}
                 </div>
               </div>
             </button>

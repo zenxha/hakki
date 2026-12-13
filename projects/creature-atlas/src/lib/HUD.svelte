@@ -1,6 +1,12 @@
 <script lang="ts">
   import { WEAPONS, type WeaponId } from '../game/combat';
   import type { CreatureEntity } from '../game/ecosystem';
+  import {
+    getTimePhaseLabel,
+    MAP_ZOOM_METERS,
+    PHONE_HOME_APPS,
+    type PhoneAppId,
+  } from '../game/phoneScreen';
   import type { CatalogEntry } from '../game/storage';
   import { BIOMES, type BiomeId } from '../procgen/biomes';
 
@@ -23,6 +29,11 @@
     weaponCooldownFrac: number;
     guitarNote: string;
     reelIndex: number;
+    phoneApp: PhoneAppId;
+    phoneHomeIndex: number;
+    mapZoomIdx: number;
+    clockEditing: boolean;
+    lanternPlacedDist: number | null;
     isZooming: boolean;
     isCrouching: boolean;
     isSprinting: boolean;
@@ -31,14 +42,19 @@
     submerged: boolean;
     damageFlash: number;
     muted: boolean;
+    audioVolume: number;
     pointerLocked: boolean;
+    escapeOpen: boolean;
     toasts: ToastMessage[];
     onSelectWeapon: (id: WeaponId) => void;
     onOpenGuide: () => void;
+    onResume: () => void;
+    onOpenMenu: () => void;
     onToggleMute: () => void;
+    onSetVolume: (vol: number) => void;
     onShareCoords: () => void;
     onRandomSeed: () => void;
-    onSetTimeOfDay: (value: number) => void;
+    onApplySeed: (seed: number) => void;
   }
 
   let {
@@ -54,6 +70,11 @@
     weaponCooldownFrac,
     guitarNote,
     reelIndex,
+    phoneApp,
+    phoneHomeIndex,
+    mapZoomIdx,
+    clockEditing,
+    lanternPlacedDist,
     isZooming,
     isCrouching,
     isSprinting,
@@ -62,25 +83,48 @@
     submerged,
     damageFlash,
     muted,
+    audioVolume,
     pointerLocked,
+    escapeOpen,
     toasts,
     onSelectWeapon,
     onOpenGuide,
+    onResume,
+    onOpenMenu,
     onToggleMute,
+    onSetVolume,
     onShareCoords,
     onRandomSeed,
-    onSetTimeOfDay,
+    onApplySeed,
   }: Props = $props();
 
-  const biome = $derived(BIOMES[biomeId]);
-  const currentWeaponDef = $derived(WEAPONS.find((w) => w.id === activeWeapon) ?? WEAPONS[0]);
-  const timeLabel = $derived.by(() => {
-    const t = ((timeOfDay % 1) + 1) % 1;
-    if (t < 0.14 || t > 0.88) return 'Dawn';
-    if (t < 0.44) return 'Day';
-    if (t < 0.58) return 'Dusk';
-    return 'Night';
+  let seedInput = $state('');
+  let coordsCopied = $state(false);
+
+  $effect(() => {
+    seedInput = String(worldSeed);
   });
+
+  const currentWeaponDef = $derived(WEAPONS.find((w) => w.id === activeWeapon) ?? WEAPONS[0]);
+  const timePhase = $derived(getTimePhaseLabel(timeOfDay));
+  const selectedHomeApp = $derived(PHONE_HOME_APPS[phoneHomeIndex] ?? PHONE_HOME_APPS[0]);
+  const zoomMeters = $derived(MAP_ZOOM_METERS[mapZoomIdx % MAP_ZOOM_METERS.length]);
+
+  function submitCustomSeed(e: Event): void {
+    e.preventDefault();
+    const parsed = Math.floor(Number(seedInput));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      onApplySeed(parsed);
+    }
+  }
+
+  function handleCopyCoords(): void {
+    onShareCoords();
+    coordsCopied = true;
+    setTimeout(() => {
+      coordsCopied = false;
+    }, 1800);
+  }
 </script>
 
 {#if submerged}
@@ -97,95 +141,79 @@
 
 <div class="hud">
   <div class="top-row">
-    <div class="glass status-card">
-      <div class="biome-row">
-        <span class="dot" style="background: {biome.accentColor}"></span>
-        <strong>{submerged ? 'Submerged Reef' : biome.name}</strong>
-        <span class="mono seed">#{worldSeed}</span>
-      </div>
-      <div class="mono coords">
-        X: {Math.round(coords.x)} · Z: {Math.round(coords.z)} · {timeLabel}
-      </div>
-      <div class="time-row">
-        <span class="mono tiny">SKY</span>
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.01"
-          value={timeOfDay}
-          oninput={(e) => onSetTimeOfDay(Number((e.currentTarget as HTMLInputElement).value))}
-          aria-label="Time of day"
-        />
-      </div>
-    </div>
-
+    <div class="top-spacer"></div>
     <div class="top-actions">
       <button class="glass action-btn primary" onclick={onOpenGuide}>
         Field Atlas <span class="mono badge">{discoveredCount}</span> <span class="key mono">Tab</span>
       </button>
-      <button class="glass action-btn" onclick={onShareCoords}>Copy Coords</button>
-      <button class="glass action-btn" onclick={onRandomSeed}>New Seed</button>
-      <a class="glass action-btn" href="?viewer=1" title="Open Creature Randomizer Studio">Studio</a>
-      <button class="glass action-btn" onclick={onToggleMute} title="Toggle audio (M)">
-        {muted ? 'Audio Off' : 'Audio On'}
+      <button class="glass action-btn" onclick={onOpenMenu} title="Open Phone Menu (Esc)">
+        Menu <span class="key mono">Esc</span>
       </button>
     </div>
   </div>
 
   <!-- Center Scanner / Weapon Reticle -->
-  <div class="reticle-wrap">
-    <div
-      class="reticle"
-      class:targeted={Boolean(target)}
-      class:scanning={scanProgress > 0.01}
-      class:weapon-mode={activeWeapon !== 'magnifier'}
-      style="--w-accent: {currentWeaponDef.accent}"
-    >
-      <svg viewBox="0 0 64 64" class="ring">
-        <circle cx="32" cy="32" r="24" class="ring-bg" />
-        {#if scanProgress > 0}
-          <circle
-            cx="32"
-            cy="32"
-            r="24"
-            class="ring-fill"
-            stroke-dasharray={150.8}
-            stroke-dashoffset={150.8 * (1 - scanProgress)}
-          />
-        {/if}
-      </svg>
-      <div class="dot-center"></div>
-    </div>
-
-    {#if target}
-      {@const g = target.creature.genome}
-      {@const known = Boolean(targetEntry)}
-      {@const hpPct = Math.max(0, Math.min(100, (target.creature.hp / target.creature.maxHp) * 100))}
-      <div class="glass target-tag" class:enraged={target.creature.behavior === 'enraged'}>
-        <div class="target-title">
-          <span>{g.unindexable ? '??? Signal Interference' : known ? targetEntry?.customName || g.commonName : '??? Uncatalogued Specimen'}</span>
-          <span class="mono dist">{target.distance.toFixed(1)}m</span>
-        </div>
-        <div class="hp-bar">
-          <div class="hp-fill" style="width: {hpPct}%"></div>
-        </div>
-        <div class="target-meta mono">
-          <span class="beh-pill" class:angry={target.creature.behavior === 'enraged'}>{target.creature.behavior}</span>
-          <span>{g.temperament}</span>
-          <span>· {g.habitat}</span>
-          {#if g.isGargantuan}
-            <span class="beh-pill">· gargantuan</span>
+  {#if !escapeOpen}
+    <div class="reticle-wrap">
+      <div
+        class="reticle"
+        class:targeted={Boolean(target) && activeWeapon === 'magnifier'}
+        class:scanning={scanProgress > 0.01}
+        class:weapon-mode={activeWeapon !== 'magnifier'}
+        style="--w-accent: {currentWeaponDef.accent}"
+      >
+        <svg viewBox="0 0 64 64" class="ring">
+          <circle cx="32" cy="32" r="24" class="ring-bg" />
+          {#if scanProgress > 0}
+            <circle
+              cx="32"
+              cy="32"
+              r="24"
+              class="ring-fill"
+              stroke-dasharray={150.8}
+              stroke-dashoffset={150.8 * (1 - scanProgress)}
+            />
           {/if}
-          {#if g.unindexable}
-            <span class="prompt">· UNINDEXABLE</span>
-          {:else if !known}
-            <span class="prompt">· [E] Identify</span>
-          {/if}
-        </div>
+        </svg>
+        <div class="dot-center"></div>
       </div>
-    {/if}
-  </div>
+
+      {#if target && activeWeapon === 'magnifier'}
+        {@const g = target.creature.genome}
+        {@const known = Boolean(targetEntry)}
+        <div class="glass target-tag" class:enraged={target.creature.behavior === 'enraged'}>
+          <div class="target-title">
+            <span>{g.unindexable ? '??? Signal Interference' : known ? targetEntry?.customName || g.commonName : '??? Uncatalogued Specimen'}</span>
+            <span class="mono dist">{target.distance.toFixed(1)}m</span>
+          </div>
+          {#if known && !g.unindexable}
+            <div class="target-meta mono">
+              <span class="beh-pill" class:angry={target.creature.behavior === 'enraged'}>{target.creature.behavior}</span>
+              <span>{g.temperament}</span>
+              <span>· {g.habitat}</span>
+              {#if target.creature.isJuvenile}
+                <span class="beh-pill">· juvenile</span>
+              {/if}
+              {#if g.activityCycle === 'nocturnal'}
+                <span class="beh-pill">· nocturnal</span>
+              {/if}
+              {#if g.isGargantuan}
+                <span class="beh-pill">· gargantuan</span>
+              {/if}
+            </div>
+          {:else}
+            <div class="target-meta mono">
+              {#if g.unindexable}
+                <span class="prompt">UNINDEXABLE</span>
+              {:else}
+                <span class="prompt">[E] / M1 Identify</span>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   <div class="bottom-row">
     <div class="toasts">
@@ -197,47 +225,140 @@
       {/each}
     </div>
 
-    <div class="controls-bar mono">
-      {#if isSwinging}
-        <span class="stance sprint">GRAPPLED · M2 / Shift Reel · Space Detach</span>
-      {:else if activeWeapon === 'guitar'}
-        <span class="stance sprint">GUITAR · Aim Pitch = Fret · M1 Strum · M2 Riff · Shift Power{guitarNote ? ` · [${guitarNote}]` : ''}</span>
-      {:else if activeWeapon === 'phone'}
-        <span class="stance sprint">REELS · M1 Next Reel · M2 Like ♥ · Reel #{reelIndex}</span>
-      {:else if submerged}
-        <span class="stance swim">SUBMERGED · SPACE Ascend · C Dive</span>
-      {:else if inWater}
-        <span class="stance swim">SWIMMING</span>
-      {:else if isCrouching}
-        <span class="stance stealth">CROUCHING (STEALTH)</span>
-      {:else if isSprinting}
-        <span class="stance sprint">SPRINTING</span>
-      {/if}
-      {#if !pointerLocked}
-        <span class="click-hint">Click world to engage · 1-7 tools · E scan · Tab Atlas</span>
-      {/if}
-    </div>
-
-    <!-- 7-Slot Hotbar -->
-    <div class="hotbar">
-      {#each WEAPONS as weapon}
-        {@const active = activeWeapon === weapon.id}
-        <button
-          class="glass slot"
-          class:active
-          style="--w-accent: {weapon.accent}"
-          onclick={() => onSelectWeapon(weapon.id)}
-        >
-          <span class="slot-num mono">{weapon.slot}</span>
-          <div class="slot-name">{weapon.name}</div>
-          {#if active && weaponCooldownFrac > 0}
-            <div class="cd-bar" style="width: {weaponCooldownFrac * 100}%"></div>
+    {#if !escapeOpen}
+      <div class="controls-bar mono">
+        {#if isSwinging}
+          <span class="stance sprint">GRAPPLED · M2 / Shift Reel · Space Detach</span>
+        {:else if activeWeapon === 'guitar'}
+          <span class="stance sprint">GUITAR · Aim Pitch = Fret · M1 Strum · M2 Riff · Shift Power{guitarNote ? ` · [${guitarNote}]` : ''}</span>
+        {:else if activeWeapon === 'lantern'}
+          {#if lanternPlacedDist !== null}
+            <span class="stance sprint">LANTERN PLACED ({lanternPlacedDist.toFixed(0)}m) · M1 / M2 / R Recall</span>
+          {:else}
+            <span class="stance sprint">LANTERN · M1 Place Down · Lights Caves & Night</span>
           {/if}
-        </button>
-      {/each}
-    </div>
+        {:else if activeWeapon === 'phone'}
+          {#if phoneApp === 'home'}
+            <span class="stance sprint">PHONE HOME · M1 Open ({selectedHomeApp.label}) · M2 Cycle</span>
+          {:else if phoneApp === 'map'}
+            <span class="stance swim">MAP RADAR · M1 Zoom ({zoomMeters}m) · M2 / Q Home</span>
+          {:else if phoneApp === 'clock'}
+            <span class="stance {clockEditing ? 'sprint' : 'stealth'}">
+              {clockEditing ? `CLOCK (EDITING ${timePhase.toUpperCase()}) · M1 ◄ · M2 ► · E Done` : `CLOCK (${timePhase.toUpperCase()}) · E Edit Time · M2 / Q Home`}
+            </span>
+          {:else}
+            <span class="stance sprint">REELS · M1 Next Reel · M2 Like ♥ · Q Home · #{reelIndex}</span>
+          {/if}
+        {:else if submerged}
+          <span class="stance swim">SUBMERGED · SPACE Ascend · C Dive</span>
+        {:else if inWater}
+          <span class="stance swim">SWIMMING</span>
+        {:else if isCrouching}
+          <span class="stance stealth">CROUCHING (STEALTH)</span>
+        {:else if isSprinting}
+          <span class="stance sprint">SPRINTING</span>
+        {/if}
+        {#if lanternPlacedDist !== null && activeWeapon !== 'lantern'}
+          <span class="stance stealth">LANTERN LIT ({lanternPlacedDist.toFixed(0)}m) · R Recall</span>
+        {/if}
+        {#if !pointerLocked}
+          <span class="click-hint">Click world to engage · 1-8 tools · Esc Menu · Tab Atlas</span>
+        {/if}
+      </div>
+
+      <!-- 7-Slot Hotbar -->
+      <div class="hotbar">
+        {#each WEAPONS as weapon}
+          {@const active = activeWeapon === weapon.id}
+          <button
+            class="glass slot"
+            class:active
+            style="--w-accent: {weapon.accent}"
+            onclick={() => onSelectWeapon(weapon.id)}
+          >
+            <span class="slot-num mono">{weapon.slot}</span>
+            <div class="slot-name">{weapon.name}</div>
+            {#if active && weaponCooldownFrac > 0}
+              <div class="cd-bar" style="width: {weaponCooldownFrac * 100}%"></div>
+            {/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
 </div>
+
+<!-- Centered Escape Menu fitted seamlessly inside the WebGPU 3D Phone OLED Screen -->
+{#if escapeOpen}
+  <div
+    class="escape-backdrop"
+    role="presentation"
+    onmousedown={(e) => {
+      if (e.target === e.currentTarget) onResume();
+    }}
+  >
+    <div class="phone-screen-overlay" role="dialog" aria-label="Phone System Menu">
+      <div class="phone-header">
+        <div class="os-title">HAKKI OS</div>
+      </div>
+
+      <div class="phone-body">
+        <button class="phone-btn primary" onclick={onResume}>
+          <span>Resume</span>
+          <span class="mono tiny-k">Esc</span>
+        </button>
+
+        <div class="phone-section">
+          <div class="sec-label mono">AUDIO</div>
+          <div class="audio-row">
+            <button class="phone-btn compact" onclick={onToggleMute}>
+              {muted ? 'Muted' : 'Audio On'}
+            </button>
+            <input
+              class="vol-slider"
+              type="range"
+              min="0"
+              max="1"
+              step="0.02"
+              value={muted ? 0 : audioVolume}
+              oninput={(e) => onSetVolume(Number((e.currentTarget as HTMLInputElement).value))}
+              aria-label="Master Volume"
+            />
+          </div>
+        </div>
+
+        <div class="phone-section">
+          <div class="sec-label mono">SEED #{worldSeed}</div>
+          <form class="seed-row" onsubmit={submitCustomSeed}>
+            <input
+              class="seed-input mono"
+              type="number"
+              min="1"
+              bind:value={seedInput}
+              aria-label="World seed"
+            />
+            <button class="phone-btn compact" type="submit">Go</button>
+            <button class="phone-btn compact" type="button" onclick={onRandomSeed}>New</button>
+          </form>
+          <button class="phone-btn subtle" onclick={handleCopyCoords}>
+            <span>{coordsCopied ? 'Copied URL!' : 'Copy Coords & Seed'}</span>
+          </button>
+        </div>
+
+        <div class="phone-links">
+          <a class="phone-btn" href="?viewer=1">
+            <span>Creature Studio</span>
+            <span class="mono tiny-k">↗</span>
+          </a>
+          <a class="phone-btn danger" href="../">
+            <span>Return to Hakki</span>
+            <span class="mono tiny-k">⌂</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <style>
   .submerged-vignette {
@@ -287,56 +408,11 @@
     justify-content: space-between;
     align-items: flex-start;
     gap: 12px;
-    flex-wrap: wrap;
   }
 
-  .status-card {
-    padding: 10px 14px;
-    pointer-events: auto;
-    min-width: 215px;
-  }
-
-  .biome-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 14px;
-  }
-
-  .dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-  }
-
-  .seed {
-    margin-left: auto;
-    font-size: 11px;
-    color: var(--text-muted);
-  }
-
-  .coords {
-    font-size: 11px;
-    color: var(--text-muted);
-    margin-top: 4px;
-  }
-
-  .time-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 6px;
-  }
-
-  .time-row input {
-    width: 130px;
-    accent-color: var(--accent);
-    cursor: pointer;
-  }
-
-  .tiny {
-    font-size: 10px;
-    color: var(--text-muted);
+  .top-spacer {
+    width: 1px;
+    height: 1px;
   }
 
   .top-actions {
@@ -467,25 +543,8 @@
     font-size: 12px;
   }
 
-  .hp-bar {
-    height: 4px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.12);
-    margin: 6px 0 4px;
-    overflow: hidden;
-  }
-
-  .hp-fill {
-    height: 100%;
-    background: linear-gradient(90deg, #38e8d6, #6ef28b);
-    transition: width 0.12s ease;
-  }
-
-  .target-tag.enraged .hp-fill {
-    background: linear-gradient(90deg, #fb7185, #f59e56);
-  }
-
   .target-meta {
+    margin-top: 5px;
     font-size: 11px;
     color: var(--text-muted);
     display: flex;
@@ -616,5 +675,158 @@
     bottom: 0;
     height: 3px;
     background: var(--w-accent);
+  }
+
+  /* Escape Menu centered directly on the 3D Phone OLED screen */
+  .escape-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    display: grid;
+    place-items: center;
+    background: rgba(3, 8, 16, 0.26);
+    pointer-events: auto;
+  }
+
+  .phone-screen-overlay {
+    --phone-h: min(71vh, calc(86vw * 134 / 71));
+    height: var(--phone-h);
+    width: calc(var(--phone-h) * 71 / 134);
+    padding: clamp(24px, 4.4vh, 40px) clamp(12px, 2vh, 22px) clamp(14px, 2.2vh, 22px);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    color: #f8fafc;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    box-sizing: border-box;
+    overflow-y: auto;
+  }
+
+  .phone-header {
+    text-align: center;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(148, 185, 220, 0.22);
+  }
+
+  .os-title {
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: #38e8d6;
+  }
+
+  .phone-body {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    margin-top: 10px;
+    flex: 1;
+    justify-content: center;
+  }
+
+  .phone-section {
+    background: rgba(12, 22, 36, 0.78);
+    border: 1px solid rgba(148, 185, 220, 0.2);
+    border-radius: 12px;
+    padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .sec-label {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #bae6fd;
+  }
+
+  .audio-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .vol-slider {
+    flex: 1;
+    min-width: 0;
+    accent-color: #38e8d6;
+    cursor: pointer;
+  }
+
+  .seed-row {
+    display: flex;
+    gap: 6px;
+  }
+
+  .seed-input {
+    flex: 1;
+    min-width: 0;
+    background: rgba(6, 12, 22, 0.88);
+    border: 1px solid rgba(148, 185, 220, 0.32);
+    border-radius: 8px;
+    padding: 8px 9px;
+    color: #f8fafc;
+    font-size: 14px;
+    font-weight: 700;
+  }
+
+  .phone-links {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .phone-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 11px 13px;
+    border-radius: 11px;
+    background: rgba(16, 29, 46, 0.88);
+    border: 1px solid rgba(148, 185, 220, 0.26);
+    color: #f8fafc;
+    font-size: 15px;
+    font-weight: 700;
+    text-decoration: none;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background 0.12s ease;
+  }
+
+  .phone-btn:hover {
+    border-color: #38e8d6;
+    background: rgba(20, 42, 62, 0.94);
+  }
+
+  .phone-btn.primary {
+    background: rgba(20, 82, 86, 0.9);
+    border-color: rgba(56, 232, 214, 0.72);
+    color: #e6fffb;
+  }
+
+  .phone-btn.compact {
+    padding: 8px 11px;
+    font-size: 13px;
+    font-weight: 700;
+    justify-content: center;
+  }
+
+  .phone-btn.subtle {
+    padding: 8px 10px;
+    font-size: 13px;
+    font-weight: 700;
+    justify-content: center;
+    background: rgba(10, 18, 30, 0.76);
+  }
+
+  .phone-btn.danger:hover {
+    border-color: #fb7185;
+  }
+
+  .tiny-k {
+    font-size: 12px;
+    font-weight: 700;
+    color: #94a3b8;
   }
 </style>

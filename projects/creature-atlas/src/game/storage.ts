@@ -33,9 +33,19 @@ export function rehydrateCreatureGenome(
     raw?.habitat === 'aquatic' ||
     raw?.bodyPlan === 'jelly' ||
     raw?.bodyPlan === 'ray' ||
-    raw?.bodyPlan === 'leviathan';
-
-  const base = generateSpeciesFromSeed(seed, biome, aquatic, Boolean(raw?.isGargantuan), raw?.bodyPlan === 'anomaly');
+    raw?.bodyPlan === 'leviathan' ||
+    raw?.bodyPlan === 'benthic';
+  const abyssTier: 0 | 1 | 2 = raw?.abyssTier === 2 ? 2 : raw?.abyssTier === 1 ? 1 : 0;
+  const forceNocturnal = raw?.activityCycle === 'nocturnal';
+  const base = generateSpeciesFromSeed(
+    seed,
+    biome,
+    aquatic,
+    Boolean(raw?.isGargantuan),
+    raw?.bodyPlan === 'anomaly',
+    abyssTier,
+    forceNocturnal,
+  );
   if (!raw || typeof raw !== 'object') return base;
 
   const merged = { ...base } as Record<string, unknown>;
