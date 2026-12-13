@@ -75,6 +75,49 @@ describe('compileProgression', () => {
     expect(bar0SwungUpper.length).toBeGreaterThan(0);
     expect(bar0SwungUpper[0].startSec).toBeGreaterThan(bar0StraightUpper[0].startSec);
   });
+
+  it('schedules phraseNotes with role "phrase" and applies swing in jazz feel', () => {
+    const eventsWithPhrase: VoicingEvent[] = [
+      {
+        bass: 41,
+        upper: [57, 60, 64, 67],
+        beats: 4,
+        phraseNotes: [
+          { midi: 69, beatOffset: 3.0, durationBeats: 0.45, velocityScale: 0.68 },
+          { midi: 71, beatOffset: 3.5, durationBeats: 0.45, velocityScale: 0.72 },
+        ],
+      },
+      {
+        bass: 43,
+        upper: [59, 62, 65, 72],
+        beats: 4,
+      },
+    ];
+
+    const straight = compileProgression(eventsWithPhrase, {
+      bpm: 120,
+      feel: 'jazz',
+      swing: 0.5,
+      humanize: false,
+    });
+    const swung = compileProgression(eventsWithPhrase, {
+      bpm: 120,
+      feel: 'jazz',
+      swing: 0.68,
+      humanize: false,
+    });
+
+    const straightPhrase = straight.notes.filter((n) => n.role === 'phrase');
+    const swungPhrase = swung.notes.filter((n) => n.role === 'phrase');
+
+    expect(straightPhrase).toHaveLength(2);
+    expect(swungPhrase).toHaveLength(2);
+
+    // Beat 3.0 on-beat stays aligned; beat 3.5 off-beat shifts later with swing
+    expect(swungPhrase[0].startSec).toBeCloseTo(straightPhrase[0].startSec, 5);
+    expect(swungPhrase[1].startSec).toBeGreaterThan(straightPhrase[1].startSec);
+    expect(swungPhrase[1].startSec).toBeCloseTo(3.68 * 0.5, 4);
+  });
 });
 
 describe('pickAnchor', () => {

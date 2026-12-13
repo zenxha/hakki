@@ -548,22 +548,55 @@ export function parseProgression(
 
     if (tokens.length === 0) continue;
 
-    const barChords: ChordSpec[] = [];
+    const barChords: Array<{ chord: ChordSpec; explicitBeats?: number }> = [];
     for (const tok of tokens) {
-      const parsed = parseChordToken(tok, fallbackTonic);
+      let chordTok = tok;
+      let explicitBeats: number | undefined;
+      const beatMatch = tok.match(/^(.+):(\d+(?:\.\d+)?)$/);
+      if (beatMatch) {
+        const val = Number(beatMatch[2]);
+        if (Number.isFinite(val) && val > 0) {
+          chordTok = beatMatch[1];
+          explicitBeats = val;
+        }
+      }
+
+      const parsed = parseChordToken(chordTok, fallbackTonic);
       if (parsed) {
         seenModes.add(parsed.mode);
-        barChords.push(parsed.chord);
+        barChords.push({ chord: parsed.chord, explicitBeats });
       } else {
         errors.push(`Unrecognized chord token: "${tok}"`);
       }
     }
 
     if (barChords.length > 0) {
-      const beatsEach = hasBarlines ? beatsPerBar / barChords.length : beatsPerBar;
-      for (const c of barChords) {
-        c.beats = beatsEach;
-        chords.push(c);
+      const hasExplicit = barChords.some((entry) => entry.explicitBeats !== undefined);
+      if (hasExplicit) {
+        const explicitSum = barChords.reduce(
+          (acc, entry) => acc + (entry.explicitBeats ?? 0),
+          0,
+        );
+        const unspecifiedCount = barChords.filter(
+          (entry) => entry.explicitBeats === undefined,
+        ).length;
+        const remaining = Math.max(0, beatsPerBar - explicitSum);
+        const fallbackBeats =
+          unspecifiedCount > 0 && remaining > 0
+            ? remaining / unspecifiedCount
+            : hasBarlines
+              ? beatsPerBar / barChords.length
+              : beatsPerBar;
+        for (const entry of barChords) {
+          entry.chord.beats = entry.explicitBeats ?? fallbackBeats;
+          chords.push(entry.chord);
+        }
+      } else {
+        const beatsEach = hasBarlines ? beatsPerBar / barChords.length : beatsPerBar;
+        for (const entry of barChords) {
+          entry.chord.beats = beatsEach;
+          chords.push(entry.chord);
+        }
       }
     }
   }

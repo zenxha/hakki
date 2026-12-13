@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   PRESETS,
+  adjustChordBeatsInMeasure,
   applySpice,
   describeHarmonicRole,
+  enforceMeasureBeats,
   formatChordSpec,
   formatChordSymbolForTonic,
+  formatProgressionWithBars,
+  generateIntermediatePhrase,
+  getChordScale,
   inferTonic,
   normalizePitchClass,
+  packIntoMeasures,
   parseChordToken,
   parseProgression,
   suggestReharms,
@@ -249,6 +255,141 @@ describe('curated presets', () => {
         loop: true,
       });
       expect(voiced).toHaveLength(preset.chords.length);
+    }
+  });
+});
+
+describe('measure system & strict beat enforcement', () => {
+  it('packs chords into measures and reports completeness', () => {
+    const chords = parseProgression('| Imaj7 vi7 | ii7 V7 |', {
+      tonic: 0,
+      beatsPerBar: 4,
+    }).chords;
+    const measures = packIntoMeasures(chords, 4);
+    expect(measures).toHaveLength(2);
+    expect(measures.every((m) => m.isComplete && m.totalBeats === 4)).toBe(true);
+    expect(measures[0].slots.map((s) => s.startBeat)).toEqual([0, 2]);
+  });
+
+  it('enforces every bar strictly sums to 4 in 4/4 and 3 in 3/4, and all 12 presets have complete bars', () => {
+    const uneven: ChordSpec[] = [
+      { root: 5, quality: 'maj7', beats: 2 },
+      { root: 7, quality: '7', beats: 1 },
+      { root: 0, quality: 'maj7', beats: 5 },
+    ];
+
+    const res4 = enforceMeasureBeats(uneven, 4);
+    expect(res4.adjusted).toBe(true);
+    expect(res4.measures.length).toBeGreaterThanOrEqual(2);
+    for (const m of res4.measures) {
+      expect(m.isComplete).toBe(true);
+      expect(m.totalBeats).toBe(4);
+    }
+
+    const res3 = enforceMeasureBeats(uneven, 3);
+    expect(res3.measures.length).toBeGreaterThanOrEqual(2);
+    for (const m of res3.measures) {
+      expect(m.isComplete).toBe(true);
+      expect(m.totalBeats).toBe(3);
+    }
+
+    for (const preset of PRESETS) {
+      const bpb = preset.beatsPerBar ?? 4;
+      const packed = packIntoMeasures(preset.chords, bpb);
+      expect(packed.length).toBeGreaterThan(0);
+      for (const m of packed) {
+        expect(m.isComplete).toBe(true);
+        expect(m.totalBeats).toBe(bpb);
+      }
+    }
+  });
+
+  it('adjustChordBeatsInMeasure rebalances 2+2 -> 3+1 while preserving bar sum = 4', () => {
+    const chords = parseProgression('| IVmaj7 III7 | vi7 v7 |', {
+      tonic: 0,
+      beatsPerBar: 4,
+    }).chords;
+
+    const rebalanced = adjustChordBeatsInMeasure(chords, 0, 1, 4);
+    expect(rebalanced[0].beats).toBe(3);
+    expect(rebalanced[1].beats).toBe(1);
+    expect(rebalanced[2].beats).toBe(2);
+    expect(rebalanced[3].beats).toBe(2);
+
+    const measures = packIntoMeasures(rebalanced, 4);
+    expect(measures.every((m) => m.isComplete && m.totalBeats === 4)).toBe(true);
+
+    // Clamps at minimum 1 beat without violating measure sum
+    const clamped = adjustChordBeatsInMeasure(rebalanced, 0, 2, 4);
+    expect(clamped[0].beats).toBe(3);
+    expect(clamped[1].beats).toBe(1);
+  });
+
+  it('formatProgressionWithBars round-trips barlines and unequal beat suffixes cleanly', () => {
+    const chords = parseProgression('| IVmaj7 III7 | vi7 v7 |', {
+      tonic: 0,
+      beatsPerBar: 4,
+    }).chords;
+    const skewed = adjustChordBeatsInMeasure(chords, 0, 1, 4);
+
+    const formatted = formatProgressionWithBars(skewed, 0, 'roman', 4);
+    expect(formatted).toContain('|');
+    expect(formatted).toContain(':3');
+    expect(formatted).toContain(':1');
+
+    const reparsed = parseProgression(formatted, { tonic: 0, beatsPerBar: 4 });
+    expect(reparsed.errors).toEqual([]);
+    expect(reparsed.chords.map((c) => c.beats)).toEqual([3, 1, 2, 2]);
+  });
+});
+
+describe('chord-scales & intermediate scalewise phrasing', () => {
+  it('selects idiomatic chord-scales for dominant, altered, minor, and major chords', () => {
+    const [iv, iii7, vi7] = parseProgression('Fmaj7 E7 Am7', { tonic: 0 }).chords;
+    expect(getChordScale(iv, 0, iii7).name).toBe('Lydian');
+    expect(getChordScale(iii7, 0, vi7).name).toBe('Phrygian Dominant');
+    expect(getChordScale(vi7, 0).name).toBe('Aeolian');
+
+    const [g7alt] = parseProgression('G7alt', { tonic: 0 }).chords;
+    expect(getChordScale(g7alt, 0).name).toBe('Altered');
+  });
+
+  it('generates empty phrases for off and monotonic in-bar phrases for subtle and melodic', () => {
+    const chords = parseProgression('| Fmaj7 | E7 | Am7 | Dm7 |', {
+      tonic: 0,
+      beatsPerBar: 4,
+    }).chords;
+    const voiced = voiceProgression(chords, { style: 'smooth', tonic: 0, loop: true });
+
+    expect(generateIntermediatePhrase(voiced[0], voiced[1], 0, 'off')).toEqual([]);
+
+    for (const level of ['subtle', 'melodic'] as const) {
+      for (let i = 0; i < voiced.length; i++) {
+        const curr = voiced[i];
+        const next = voiced[(i + 1) % voiced.length];
+        const beats = curr.chord.beats ?? 4;
+        const notes = generateIntermediatePhrase(curr, next, 0, level);
+        expect(notes.length).toBeGreaterThanOrEqual(level === 'melodic' ? 2 : 1);
+
+        const scalePcs = new Set<number>(
+          getChordScale(curr.chord, 0, next.chord).pitchClasses,
+        );
+
+        for (let k = 0; k < notes.length; k++) {
+          const pn = notes[k];
+          expect(pn.beatOffset).toBeGreaterThan(0);
+          expect(pn.beatOffset).toBeLessThan(beats);
+          if (k > 0) {
+            expect(pn.beatOffset).toBeGreaterThan(notes[k - 1].beatOffset);
+          }
+          expect(pn.midi).toBeGreaterThanOrEqual(58);
+          expect(pn.midi).toBeLessThanOrEqual(84);
+          if (pn.kind === 'scale') {
+            expect(scalePcs.has(normalizePitchClass(pn.midi))).toBe(true);
+          }
+        }
+        expect(notes[notes.length - 1].kind).toBe('approach');
+      }
     }
   });
 });

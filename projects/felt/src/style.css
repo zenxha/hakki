@@ -174,9 +174,14 @@ body {
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
-.step-btn:hover {
+.step-btn:hover:not(:disabled) {
   border-color: var(--rule-hi);
   background: var(--surface-hi);
+}
+
+.step-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 /* Main Stage */
@@ -205,11 +210,41 @@ body {
 
 .chord-strip {
   flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 18px 0;
+  min-height: 92px;
+}
+
+.measure-bar {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  border-left: 1px solid var(--rule);
+  padding: 2px 8px 6px 10px;
+  min-width: 0;
+}
+
+.measure-bar:last-child {
+  border-right: 1px solid var(--rule);
+}
+
+.measure-num {
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+  color: var(--dim);
+  margin-bottom: 4px;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.measure-chords {
+  flex: 1;
+  display: flex;
   align-items: stretch;
-  gap: 10px 14px;
-  min-height: 82px;
+  gap: 4px;
+  min-width: 0;
 }
 
 .chord-cell {
@@ -217,15 +252,16 @@ body {
   position: relative;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 3px;
-  padding: 10px 14px 10px;
-  min-width: 72px;
+  border-radius: 2px;
+  padding: 6px 8px 7px;
+  min-width: 0;
   cursor: pointer;
   display: inline-flex;
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
   text-align: left;
+  overflow: hidden;
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
@@ -252,8 +288,8 @@ body {
   content: "";
   position: absolute;
   top: -1px;
-  left: 8px;
-  right: 8px;
+  left: 6px;
+  right: 6px;
   height: 2px;
   background: var(--tone-ext);
   border-radius: 1px;
@@ -261,19 +297,67 @@ body {
 
 .chord-primary {
   font-family: var(--mono);
-  font-size: clamp(24px, 4vw, 38px);
+  font-size: clamp(22px, 3vw, 32px);
   font-weight: 500;
   line-height: 1.08;
   letter-spacing: -0.02em;
   color: var(--fg);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.measure-bar.is-split .chord-primary {
+  font-size: clamp(16px, 2.2vw, 22px);
+}
+
+.chord-sub-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  margin-top: 5px;
+  min-width: 0;
 }
 
 .chord-secondary {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--muted);
-  margin-top: 6px;
   line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chord-beats {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--dim);
+  line-height: 1;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.beat-rail {
+  display: grid;
+  grid-template-columns: repeat(var(--beats-per-bar, 4), 1fr);
+  gap: 4px;
+  margin-top: 8px;
+  padding: 0 2px;
+}
+
+.beat-tick {
+  height: 2px;
+  background: var(--rule);
+  border-radius: 1px;
+  transition: background-color 0.08s ease;
+}
+
+.beat-tick.is-active {
+  background: var(--fg);
 }
 
 .strip-edit-btn {
@@ -365,10 +449,29 @@ body {
   color: var(--muted);
 }
 
+.insp-scale {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
 .inspector-actions {
   display: inline-flex;
   align-items: center;
   gap: 12px;
+}
+
+.insp-beats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.insp-beats-val {
+  font-size: 12px;
+  color: var(--fg);
+  min-width: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .insp-notes {
@@ -875,9 +978,12 @@ body {
     gap: 18px;
   }
 
+  .chord-strip {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+
   .chord-cell {
-    padding: 8px 10px;
-    min-width: 60px;
+    padding: 6px;
   }
 
   .control-row {

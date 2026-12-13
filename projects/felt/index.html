@@ -50,7 +50,7 @@
                 autocorrect="off"
                 autocapitalize="off"
                 spellcheck="false"
-                placeholder="Fmaj7 G7 Em7 Am7  or  IV V iii vi"
+                placeholder="| IVmaj7 III7 | vi7 v7 |  or  | Fmaj7:3 G7:1 |"
                 aria-label="Chord progression input"
               />
               <div class="editor-actions">
@@ -77,8 +77,29 @@
               <span id="insp-symbol" class="insp-symbol"></span>
               <span id="insp-roman" class="insp-roman"></span>
               <span id="insp-role" class="insp-role"></span>
+              <span id="insp-scale" class="insp-scale"></span>
             </div>
             <div class="inspector-actions">
+              <div id="insp-beats" class="insp-beats hidden" aria-label="Chord duration in beats">
+                <span class="control-label">beats</span>
+                <button
+                  id="btn-beats-down"
+                  class="step-btn"
+                  type="button"
+                  aria-label="Decrease chord beats"
+                >
+                  −
+                </button>
+                <span id="insp-beats-val" class="insp-beats-val">2</span>
+                <button
+                  id="btn-beats-up"
+                  class="step-btn"
+                  type="button"
+                  aria-label="Increase chord beats"
+                >
+                  +
+                </button>
+              </div>
               <button id="btn-revert" class="txt-btn hidden" type="button">
                 revert
               </button>
@@ -176,6 +197,20 @@
                   +
                 </button>
               </div>
+
+              <div
+                id="timesig-seg"
+                class="segmented"
+                role="radiogroup"
+                aria-label="Time signature"
+              >
+                <button type="button" class="seg-btn active" data-timesig="4/4" aria-pressed="true">
+                  4/4
+                </button>
+                <button type="button" class="seg-btn" data-timesig="3/4" aria-pressed="false">
+                  3/4
+                </button>
+              </div>
             </div>
 
             <div
@@ -239,6 +274,26 @@
                 </button>
                 <button type="button" class="seg-btn" data-spice="3" aria-pressed="false">
                   reharm
+                </button>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <span class="control-label">phrase</span>
+              <div
+                id="phrase-seg"
+                class="segmented"
+                role="radiogroup"
+                aria-label="Intermediate phrasing"
+              >
+                <button type="button" class="seg-btn" data-phrase="off" aria-pressed="false">
+                  off
+                </button>
+                <button type="button" class="seg-btn active" data-phrase="subtle" aria-pressed="true">
+                  subtle
+                </button>
+                <button type="button" class="seg-btn" data-phrase="melodic" aria-pressed="false">
+                  melodic
                 </button>
               </div>
             </div>

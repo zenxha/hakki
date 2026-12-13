@@ -1,25 +1,35 @@
 import './style.css';
 import {
   PRESETS,
+  adjustChordBeatsInMeasure,
   applySpice,
+  beatsToTimeSignature,
   describeHarmonicRole,
+  enforceMeasureBeats,
   formatChordSpec,
   formatChordSymbolForTonic,
+  formatProgressionWithBars,
   formatRomanNumeral,
+  generateIntermediatePhrase,
+  getChordScale,
   getPresetById,
   normalizePitchClass,
   parseProgression,
   suggestReharms,
+  timeSignatureToBeats,
   tonicLabel,
   transposeChords,
   voiceProgression,
   type ChordSpec,
+  type Measure,
   type NoteRole,
+  type PhrasingLevel,
   type PitchClass,
   type Preset,
   type PresetCategory,
   type ReharmSuggestion,
   type SpiceLevel,
+  type TimeSignature,
   type VoicedChord,
   type VoicingStyle,
 } from '@hakki/harmony';
@@ -96,6 +106,11 @@ const inspector = document.getElementById('inspector') as HTMLElement;
 const inspSymbol = document.getElementById('insp-symbol') as HTMLSpanElement;
 const inspRoman = document.getElementById('insp-roman') as HTMLSpanElement;
 const inspRole = document.getElementById('insp-role') as HTMLSpanElement;
+const inspScale = document.getElementById('insp-scale') as HTMLSpanElement;
+const inspBeats = document.getElementById('insp-beats') as HTMLDivElement;
+const btnBeatsDown = document.getElementById('btn-beats-down') as HTMLButtonElement;
+const inspBeatsVal = document.getElementById('insp-beats-val') as HTMLSpanElement;
+const btnBeatsUp = document.getElementById('btn-beats-up') as HTMLButtonElement;
 const btnRevert = document.getElementById('btn-revert') as HTMLButtonElement;
 const btnCloseInspector = document.getElementById('btn-close-inspector') as HTMLButtonElement;
 const inspNotes = document.getElementById('insp-notes') as HTMLDivElement;
@@ -113,10 +128,12 @@ const btnLoop = document.getElementById('btn-loop') as HTMLButtonElement;
 const btnBpmDown = document.getElementById('btn-bpm-down') as HTMLButtonElement;
 const bpmValue = document.getElementById('bpm-value') as HTMLSpanElement;
 const btnBpmUp = document.getElementById('btn-bpm-up') as HTMLButtonElement;
+const timesigSeg = document.getElementById('timesig-seg') as HTMLDivElement;
 
 const feelSeg = document.getElementById('feel-seg') as HTMLDivElement;
 const voicingSeg = document.getElementById('voicing-seg') as HTMLDivElement;
 const spiceSeg = document.getElementById('spice-seg') as HTMLDivElement;
+const phraseSeg = document.getElementById('phrase-seg') as HTMLDivElement;
 const notationSeg = document.getElementById('notation-seg') as HTMLDivElement;
 
 const sourceLabel = document.getElementById('source-label') as HTMLSpanElement;
@@ -136,6 +153,7 @@ const player = new ProgressionPlayer({
   engine: piano,
   bpm: 96,
   feel: 'block',
+  beatsPerBar: 4,
   loop: true,
 });
 
@@ -160,19 +178,24 @@ window.addEventListener('keydown', triggerLazyPreload, { once: true });
 let slots: ChordSlot[] = [];
 let tonic: PitchClass = 0;
 let bpm = 96;
+let beatsPerBar = 4;
 let loop = true;
 let feel: CompingFeel = 'block';
 let voicingStyle: VoicingStyle = 'smooth';
 let spice: SpiceLevel = 2;
+let phrasingLevel: PhrasingLevel = 'subtle';
 let applySpiceGlobally = true;
 let notation: NotationMode = 'roman';
 let activePresetId: string | null = 'royal-road';
 let sourceText = 'preset: royal road';
 
 let flatChords: FlatChordRef[] = [];
+let measures: Measure[] = [];
 let voicedChords: VoicedChord[] = [];
 let selectedIndex: number | null = null;
 let playingIndex = -1;
+let playingMeasureIndex = -1;
+let playingBeatInBar = -1;
 let rafId: number | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -249,28 +272,47 @@ function buildFlatChords(): FlatChordRef[] {
 }
 
 function toVoicingEvents(voiced: readonly VoicedChord[]): VoicingEvent[] {
-  return voiced.map((vc) => ({
-    bass: vc.voicing.bass,
-    upper: vc.voicing.upper,
-    beats: vc.chord.beats ?? 4,
-  }));
+  const n = voiced.length;
+  return voiced.map((vc, i) => {
+    const hasNext = n > 1 && (loop || i + 1 < n);
+    const nextVoiced = hasNext ? voiced[(i + 1) % n] : undefined;
+    const phraseNotes =
+      nextVoiced && phrasingLevel !== 'off'
+        ? generateIntermediatePhrase(vc, nextVoiced, tonic, phrasingLevel)
+        : undefined;
+
+    return {
+      bass: vc.voicing.bass,
+      upper: vc.voicing.upper,
+      beats: vc.chord.beats ?? beatsPerBar,
+      phraseNotes: phraseNotes && phraseNotes.length > 0 ? phraseNotes : undefined,
+    };
+  });
 }
 
 function recomputeAndSync(recenterKeyboard = false): void {
-  flatChords = buildFlatChords();
-  voicedChords = voiceProgression(
-    flatChords.map((f) => f.chord),
-    {
-      style: voicingStyle,
-      tonic,
-      loop,
-    },
+  const rawFlat = buildFlatChords();
+  const enforced = enforceMeasureBeats(
+    rawFlat.map((f) => f.chord),
+    beatsPerBar,
   );
+  flatChords = rawFlat.map((f, i) => ({
+    ...f,
+    chord: enforced.chords[i],
+  }));
+  measures = enforced.measures;
+
+  voicedChords = voiceProgression(enforced.chords, {
+    style: voicingStyle,
+    tonic,
+    loop,
+  });
 
   if (selectedIndex !== null && selectedIndex >= voicedChords.length) {
     selectedIndex = voicedChords.length > 0 ? voicedChords.length - 1 : null;
   }
 
+  player.beatsPerBar = beatsPerBar;
   player.updateEvents(toVoicingEvents(voicedChords));
   renderStrip();
   renderInspector();
@@ -296,58 +338,125 @@ function renderStrip(): void {
   chordStrip.replaceChildren();
   const n = flatChords.length;
 
-  for (let i = 0; i < n; i++) {
-    const ref = flatChords[i];
-    const nextRoot = n > 1 ? flatChords[(i + 1) % n].chord.root : undefined;
-    const { primary, secondary } = formatChordForDisplay(ref.chord, nextRoot, notation);
+  for (const m of measures) {
+    const barEl = document.createElement('div');
+    barEl.className = 'measure-bar';
+    if (m.slots.length > 1) barEl.classList.add('is-split');
+    barEl.dataset.measure = String(m.index);
+    barEl.setAttribute('role', 'listitem');
 
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'chord-cell';
-    btn.setAttribute('role', 'listitem');
-    btn.dataset.index = String(i);
+    const numSpan = document.createElement('span');
+    numSpan.className = 'measure-num';
+    numSpan.textContent = String(m.index + 1);
+    barEl.appendChild(numSpan);
 
-    if (ref.modified) btn.classList.add('is-modified');
-    if (i === selectedIndex) btn.classList.add('is-selected');
-    if (i === playingIndex) btn.classList.add('is-playing');
+    const chordsRow = document.createElement('div');
+    chordsRow.className = 'measure-chords';
 
-    const mainSpan = document.createElement('span');
-    mainSpan.className = 'chord-primary';
-    mainSpan.textContent = primary;
+    for (const slot of m.slots) {
+      const i = slot.chordIndex;
+      const ref = flatChords[i];
+      if (!ref) continue;
+      const nextRoot = n > 1 ? flatChords[(i + 1) % n].chord.root : undefined;
+      const { primary, secondary } = formatChordForDisplay(ref.chord, nextRoot, notation);
 
-    const subSpan = document.createElement('span');
-    subSpan.className = 'chord-secondary';
-    subSpan.textContent = secondary;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chord-cell';
+      btn.dataset.index = String(i);
+      btn.style.flex = `${slot.beats} 1 0`;
 
-    btn.append(mainSpan, subSpan);
-    btn.addEventListener('click', () => {
-      if (selectedIndex === i) {
-        selectedIndex = null;
+      if (ref.modified) btn.classList.add('is-modified');
+      if (i === selectedIndex) btn.classList.add('is-selected');
+      if (i === playingIndex) btn.classList.add('is-playing');
+
+      const mainSpan = document.createElement('span');
+      mainSpan.className = 'chord-primary';
+      mainSpan.textContent = primary;
+
+      const subRow = document.createElement('span');
+      subRow.className = 'chord-sub-row';
+
+      const subSpan = document.createElement('span');
+      subSpan.className = 'chord-secondary';
+      subSpan.textContent = secondary;
+      subRow.appendChild(subSpan);
+
+      if (m.slots.length > 1) {
+        const beatSpan = document.createElement('span');
+        beatSpan.className = 'chord-beats';
+        beatSpan.textContent = `${slot.beats}b`;
+        subRow.appendChild(beatSpan);
+      }
+
+      btn.append(mainSpan, subRow);
+      btn.addEventListener('click', () => {
+        if (selectedIndex === i) {
+          selectedIndex = null;
+          renderStrip();
+          renderInspector();
+          if (!player.isPlaying) renderKeyboardStatic(false);
+          return;
+        }
+        selectedIndex = i;
         renderStrip();
         renderInspector();
-        if (!player.isPlaying) renderKeyboardStatic(false);
-        return;
-      }
-      selectedIndex = i;
-      renderStrip();
-      renderInspector();
-      if (!player.isPlaying) {
-        renderKeyboardStatic(true);
-        auditionChordAt(i);
-      }
-    });
+        if (!player.isPlaying) {
+          renderKeyboardStatic(true);
+          auditionChordAt(i);
+        }
+      });
 
-    chordStrip.appendChild(btn);
+      chordsRow.appendChild(btn);
+    }
+
+    barEl.appendChild(chordsRow);
+
+    const beatRail = document.createElement('div');
+    beatRail.className = 'beat-rail';
+    beatRail.style.setProperty('--beats-per-bar', String(m.beatsPerBar));
+    beatRail.setAttribute('aria-hidden', 'true');
+
+    for (let b = 0; b < m.beatsPerBar; b++) {
+      const tick = document.createElement('span');
+      tick.className = 'beat-tick';
+      tick.dataset.measure = String(m.index);
+      tick.dataset.beat = String(b);
+      if (m.index === playingMeasureIndex && b === playingBeatInBar) {
+        tick.classList.add('is-active');
+      }
+      beatRail.appendChild(tick);
+    }
+
+    barEl.appendChild(beatRail);
+    chordStrip.appendChild(barEl);
   }
 }
 
-function updatePlayingHighlight(nextIndex: number): void {
-  if (nextIndex === playingIndex) return;
-  playingIndex = nextIndex;
-  const cells = chordStrip.querySelectorAll<HTMLButtonElement>('.chord-cell');
-  cells.forEach((cell, idx) => {
-    cell.classList.toggle('is-playing', idx === playingIndex);
-  });
+function updatePlayingHighlight(
+  nextChordIndex: number,
+  nextMeasureIndex = -1,
+  nextBeatInBar = -1,
+): void {
+  if (nextChordIndex !== playingIndex) {
+    playingIndex = nextChordIndex;
+    const cells = chordStrip.querySelectorAll<HTMLButtonElement>('.chord-cell');
+    cells.forEach((cell) => {
+      cell.classList.toggle('is-playing', Number(cell.dataset.index) === playingIndex);
+    });
+  }
+
+  if (nextMeasureIndex !== playingMeasureIndex || nextBeatInBar !== playingBeatInBar) {
+    playingMeasureIndex = nextMeasureIndex;
+    playingBeatInBar = nextBeatInBar;
+    const ticks = chordStrip.querySelectorAll<HTMLSpanElement>('.beat-tick');
+    ticks.forEach((tick) => {
+      const active =
+        Number(tick.dataset.measure) === playingMeasureIndex &&
+        Number(tick.dataset.beat) === playingBeatInBar;
+      tick.classList.toggle('is-active', active);
+    });
+  }
 }
 
 function renderInspector(): void {
@@ -359,8 +468,9 @@ function renderInspector(): void {
   const idx = selectedIndex;
   const ref = flatChords[idx];
   const vc = voicedChords[idx];
-  const nextRoot =
-    flatChords.length > 1 ? flatChords[(idx + 1) % flatChords.length].chord.root : undefined;
+  const nextChord =
+    flatChords.length > 1 ? flatChords[(idx + 1) % flatChords.length].chord : undefined;
+  const nextRoot = nextChord?.root;
 
   inspector.classList.remove('hidden');
 
@@ -382,6 +492,25 @@ function renderInspector(): void {
     vc.chord.bass,
   );
   inspRole.textContent = describeHarmonicRole(vc.chord, tonic);
+  inspScale.textContent = getChordScale(vc.chord, tonic, nextChord).name;
+
+  // Beat duration stepper (only shown for multi-chord measures)
+  const measure = measures.find((m) => m.slots.some((s) => s.chordIndex === idx));
+  if (measure && measure.slots.length > 1) {
+    const localIdx = measure.slots.findIndex((s) => s.chordIndex === idx);
+    const siblingLocalIdx =
+      localIdx + 1 < measure.slots.length ? localIdx + 1 : localIdx - 1;
+    const targetSlot = measure.slots[localIdx];
+    const siblingSlot = measure.slots[siblingLocalIdx];
+    const minBeat = measure.slots.length <= beatsPerBar ? 1 : 0.5;
+
+    inspBeats.classList.remove('hidden');
+    inspBeatsVal.textContent = String(targetSlot.beats);
+    btnBeatsDown.disabled = targetSlot.beats <= minBeat + 1e-4;
+    btnBeatsUp.disabled = siblingSlot.beats <= minBeat + 1e-4;
+  } else {
+    inspBeats.classList.add('hidden');
+  }
 
   btnRevert.classList.toggle('hidden', !ref.modified);
 
@@ -470,6 +599,37 @@ function applySuggestionAt(flatIndex: number, suggestion: ReharmSuggestion): voi
   }
 }
 
+function adjustSelectedChordBeats(deltaBeats: number): void {
+  if (selectedIndex === null) return;
+  const currentChords = flatChords.map((f) => f.chord);
+  const adjusted = adjustChordBeatsInMeasure(
+    currentChords,
+    selectedIndex,
+    deltaBeats,
+    beatsPerBar,
+  );
+
+  let changed = false;
+  for (let i = 0; i < flatChords.length; i++) {
+    const nextBeats = adjusted[i].beats;
+    if (nextBeats !== flatChords[i].chord.beats) {
+      changed = true;
+      const ref = flatChords[i];
+      const slot = slots[ref.slotIndex];
+      if (!slot) continue;
+      if (slot.override && slot.override[ref.subIndex]) {
+        slot.override[ref.subIndex] = { ...slot.override[ref.subIndex], beats: nextBeats };
+      } else {
+        slot.base = { ...slot.base, beats: nextBeats };
+      }
+    }
+  }
+
+  if (changed) {
+    recomputeAndSync(false);
+  }
+}
+
 function renderKeyboardStatic(recenter: boolean): void {
   if (player.isPlaying) return;
   const targetIdx = selectedIndex !== null ? selectedIndex : 0;
@@ -496,6 +656,13 @@ function renderControls(): void {
   playLed.classList.toggle('hidden', !player.isPlaying);
   playLabel.textContent = player.isPlaying ? 'stop' : 'play';
 
+  const currentTimeSig = beatsToTimeSignature(beatsPerBar);
+  timesigSeg.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
+    const active = b.dataset.timesig === currentTimeSig;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+  });
+
   feelSeg.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
     const active = b.dataset.feel === feel;
     b.classList.toggle('active', active);
@@ -510,6 +677,12 @@ function renderControls(): void {
 
   spiceSeg.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
     const active = applySpiceGlobally && Number(b.dataset.spice) === spice;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+  });
+
+  phraseSeg.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((b) => {
+    const active = b.dataset.phrase === phrasingLevel;
     b.classList.toggle('active', active);
     b.setAttribute('aria-pressed', String(active));
   });
@@ -578,29 +751,46 @@ function startPlaybackSync(): void {
     const state = player.getPlaybackState();
     if (!state.isPlaying) {
       rafId = null;
-      updatePlayingHighlight(-1);
+      updatePlayingHighlight(-1, -1, -1);
       renderControls();
       renderKeyboardStatic(false);
       return;
     }
 
-    updatePlayingHighlight(state.activeChordIndex);
+    updatePlayingHighlight(
+      state.activeChordIndex,
+      state.activeMeasureIndex,
+      state.activeBeatInBar,
+    );
 
     const vc = voicedChords[state.activeChordIndex];
     if (vc) {
       const roleByMidi = new Map<number, NoteRole>();
       for (const n of vc.notes) roleByMidi.set(n.midi, n.role);
 
+      const phraseSet = new Set<number>(state.activePhraseMidis);
+      const displayNotes = new Map<number, NoteRole>();
+
       if (state.activeMidis.length > 0) {
-        keyboard.setActiveNotes(
-          state.activeMidis.map((midi) => ({
+        for (const midi of state.activeMidis) {
+          displayNotes.set(
             midi,
-            role: roleByMidi.get(midi) ?? 'core',
-          })),
-        );
+            phraseSet.has(midi) ? 'ext' : (roleByMidi.get(midi) ?? 'core'),
+          );
+        }
       } else {
-        keyboard.setActiveNotes(vc.notes.map((n) => ({ midi: n.midi, role: n.role })));
+        for (const n of vc.notes) {
+          displayNotes.set(n.midi, n.role);
+        }
       }
+
+      for (const midi of state.activePhraseMidis) {
+        displayNotes.set(midi, 'ext');
+      }
+
+      keyboard.setActiveNotes(
+        Array.from(displayNotes.entries()).map(([midi, role]) => ({ midi, role })),
+      );
     }
 
     rafId = requestAnimationFrame(tick);
@@ -616,13 +806,14 @@ function togglePlayback(): void {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
-    updatePlayingHighlight(-1);
+    updatePlayingHighlight(-1, -1, -1);
     renderControls();
     renderKeyboardStatic(false);
   } else {
     if (voicedChords.length === 0) return;
     player.bpm = bpm;
     player.feel = feel;
+    player.beatsPerBar = beatsPerBar;
     player.loop = loop;
     player.updateEvents(toVoicingEvents(voicedChords));
     player.play();
@@ -638,6 +829,7 @@ function loadPreset(preset: Preset): void {
 
   tonic = preset.defaultTonic;
   bpm = preset.defaultTempo;
+  beatsPerBar = preset.beatsPerBar ?? 4;
   voicingStyle = preset.defaultStyle;
   spice = preset.defaultSpice;
   applySpiceGlobally = true;
@@ -645,12 +837,14 @@ function loadPreset(preset: Preset): void {
   sourceText = `preset: ${preset.name.toLowerCase()}`;
   selectedIndex = null;
 
-  slots = preset.chords.map((c) => ({
+  const enforced = enforceMeasureBeats(preset.chords, beatsPerBar);
+  slots = enforced.chords.map((c) => ({
     base: { ...c, tensions: c.tensions ? [...c.tensions] : undefined },
     override: null,
   }));
 
   player.bpm = bpm;
+  player.beatsPerBar = beatsPerBar;
   recomputeAndSync(true);
   renderPresetsDrawer();
 
@@ -675,13 +869,14 @@ function hydrateFromHash(): boolean {
 
   const parsed = parseProgression(cleanedInput, {
     tonic: keyParam ?? undefined,
+    beatsPerBar,
   });
 
   if (parsed.chords.length === 0) return false;
 
   if (player.isPlaying) {
     player.stop();
-    updatePlayingHighlight(-1);
+    updatePlayingHighlight(-1, -1, -1);
   }
 
   tonic = keyParam ?? parsed.tonic;
@@ -695,7 +890,8 @@ function hydrateFromHash(): boolean {
     document.referrer.toLowerCase().includes('/ear');
   sourceText = isFromEar ? 'from ear' : 'custom';
 
-  slots = parsed.chords.map((c) => ({
+  const enforced = enforceMeasureBeats(parsed.chords, beatsPerBar);
+  slots = enforced.chords.map((c) => ({
     base: { ...c, tensions: c.tensions ? [...c.tensions] : undefined },
     override: null,
   }));
@@ -708,15 +904,12 @@ function hydrateFromHash(): boolean {
 // --- Inline Progression Editor ---
 function openEditor(): void {
   const style = notation === 'chords' ? 'symbol' : notation;
-  const currentLine = flatChords
-    .map((f, i) => {
-      const nextRoot =
-        flatChords.length > 1
-          ? flatChords[(i + 1) % flatChords.length].chord.root
-          : undefined;
-      return formatChordSpec(f.chord, tonic, style, nextRoot);
-    })
-    .join(' ');
+  const currentLine = formatProgressionWithBars(
+    flatChords.map((f) => f.chord),
+    tonic,
+    style,
+    beatsPerBar,
+  );
 
   progressionInput.value = currentLine;
   editorError.classList.add('hidden');
@@ -741,7 +934,7 @@ function applyEditorInput(): void {
     return;
   }
 
-  const parsed = parseProgression(raw, { tonic });
+  const parsed = parseProgression(raw, { tonic, beatsPerBar });
   if (parsed.errors.length > 0) {
     editorError.textContent = parsed.errors[0];
     editorError.classList.remove('hidden');
@@ -755,11 +948,12 @@ function applyEditorInput(): void {
 
   // If user typed absolute chord symbols, infer tonic automatically for natural Roman display
   if (parsed.inputMode === 'symbol') {
-    const inferred = parseProgression(raw);
+    const inferred = parseProgression(raw, { beatsPerBar });
     tonic = inferred.tonic;
   }
 
-  slots = parsed.chords.map((c) => ({
+  const enforced = enforceMeasureBeats(parsed.chords, beatsPerBar);
+  slots = enforced.chords.map((c) => ({
     base: { ...c, tensions: c.tensions ? [...c.tensions] : undefined },
     override: null,
   }));
@@ -843,6 +1037,9 @@ btnRevert.addEventListener('click', () => {
   }
 });
 
+btnBeatsDown.addEventListener('click', () => adjustSelectedChordBeats(-1));
+btnBeatsUp.addEventListener('click', () => adjustSelectedChordBeats(1));
+
 btnTonicDown.addEventListener('click', () => setTonic(normalizePitchClass(tonic - 1)));
 btnTonicUp.addEventListener('click', () => setTonic(normalizePitchClass(tonic + 1)));
 tonicSelect.addEventListener('change', () => {
@@ -867,6 +1064,17 @@ btnBpmUp.addEventListener('click', () => {
   bpm = Math.min(220, bpm + 4);
   player.bpm = bpm;
   renderControls();
+});
+
+timesigSeg.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-timesig]');
+  if (!btn) return;
+  const nextSig = btn.dataset.timesig as TimeSignature;
+  const nextBeats = timeSignatureToBeats(nextSig);
+  if (nextBeats === beatsPerBar) return;
+  beatsPerBar = nextBeats;
+  player.beatsPerBar = beatsPerBar;
+  recomputeAndSync(false);
 });
 
 feelSeg.addEventListener('click', (e) => {
@@ -902,6 +1110,15 @@ spiceSeg.addEventListener('click', (e) => {
   if (!player.isPlaying && selectedIndex !== null) {
     auditionChordAt(selectedIndex);
   }
+});
+
+phraseSeg.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-phrase]');
+  if (!btn) return;
+  const next = btn.dataset.phrase as PhrasingLevel;
+  if (next === phrasingLevel) return;
+  phrasingLevel = next;
+  recomputeAndSync(false);
 });
 
 notationSeg.addEventListener('click', (e) => {
@@ -964,6 +1181,7 @@ btnExportMidi.addEventListener('click', () => {
   const compiled = compileProgression(toVoicingEvents(voicedChords), {
     bpm,
     feel,
+    beatsPerBar,
   });
   const slug = activePresetId ?? 'felt-progression';
   const keySlug = toAsciiPitch(tonicLabel(tonic)).toLowerCase().replace('#', 'sharp');
