@@ -1,11 +1,10 @@
 /**
- * Restrained, nonchalant Tokyo atmosphere & audio-reactive particle layer.
+ * Restrained, nonchalant Tokyo atmosphere & subtle acoustic particle layer.
  * Renders on a DPR-scaled <canvas> synchronized to the SVG map camera:
  *  1. Flowing river current dashes (Sumida, Arakawa, Kanda, Nihonbashi, Meguro, Tama)
  *  2. Tokyo Bay water light glints tinted by the 24h solar lightmap
- *  3. Ambient train departure ripples
- *  4. Audio-reactive concentric acoustic waves & pitch-mapped note motes on note onset
- *  5. Sparse seasonal air motes (golden-hour dust, night specks, subtle sakura petals near parks/spring tunes)
+ *  3. Whisper-soft train departure pulses & throttled hairline acoustic rings on note onset
+ *  4. Very fine seasonal air specks near Tokyo parks
  */
 
 import { project, TOKYO_RIVERS, TOKYO_PARKS } from './geography.js';
@@ -55,7 +54,6 @@ function samplePolyline(metric, dist) {
   };
 }
 
-// Deterministic lightweight PRNG so initial water glints & currents look balanced every load
 function mulberry32(seed) {
   let a = seed >>> 0;
   return () => {
@@ -74,6 +72,7 @@ export class TokyoParticleLayer {
     this.atmosphere = null;
     this.activeMelodyId = null;
     this.paMode = false;
+    this.lastNoteRippleAt = -1;
 
     const rand = mulberry32(19890301);
 
@@ -81,42 +80,40 @@ export class TokyoParticleLayer {
     this.riverTracks = TOKYO_RIVERS.map((r) => ({
       id: r.id,
       width: r.width,
-      speed: (r.flowSpeed || 0.4) * 16,
+      speed: (r.flowSpeed || 0.4) * 14,
       metric: buildPolylineMetrics(r.coords),
     }));
 
     this.currents = [];
     for (const rt of this.riverTracks) {
-      const count = Math.max(4, Math.round(rt.metric.length / 55));
+      const count = Math.max(4, Math.round(rt.metric.length / 60));
       for (let i = 0; i < count; i++) {
         this.currents.push({
           track: rt,
           dist: (i / count + rand() * 0.12) * rt.metric.length,
-          len: 5 + rand() * 7,
-          offset: (rand() - 0.5) * Math.max(0.8, rt.width * 0.42),
+          len: 4.5 + rand() * 6.5,
+          offset: (rand() - 0.5) * Math.max(0.6, rt.width * 0.35),
           phase: rand() * Math.PI * 2,
         });
       }
     }
 
-    // 2. Tokyo Bay shimmering light glints (placed inside open bay waters east of Shinagawa/Odaiba)
+    // 2. Tokyo Bay shimmering light glints in open bay waters
     this.bayGlints = [];
-    for (let i = 0; i < 30; i++) {
-      const lng = 139.772 + rand() * 0.145;
-      const lat = 35.515 + rand() * 0.125;
-      // Avoid Odaiba / Toyosu island interiors roughly
-      if (lng < 139.806 && lat > 35.616 && lat < 35.665) continue;
+    for (let i = 0; i < 28; i++) {
+      const lng = 139.805 + rand() * 0.14;
+      const lat = 35.515 + rand() * 0.115;
       const p = project(lng, lat);
       this.bayGlints.push({
         x: p.x,
         y: p.y,
-        len: 4.5 + rand() * 8.5,
+        len: 4 + rand() * 7.5,
         phase: rand() * Math.PI * 2,
-        freq: 0.55 + rand() * 0.85,
+        freq: 0.5 + rand() * 0.75,
       });
     }
 
-    // 3. Sparse seasonal air motes + subtle sakura petals seeded near Tokyo parks
+    // 3. Ultra-fine seasonal air specks near Tokyo parks
     const sakuraCenters = TOKYO_PARKS.filter((p) => p.sakura).map((park) => {
       const sum = park.coords.reduce(
         (acc, [lng, lat]) => [acc[0] + lng, acc[1] + lat],
@@ -126,11 +123,11 @@ export class TokyoParticleLayer {
     });
 
     this.airMotes = [];
-    for (let i = 0; i < 24; i++) {
-      const isPetal = i < 10 && sakuraCenters.length > 0;
+    for (let i = 0; i < 16; i++) {
+      const isPetal = i < 6 && sakuraCenters.length > 0;
       const center = isPetal ? sakuraCenters[i % sakuraCenters.length] : { x: 0, y: 0 };
-      const spreadX = isPetal ? 110 : 520;
-      const spreadY = isPetal ? 110 : 520;
+      const spreadX = isPetal ? 95 : 480;
+      const spreadY = isPetal ? 95 : 480;
       this.airMotes.push({
         isPetal,
         anchorX: center.x,
@@ -139,18 +136,17 @@ export class TokyoParticleLayer {
         spreadY,
         x: center.x + (rand() - 0.5) * spreadX,
         y: center.y + (rand() - 0.5) * spreadY,
-        vx: (isPetal ? 5.5 : 2.8) + rand() * 4.5,
-        vy: (isPetal ? 3.2 : -1.2) + (rand() - 0.5) * 3.0,
-        size: isPetal ? 1.5 + rand() * 1.1 : 0.9 + rand() * 1.1,
+        vx: (isPetal ? 4.2 : 2.2) + rand() * 3.0,
+        vy: (isPetal ? 2.4 : -0.9) + (rand() - 0.5) * 2.2,
+        size: isPetal ? 0.95 + rand() * 0.45 : 0.55 + rand() * 0.35,
         angle: rand() * Math.PI * 2,
-        spin: (rand() - 0.5) * 1.4,
+        spin: (rand() - 0.5) * 1.1,
         phase: rand() * Math.PI * 2,
       });
     }
 
-    // 4. Ephemeral rings & note motes (train departures + audio-reactive note onsets)
+    // 4. Whisper-thin ephemeral ripples (throttled; zero blobby floating dots)
     this.ripples = [];
-    this.noteMotes = [];
     this.elapsed = 0;
   }
 
@@ -164,86 +160,67 @@ export class TokyoParticleLayer {
   }
 
   /**
-   * Subtle hairline concentric ripple when an ambient train departs a platform.
+   * Subtle hairline pulse when an ambient train departs a platform.
    */
   emitTrainDeparture({ x, y, line }) {
-    if (this.ripples.length > 48) this.ripples.shift();
+    if (this.ripples.length > 24) this.ripples.shift();
     const isDay = Boolean(this.atmosphere?.isLightTheme);
     const palette = isDay ? LINE_HEX_DAY : LINE_HEX_NIGHT;
     this.ripples.push({
       x,
       y,
       age: 0,
-      maxAge: 1.45,
+      maxAge: 1.05,
       r0: 4.5,
-      r1: 20,
+      r1: 11.5,
       color: palette[line] || (isDay ? '#21201d' : '#e2dfd6'),
-      alpha: isDay ? 0.34 : 0.36,
-      lineWidth: 0.9,
+      alpha: isDay ? 0.16 : 0.18,
+      lineWidth: 0.6,
       dashed: false,
     });
   }
 
   /**
-   * Audio-reactive ripple + pitch-mapped mote emitted on each note onset during melody playback.
+   * Restrained, throttled hairline acoustic pulse on melody note onset (no stray dots).
    */
-  emitNoteOnset({ x, y, midi = 69, velocity = 96, isBell = false, isSpring = false }) {
-    if (this.ripples.length > 56) this.ripples.shift();
-    if (this.noteMotes.length > 64) this.noteMotes.shift();
+  emitNoteOnset({ x, y, midi = 69, velocity = 96, isBell = false }) {
+    if (this.lastNoteRippleAt >= 0 && this.elapsed - this.lastNoteRippleAt < 0.18) {
+      return;
+    }
+    this.lastNoteRippleAt = this.elapsed;
+    if (this.ripples.length > 28) this.ripples.shift();
 
     const isDay = Boolean(this.atmosphere?.isLightTheme);
-    const velNorm = Math.max(0.25, Math.min(1, velocity / 127));
+    const velNorm = Math.max(0.3, Math.min(1, velocity / 127));
     const pitchNorm = Math.max(0, Math.min(1, (midi - 48) / 36));
-    const paSpread = this.paMode ? 1.45 : 1.0;
+    const paSpread = this.paMode ? 1.2 : 1.0;
 
-    // Acoustic ring from the playing station
     this.ripples.push({
       x,
       y,
       age: 0,
-      maxAge: (isBell ? 0.85 : 1.55) * paSpread,
-      r0: 6.0,
-      r1: (isBell ? 26 : 36 + pitchNorm * 22) * paSpread,
+      maxAge: (isBell ? 0.7 : 1.15) * paSpread,
+      r0: 6.2,
+      r1: (isBell ? 14 : 15 + pitchNorm * 5.5) * paSpread,
       color: isDay ? '#b8382b' : '#d44d3e',
-      alpha: (0.28 + velNorm * 0.34) * (this.paMode ? 0.82 : 1.0),
-      lineWidth: isBell ? 1.15 : 0.95,
-      dashed: this.paMode,
+      alpha: (0.11 + velNorm * 0.12) * (this.paMode ? 0.85 : 1.0),
+      lineWidth: 0.65,
+      dashed: false,
     });
-
-    // 1-2 gentle pitch-mapped motes drifting off the station
-    const moteCount = isSpring ? 2 : 1;
-    for (let i = 0; i < moteCount; i++) {
-      const theta = -Math.PI * 0.5 + (Math.random() - 0.5) * 2.2;
-      const spd = (10 + pitchNorm * 14) * (0.7 + Math.random() * 0.5);
-      this.noteMotes.push({
-        x: x + Math.cos(theta) * 5,
-        y: y + Math.sin(theta) * 5,
-        vx: Math.cos(theta) * spd,
-        vy: Math.sin(theta) * spd - 4,
-        age: 0,
-        maxAge: 1.4 + Math.random() * 0.9,
-        size: isSpring ? 1.9 : 1.1 + velNorm * 0.9,
-        isPetal: isSpring,
-        angle: Math.random() * Math.PI * 2,
-        spin: (Math.random() - 0.5) * 2.4,
-      });
-    }
   }
 
   step(dtSec, reducedMotion = false) {
     const dt = reducedMotion ? 0 : Math.min(0.06, Math.max(0, dtSec));
     this.elapsed += dt;
 
-    // Advance river currents
     for (const c of this.currents) {
       c.dist = (c.dist + c.track.speed * dt) % c.track.metric.length;
     }
 
-    // Advance sparse air motes
-    const springBoost = SPRING_MELODIES.has(this.activeMelodyId) ? 1.45 : 1.0;
+    const springBoost = SPRING_MELODIES.has(this.activeMelodyId) ? 1.35 : 1.0;
     for (const m of this.airMotes) {
-      m.x += (m.vx + Math.sin(this.elapsed * 0.7 + m.phase) * 2.4) * dt * springBoost;
-      m.y += (m.vy + Math.cos(this.elapsed * 0.55 + m.phase) * 1.8) * dt * springBoost;
+      m.x += (m.vx + Math.sin(this.elapsed * 0.65 + m.phase) * 1.8) * dt * springBoost;
+      m.y += (m.vy + Math.cos(this.elapsed * 0.5 + m.phase) * 1.4) * dt * springBoost;
       m.angle += m.spin * dt;
 
       if (m.x > m.anchorX + m.spreadX * 0.6) m.x = m.anchorX - m.spreadX * 0.6;
@@ -252,26 +229,10 @@ export class TokyoParticleLayer {
       if (m.y < m.anchorY - m.spreadY * 0.6) m.y = m.anchorY + m.spreadY * 0.6;
     }
 
-    // Advance ephemeral ripples
     for (let i = this.ripples.length - 1; i >= 0; i--) {
       const r = this.ripples[i];
       r.age += Math.min(0.06, Math.max(0.008, dtSec));
       if (r.age >= r.maxAge) this.ripples.splice(i, 1);
-    }
-
-    // Advance note motes
-    for (let i = this.noteMotes.length - 1; i >= 0; i--) {
-      const m = this.noteMotes[i];
-      m.age += Math.min(0.06, Math.max(0.008, dtSec));
-      if (m.age >= m.maxAge) {
-        this.noteMotes.splice(i, 1);
-        continue;
-      }
-      m.x += m.vx * dt;
-      m.y += m.vy * dt;
-      m.vx *= 0.985;
-      m.vy *= 0.985;
-      m.angle += m.spin * dt;
     }
   }
 
@@ -304,11 +265,10 @@ export class TokyoParticleLayer {
 
     // 1. River current dashes
     ctx.lineCap = 'round';
-    const riverColor = isDay
-      ? `rgba(255, 253, 248, 0.55)`
-      : `rgba(170, 204, 234, 0.24)`;
-    ctx.strokeStyle = riverColor;
-    ctx.lineWidth = Math.max(0.55, 0.85 / Math.sqrt(cam.zoom));
+    ctx.strokeStyle = isDay
+      ? 'rgba(255, 253, 248, 0.48)'
+      : 'rgba(170, 204, 234, 0.22)';
+    ctx.lineWidth = Math.max(0.5, 0.75 / Math.sqrt(cam.zoom));
     for (const c of this.currents) {
       const s = samplePolyline(c.track.metric, c.dist);
       const nx = -Math.sin(s.angle) * c.offset;
@@ -316,8 +276,8 @@ export class TokyoParticleLayer {
       const cx = s.x + nx;
       const cy = s.y + ny;
       const half = c.len * 0.5;
-      const pulse = 0.55 + 0.45 * Math.sin(this.elapsed * 1.4 + c.phase);
-      ctx.globalAlpha = pulse * (isDay ? 0.42 : 0.30);
+      const pulse = 0.55 + 0.45 * Math.sin(this.elapsed * 1.3 + c.phase);
+      ctx.globalAlpha = pulse * (isDay ? 0.36 : 0.26);
       ctx.beginPath();
       ctx.moveTo(cx - Math.cos(s.angle) * half, cy - Math.sin(s.angle) * half);
       ctx.lineTo(cx + Math.cos(s.angle) * half, cy + Math.sin(s.angle) * half);
@@ -326,10 +286,10 @@ export class TokyoParticleLayer {
 
     // 2. Tokyo Bay water glints
     ctx.strokeStyle = `rgb(${sunRgb[0]}, ${sunRgb[1]}, ${sunRgb[2]})`;
-    ctx.lineWidth = Math.max(0.65, 1.0 / Math.sqrt(cam.zoom));
+    ctx.lineWidth = Math.max(0.55, 0.85 / Math.sqrt(cam.zoom));
     for (const g of this.bayGlints) {
       const wave = 0.5 + 0.5 * Math.sin(this.elapsed * g.freq + g.phase);
-      const alpha = wave * wave * glintStrength * (isDay ? 0.42 : 0.34);
+      const alpha = wave * wave * glintStrength * (isDay ? 0.36 : 0.28);
       if (alpha < 0.02) continue;
       ctx.globalAlpha = alpha;
       const half = g.len * (0.65 + 0.35 * wave) * 0.5;
@@ -339,21 +299,21 @@ export class TokyoParticleLayer {
       ctx.stroke();
     }
 
-    // 3. Sparse seasonal air motes & subtle sakura petals
+    // 3. Very subtle seasonal air specks
     for (const m of this.airMotes) {
-      const breath = 0.55 + 0.45 * Math.sin(this.elapsed * 0.9 + m.phase);
+      const breath = 0.55 + 0.45 * Math.sin(this.elapsed * 0.85 + m.phase);
       if (m.isPetal) {
         ctx.save();
         ctx.translate(m.x, m.y);
         ctx.rotate(m.angle);
-        ctx.globalAlpha = breath * (isSpringMelody ? 0.46 : (isDay ? 0.28 : 0.20));
+        ctx.globalAlpha = breath * (isSpringMelody ? 0.34 : (isDay ? 0.2 : 0.14));
         ctx.fillStyle = isDay ? '#d89aa4' : '#e6bfc6';
         ctx.beginPath();
-        ctx.ellipse(0, 0, m.size * 1.25, m.size * 0.62, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, m.size * 1.2, m.size * 0.58, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       } else {
-        ctx.globalAlpha = breath * (isDay ? 0.16 : 0.14 + nightGlow * 0.08);
+        ctx.globalAlpha = breath * (isDay ? 0.11 : 0.09 + nightGlow * 0.05);
         ctx.fillStyle = isDay
           ? `rgb(${sunRgb[0]}, ${sunRgb[1]}, ${sunRgb[2]})`
           : '#e2dfd6';
@@ -363,45 +323,20 @@ export class TokyoParticleLayer {
       }
     }
 
-    // 4. Concentric acoustic & train-departure ripples
+    // 4. Whisper-thin acoustic & train departure pulses
     for (const r of this.ripples) {
       const p = Math.min(1, r.age / r.maxAge);
-      const easeOut = 1 - Math.pow(1 - p, 2.4);
+      const easeOut = 1 - Math.pow(1 - p, 2.2);
       const radius = r.r0 + (r.r1 - r.r0) * easeOut;
-      const alpha = r.alpha * Math.pow(1 - p, 1.7);
-      if (alpha < 0.01) continue;
+      const alpha = r.alpha * Math.pow(1 - p, 1.9);
+      if (alpha < 0.008) continue;
 
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = r.color;
       ctx.lineWidth = r.lineWidth / Math.sqrt(Math.max(0.6, cam.zoom));
-      ctx.setLineDash(r.dashed ? [3, 3] : []);
       ctx.beginPath();
       ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
       ctx.stroke();
-    }
-    ctx.setLineDash([]);
-
-    // 5. Audio-reactive pitch-mapped note motes
-    for (const m of this.noteMotes) {
-      const p = Math.min(1, m.age / m.maxAge);
-      const alpha = Math.sin(Math.PI * Math.min(1, p * 1.15)) * (1 - p) * (isDay ? 0.72 : 0.68);
-      if (alpha < 0.01) continue;
-      ctx.globalAlpha = alpha;
-      if (m.isPetal) {
-        ctx.save();
-        ctx.translate(m.x, m.y);
-        ctx.rotate(m.angle);
-        ctx.fillStyle = isDay ? '#d47c8a' : '#f0c4cc';
-        ctx.beginPath();
-        ctx.ellipse(0, 0, m.size * 1.3, m.size * 0.65, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      } else {
-        ctx.fillStyle = isDay ? '#b8382b' : '#e2dfd6';
-        ctx.beginPath();
-        ctx.arc(m.x, m.y, m.size, 0, Math.PI * 2);
-        ctx.fill();
-      }
     }
 
     ctx.restore();

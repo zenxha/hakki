@@ -56,7 +56,7 @@ export function decodePolyline(str, precision = 5) {
   return pts;
 }
 
-function polylineToSvgPath(encoded, precision = 5) {
+function polylineToSvgPath(encoded, precision = 5, closed = false) {
   const pts = decodePolyline(encoded, precision);
   if (pts.length < 2) return '';
   let d = '';
@@ -64,7 +64,97 @@ function polylineToSvgPath(encoded, precision = 5) {
     const p = project(pts[i][0], pts[i][1]);
     d += (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1);
   }
-  return d;
+  return closed ? `${d}Z` : d;
+}
+
+/**
+ * Stitch MLIT rail track segments across station platform gaps (typically 50m–260m in N02-25)
+ * into continuous polylines. Supports direction-aware bridging (`minCos`) for multi-line
+ * context webs so parallel/crossing lines never jump onto perpendicular tracks.
+ */
+export function stitchRailSegments(encodedSegs, precision = 5, {
+  maxGapWorld = 18,
+  closeLoop = false,
+  minCos = -1,
+} = {}) {
+  const chains = [];
+  for (const enc of encodedSegs || []) {
+    const ll = decodePolyline(enc, precision);
+    if (ll.length >= 2) {
+      chains.push(ll.map(([lng, lat]) => project(lng, lat)));
+    }
+  }
+
+  const endTangent = (pts, atEnd) => {
+    const a = atEnd ? pts[pts.length - 2] : pts[1];
+    const b = atEnd ? pts[pts.length - 1] : pts[0];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    return [dx / len, dy / len];
+  };
+
+  while (chains.length > 1) {
+    let best = null;
+    for (let i = 0; i < chains.length; i++) {
+      const c1 = chains[i];
+      const p1s = c1[0];
+      const p1e = c1[c1.length - 1];
+      for (let j = i + 1; j < chains.length; j++) {
+        const c2 = chains[j];
+        const p2s = c2[0];
+        const p2e = c2[c2.length - 1];
+        const candidates = [
+          [p1e, p2s, false, false],
+          [p1e, p2e, false, true],
+          [p1s, p2e, true, true],
+          [p1s, p2s, true, false],
+        ];
+        for (const [a, b, rev1, rev2] of candidates) {
+          const dist = Math.hypot(b.x - a.x, b.y - a.y);
+          if (dist > maxGapWorld || (best && dist >= best.dist)) continue;
+          if (minCos > -0.99 && dist > 0.35) {
+            // Check that outgoing tangent of chain 1 aligns with bridge & incoming tangent of chain 2
+            const t1 = endTangent(c1, !rev1);
+            const t2 = endTangent(c2, rev2); // points INTO chain 2? endTangent(atEnd=false) points outward from start, so negate
+            const in2 = [-t2[0], -t2[1]];
+            const bx = (b.x - a.x) / dist;
+            const by = (b.y - a.y) / dist;
+            const cos1 = t1[0] * bx + t1[1] * by;
+            const cos2 = bx * in2[0] + by * in2[1];
+            if (cos1 < minCos || cos2 < minCos) continue;
+          }
+          best = { dist, i, j, rev1, rev2 };
+        }
+      }
+    }
+    if (!best) break;
+    const a = best.rev1 ? chains[best.i].slice().reverse() : chains[best.i];
+    const b = best.rev2 ? chains[best.j].slice().reverse() : chains[best.j];
+    chains[best.i] = best.dist < 0.2 ? a.concat(b.slice(1)) : a.concat(b);
+    chains.splice(best.j, 1);
+  }
+
+  if (closeLoop) {
+    for (const c of chains) {
+      if (c.length >= 4) {
+        const d = Math.hypot(c[0].x - c[c.length - 1].x, c[0].y - c[c.length - 1].y);
+        if (d <= maxGapWorld) c.push(c[0]);
+      }
+    }
+  }
+  return chains;
+}
+
+function chainsToSvgPath(chains) {
+  let out = '';
+  for (const pts of chains) {
+    if (pts.length < 2) continue;
+    for (let i = 0; i < pts.length; i++) {
+      out += (i === 0 ? (out ? ' M' : 'M') : 'L') + pts[i].x.toFixed(1) + ',' + pts[i].y.toFixed(1);
+    }
+  }
+  return out;
 }
 
 function el(tag, attrs = {}, parent = null) {
@@ -148,8 +238,9 @@ export class TokyoRailMap {
     this.initInteractions();
   }
 
-  async load(railData) {
+  async load(railData, geoData = null) {
     this.railData = railData;
+    this.geoData = geoData;
     this.render();
     this.fitDefault();
   }
@@ -178,71 +269,68 @@ export class TokyoRailMap {
 
     const precision = this.railData?.precision ?? 5;
 
-    // 0. Geographic Base Layer: Tokyo Bay, Reclaimed Islands, Rivers, Moats & Parks
+    // 0. Geographic Base Layer: Real OpenStreetMap Tokyo Bay, Islands, Rivers, Moats & Parks
     const geoG = el('g', { class: 'layer-geography' }, worldG);
+    const geo = this.geoData;
+    if (geo && Array.isArray(geo.water) && geo.water.length > 0) {
+      const gPrec = geo.precision ?? 5;
 
-    // Tokyo Bay open water & bathymetry depth band
-    el('path', {
-      d: coordsToSvgPath(TOKYO_BAY_POLYGON, true),
-      class: 'geo-water-bay',
-    }, geoG);
+      // Parks & urban green grounds (rendered underneath water so palace moats & ponds sit cleanly on top)
+      const parksG = el('g', { class: 'geo-parks' }, geoG);
+      for (const rings of geo.parks || []) {
+        const d = rings.map((enc) => polylineToSvgPath(enc, gPrec, true)).filter(Boolean).join(' ');
+        if (d) {
+          el('path', { d, class: 'geo-osm-park', 'fill-rule': 'evenodd' }, parksG);
+        }
+      }
+      const parkEdgeD = (geo.parkOutlines || [])
+        .map((enc) => polylineToSvgPath(enc, gPrec, false))
+        .filter(Boolean)
+        .join(' ');
+      if (parkEdgeD) {
+        el('path', { d: parkEdgeD, class: 'geo-osm-park-edge' }, parksG);
+      }
 
-    el('path', {
-      d: coordsToSvgPath(TOKYO_BAY_DEEP_POLYGON, true),
-      class: 'geo-water-deep',
-    }, geoG);
-
-    // Major Tokyo Rivers (Sumida, Arakawa, Kanda, Nihonbashi, Meguro, Tama)
-    const riversG = el('g', { class: 'geo-rivers' }, geoG);
-    for (const r of TOKYO_RIVERS) {
-      const d = coordsToSvgPath(r.coords, false);
-      el('path', {
-        d,
-        class: 'geo-river-shore',
-        'stroke-width': r.width + 1.6,
-      }, riversG);
-      el('path', {
-        d,
-        class: 'geo-river',
-        'stroke-width': r.width,
-        'data-river-id': r.id,
-      }, riversG);
-    }
-
-    // Reclaimed Islands (Odaiba, Toyosu, Tsukishima, Wharves) over the bay
-    const islandsG = el('g', { class: 'geo-islands' }, geoG);
-    for (const isl of RECLAIMED_ISLANDS) {
-      el('path', {
-        d: coordsToSvgPath(isl.coords, true),
-        class: 'geo-land-island',
-        'data-island-id': isl.id,
-      }, islandsG);
-    }
-
-    // Urban Green Grounds (Imperial Palace, Yoyogi/Meiji, Shinjuku Gyoen, Ueno, Rikugien, Hama-rikyu)
-    const parksG = el('g', { class: 'geo-parks' }, geoG);
-    for (const park of TOKYO_PARKS) {
-      el('path', {
-        d: coordsToSvgPath(park.coords, true),
-        class: 'geo-park',
-        'data-park-id': park.id,
-      }, parksG);
-    }
-
-    // Imperial Palace Moats & Shinobazu Pond
-    const moatsG = el('g', { class: 'geo-moats' }, geoG);
-    for (const moat of TOKYO_MOATS) {
-      el('path', {
-        d: coordsToSvgPath(moat.coords, moat.closed),
-        class: 'geo-moat',
-        'stroke-width': moat.width,
-      }, moatsG);
-    }
-    for (const pond of TOKYO_PONDS) {
-      el('path', {
-        d: coordsToSvgPath(pond.coords, true),
-        class: 'geo-pond',
-      }, moatsG);
+      // Tokyo Bay (with exact reclaimed islands punched out via evenodd), Rivers, Canals & Moats
+      const waterG = el('g', { class: 'geo-water' }, geoG);
+      for (const rings of geo.water) {
+        const d = rings.map((enc) => polylineToSvgPath(enc, gPrec, true)).filter(Boolean).join(' ');
+        if (d) {
+          el('path', { d, class: 'geo-osm-water', 'fill-rule': 'evenodd' }, waterG);
+        }
+      }
+      const shoreD = (geo.waterShores || [])
+        .map((enc) => polylineToSvgPath(enc, gPrec, false))
+        .filter(Boolean)
+        .join(' ');
+      if (shoreD) {
+        el('path', { d: shoreD, class: 'geo-osm-shore' }, waterG);
+      }
+    } else {
+      // Fallback simplified geometry if tokyo-geography.json unavailable
+      el('path', { d: coordsToSvgPath(TOKYO_BAY_POLYGON, true), class: 'geo-water-bay' }, geoG);
+      el('path', { d: coordsToSvgPath(TOKYO_BAY_DEEP_POLYGON, true), class: 'geo-water-deep' }, geoG);
+      const riversG = el('g', { class: 'geo-rivers' }, geoG);
+      for (const r of TOKYO_RIVERS) {
+        const d = coordsToSvgPath(r.coords, false);
+        el('path', { d, class: 'geo-river-shore', 'stroke-width': r.width + 1.6 }, riversG);
+        el('path', { d, class: 'geo-river', 'stroke-width': r.width, 'data-river-id': r.id }, riversG);
+      }
+      const islandsG = el('g', { class: 'geo-islands' }, geoG);
+      for (const isl of RECLAIMED_ISLANDS) {
+        el('path', { d: coordsToSvgPath(isl.coords, true), class: 'geo-land-island', 'data-island-id': isl.id }, islandsG);
+      }
+      const parksG = el('g', { class: 'geo-parks' }, geoG);
+      for (const park of TOKYO_PARKS) {
+        el('path', { d: coordsToSvgPath(park.coords, true), class: 'geo-park', 'data-park-id': park.id }, parksG);
+      }
+      const moatsG = el('g', { class: 'geo-moats' }, geoG);
+      for (const moat of TOKYO_MOATS) {
+        el('path', { d: coordsToSvgPath(moat.coords, moat.closed), class: 'geo-moat', 'stroke-width': moat.width }, moatsG);
+      }
+      for (const pond of TOKYO_PONDS) {
+        el('path', { d: coordsToSvgPath(pond.coords, true), class: 'geo-pond' }, moatsG);
+      }
     }
 
     // Subtle Tokyo geographic coordinate crosshair grid
@@ -254,12 +342,14 @@ export class TokyoRailMap {
       el('line', { x1: -1200, y1: y, x2: 1200, y2: y, class: 'geo-grid-line' }, gridG);
     }
 
-    // 1. Background real MLIT Tokyo transit spiderweb (Metro, Toei, Private lines)
+    // 1. Background real MLIT Tokyo transit spiderweb (stitched across MLIT station gaps)
     const contextG = el('g', { class: 'layer-context' }, worldG);
-    const contextPaths = (this.railData?.context || [])
-      .map((enc) => polylineToSvgPath(enc, precision))
-      .filter(Boolean)
-      .join(' ');
+    const contextChains = stitchRailSegments(this.railData?.context || [], precision, {
+      maxGapWorld: 14,
+      closeLoop: false,
+      minCos: 0.65,
+    });
+    const contextPaths = chainsToSvgPath(contextChains);
     if (contextPaths) {
       el('path', {
         d: contextPaths,
@@ -268,15 +358,18 @@ export class TokyoRailMap {
       }, contextG);
     }
 
-    // 2. Secondary JR lines (Keihin-Tohoku JK, Chuo-Sobu JB, Chuo Rapid JC) with crisp under-casing
+    // 2. Secondary JR lines (Keihin-Tohoku JK, Chuo-Sobu JB, Chuo Rapid JC) stitched seamlessly through stations
     const primary = this.railData?.primary || {};
     this.linePaths = {};
     this.lineCasings = {};
     const palette = this.atmosphere?.isLightTheme ? LINE_COLORS_DAY : LINE_COLORS_NIGHT;
     const jrSecondaryG = el('g', { class: 'layer-jr-secondary' }, worldG);
     for (const [code, width] of [['JK', 1.8], ['JB', 1.9], ['JC', 2.2]]) {
-      const segs = primary[code] || [];
-      const d = segs.map((enc) => polylineToSvgPath(enc, precision)).filter(Boolean).join(' ');
+      const chains = stitchRailSegments(primary[code] || [], precision, {
+        maxGapWorld: 20,
+        closeLoop: false,
+      });
+      const d = chainsToSvgPath(chains);
       if (d) {
         this.lineCasings[code] = el('path', {
           d,
@@ -299,9 +392,13 @@ export class TokyoRailMap {
       }
     }
 
-    // 3. Hero Yamanote Loop (JY — exact real MLIT track geometry)
+    // 3. Hero Yamanote Loop (JY — exact real MLIT track geometry, stitched seamlessly into a closed loop)
     const jyG = el('g', { class: 'layer-yamanote' }, worldG);
-    const jyD = (primary.JY || []).map((enc) => polylineToSvgPath(enc, precision)).filter(Boolean).join(' ');
+    const jyChains = stitchRailSegments(primary.JY || [], precision, {
+      maxGapWorld: 20,
+      closeLoop: true,
+    });
+    const jyD = chainsToSvgPath(jyChains);
     if (jyD) {
       this.lineCasings.JY = el('path', {
         d: jyD,
@@ -354,9 +451,9 @@ export class TokyoRailMap {
     // Ambient clock-driven trains layer (sits cleanly beneath station rings)
     this.trainsG = el('g', { class: 'layer-trains' }, worldG);
 
-    // Tour ring marker
+    // Tour ring marker (restrained tight ring)
     this.trainMarker = el('g', { class: 'tour-train-marker', opacity: '0' }, worldG);
-    el('circle', { r: 14, fill: 'none', stroke: 'var(--led)', 'stroke-width': 1.4 }, this.trainMarker);
+    el('circle', { r: 10.5, fill: 'none', stroke: 'var(--led)', 'stroke-width': 1.0, opacity: 0.65 }, this.trainMarker);
 
     // 4. Interactive Station Nodes at Exact Real Coordinates
     const stationsG = el('g', { class: 'layer-stations' }, worldG);
@@ -380,10 +477,10 @@ export class TokyoRailMap {
       }, stationsG);
 
       const ringHalo = el('circle', {
-        r: s.major ? 12 : 9.5,
+        r: s.major ? 9.5 : 7.5,
         fill: 'none',
         stroke: '#c94436',
-        'stroke-width': 1.4,
+        'stroke-width': 1.0,
         opacity: 0,
         class: 'station-halo',
       }, g);
@@ -779,12 +876,12 @@ export class TokyoRailMap {
         item.dot.setAttribute('fill', ledColor);
         item.outer.setAttribute('stroke', fgColor);
         item.ringHalo.setAttribute('stroke', ledColor);
-        item.ringHalo.setAttribute('opacity', '0.95');
+        item.ringHalo.setAttribute('opacity', '0.58');
       } else if (isSelected) {
         item.dot.setAttribute('fill', fgColor);
         item.outer.setAttribute('stroke', fgColor);
         item.ringHalo.setAttribute('stroke', haloSel);
-        item.ringHalo.setAttribute('opacity', '0.85');
+        item.ringHalo.setAttribute('opacity', '0.62');
       } else {
         const isLocalOrBell = entry?.status === 'local' || entry?.status === 'bell';
         item.dot.setAttribute('fill', isLocalOrBell ? dotLocal : dotIdle);

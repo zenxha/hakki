@@ -442,13 +442,13 @@ export const TOKYO_PARKS = [
  */
 export const GEO_LABELS = [
   { id: 'lbl-palace', text: '皇居', sub: 'imperial palace', lng: 139.7528, lat: 35.6852, kind: 'park', minZoom: 0 },
-  { id: 'lbl-bay', text: '東京湾', sub: 'tokyo bay', lng: 139.828, lat: 35.636, kind: 'water', minZoom: 0 },
-  { id: 'lbl-sumida', text: '隅田川', sub: 'sumida', lng: 139.804, lat: 35.706, kind: 'water', minZoom: 0.72 },
+  { id: 'lbl-bay', text: '東京湾', sub: 'tokyo bay', lng: 139.830, lat: 35.616, kind: 'water', minZoom: 0 },
+  { id: 'lbl-sumida', text: '隅田川', sub: 'sumida', lng: 139.800, lat: 35.706, kind: 'water', minZoom: 0.72 },
   { id: 'lbl-kanda', text: '神田川', sub: 'kanda', lng: 139.734, lat: 35.712, kind: 'water', minZoom: 0.95 },
-  { id: 'lbl-arakawa', text: '荒川', sub: 'arakawa', lng: 139.856, lat: 35.702, kind: 'water', minZoom: 0.65 },
+  { id: 'lbl-arakawa', text: '荒川', sub: 'arakawa', lng: 139.852, lat: 35.701, kind: 'water', minZoom: 0.65 },
   { id: 'lbl-meguro', text: '目黒川', sub: 'meguro', lng: 139.691, lat: 35.647, kind: 'water', minZoom: 1.05 },
   { id: 'lbl-yoyogi', text: '代々木公園', sub: 'yoyogi', lng: 139.6955, lat: 35.674, kind: 'park', minZoom: 0.85 },
   { id: 'lbl-ueno-park', text: '上野公園', sub: 'ueno park', lng: 139.7715, lat: 35.717, kind: 'park', minZoom: 1.05 },
   { id: 'lbl-gyoen', text: '新宿御苑', sub: 'gyoen', lng: 139.7115, lat: 35.685, kind: 'park', minZoom: 1.15 },
-  { id: 'lbl-odaiba', text: 'お台場', sub: 'odaiba', lng: 139.784, lat: 35.627, kind: 'land', minZoom: 0.8 },
+  { id: 'lbl-odaiba', text: 'お台場', sub: 'odaiba', lng: 139.776, lat: 35.627, kind: 'land', minZoom: 0.8 },
 ];

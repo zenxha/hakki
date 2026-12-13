@@ -107,6 +107,32 @@ html, body {
 }
 
 /* Geographic Map Layers */
+.geo-osm-water {
+  fill: var(--map-water);
+  stroke: var(--map-water);
+  stroke-width: 0.9;
+  stroke-linejoin: round;
+}
+.geo-osm-shore {
+  fill: none;
+  stroke: var(--map-shore);
+  stroke-width: 0.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.geo-osm-park {
+  fill: var(--map-park);
+  stroke: var(--map-park);
+  stroke-width: 0.3;
+  stroke-linejoin: round;
+}
+.geo-osm-park-edge {
+  fill: none;
+  stroke: var(--map-park-stroke);
+  stroke-width: 0.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .geo-water-bay {
   fill: var(--map-water);
   stroke: var(--map-shore);

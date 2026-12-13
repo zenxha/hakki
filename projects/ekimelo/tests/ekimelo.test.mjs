@@ -24,7 +24,7 @@ import {
   getServiceSchedule,
 } from '../src/atmosphere.js';
 import { buildTrack, sampleTrack, TokyoTrainFleet } from '../src/trains.js';
-import { decodePolyline } from '../src/map.js';
+import { decodePolyline, stitchRailSegments } from '../src/map.js';
 import { TokyoParticleLayer } from '../src/particles.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -140,6 +140,20 @@ test('Real MLIT Tokyo rail geometry JSON covers all 33 stations and primary line
   }
   assert.equal(rail.primary.JY.length, 30, 'Expected 30 Yamanote MLIT segments');
   assert.ok(rail.context.length > 400, 'Expected Central Tokyo context rail web');
+
+  // Stitching bridges MLIT station platform gaps into seamless single lines
+  assert.equal(stitchRailSegments(rail.primary.JY, rail.precision, { maxGapWorld: 20, closeLoop: true }).length, 1);
+  assert.equal(stitchRailSegments(rail.primary.JC, rail.precision, { maxGapWorld: 20 }).length, 1);
+  assert.equal(stitchRailSegments(rail.primary.JB, rail.precision, { maxGapWorld: 20 }).length, 1);
+  assert.equal(stitchRailSegments(rail.primary.JK, rail.precision, { maxGapWorld: 20 }).length, 1);
+
+  // Real OpenStreetMap Tokyo geography JSON (bay, islands, rivers, moats, parks)
+  const geoPath = path.resolve(__dirname, '..', 'data', 'tokyo-geography.json');
+  assert.ok(fs.existsSync(geoPath), 'Missing data/tokyo-geography.json');
+  const geo = JSON.parse(fs.readFileSync(geoPath, 'utf8'));
+  assert.ok(geo.water.length > 200, 'Expected real OSM Tokyo water polygons');
+  assert.ok(geo.waterShores.length > 200, 'Expected real OSM Tokyo shoreline strokes');
+  assert.ok(geo.parks.length > 100, 'Expected real OSM Tokyo park polygons');
 });
 
 test('Tokyo geography layer covers bay, islands, rivers, and parks with valid Tokyo coords', () => {
@@ -228,20 +242,20 @@ test('Ambient Tokyo train fleet stitches MLIT tracks and adapts density to JST c
   assert.equal(activeNight, 0);
 });
 
-test('TokyoParticleLayer manages river currents, bay glints, air motes, and audio/train ripples', () => {
+test('TokyoParticleLayer manages river currents, bay glints, air specks, and restrained pulses', () => {
   const layer = new TokyoParticleLayer(null);
   assert.ok(layer.currents.length > 20, 'Expected flowing river current particles');
   assert.ok(layer.bayGlints.length > 10, 'Expected Tokyo Bay water glints');
-  assert.ok(layer.airMotes.length > 10, 'Expected seasonal air motes');
+  assert.ok(layer.airMotes.length > 8, 'Expected subtle seasonal air specks');
 
   layer.setAtmosphere(evaluateAtmosphere(17.1));
   layer.emitTrainDeparture({ x: 100, y: 20, line: 'JY' });
-  layer.emitNoteOnset({ x: 100, y: 20, midi: 72, velocity: 108, isBell: false, isSpring: true });
+  layer.emitNoteOnset({ x: 100, y: 20, midi: 72, velocity: 108, isBell: false });
+  // Immediate rapid note onset is throttled so rapid passages never strobe
+  layer.emitNoteOnset({ x: 100, y: 20, midi: 76, velocity: 108, isBell: false });
   assert.equal(layer.ripples.length, 2);
-  assert.ok(layer.noteMotes.length >= 1);
 
-  // Stepping past lifetime expires ephemeral ripples & motes cleanly
+  // Stepping past lifetime expires ephemeral ripples cleanly
   for (let i = 0; i < 60; i++) layer.step(0.05, false);
   assert.equal(layer.ripples.length, 0);
-  assert.equal(layer.noteMotes.length, 0);
 });

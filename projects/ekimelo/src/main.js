@@ -86,7 +86,6 @@ const zoomOutBtn = document.getElementById('zoom-out-btn');
 const zoomFitBtn = document.getElementById('zoom-fit-btn');
 const catalogFiltersEl = document.getElementById('catalog-filters');
 const catalogGridEl = document.getElementById('catalog-grid');
-const statusSummaryEl = document.getElementById('status-summary');
 const nowPlayingTitleEl = document.getElementById('now-playing-title');
 const stationEyebrowEl = document.getElementById('station-eyebrow');
 const stationNameEl = document.getElementById('station-name');
@@ -111,7 +110,6 @@ const tremoloValEl = document.getElementById('tremolo-val');
 const paToggleBtn = document.getElementById('pa-toggle');
 const ambienceToggleBtn = document.getElementById('ambience-toggle');
 const loopBtn = document.getElementById('loop-btn');
-const exportMidiBtn = document.getElementById('export-midi-btn');
 const detailsExportBtn = document.getElementById('details-export-btn');
 const midiFileInput = document.getElementById('midi-file-input');
 const pianoRollCanvas = document.getElementById('piano-roll');
@@ -311,7 +309,7 @@ async function activateMelody(mel, synthId, pitchShift, autoPlay, onFinished = n
     if (autoPlay) startPlayback(onFinished);
   } catch (err) {
     if (seq !== state.loadSeq) return;
-    statusSummaryEl.textContent = `failed to load ${mel.midiFile}`;
+    detailsMetaEl.textContent = `failed to load ${mel.midiFile}`;
   }
 }
 
@@ -427,16 +425,13 @@ function updateStatusSummary() {
   const src = getActivePlaybackSource();
   if (state.customMidi) {
     nowPlayingTitleEl.textContent = state.customMidi.trackName;
-    statusSummaryEl.textContent = `${state.customMidi.trackName} · ${state.customMidi.notes.length} notes`;
     detailsTitleEl.textContent = state.customMidi.trackName;
     detailsMetaEl.textContent = `${state.customMidi.notes.length} notes`;
     return;
   }
   const m = state.melody;
-  const fileLabel = m.midiFile || 'jnr bell';
   const noteInfo = src ? `${src.notes.length} notes · ${Math.round(src.bpm * state.speedRatio)} bpm` : 'loading';
   nowPlayingTitleEl.textContent = m.titleJa;
-  statusSummaryEl.textContent = `${fileLabel} · ${noteInfo}`;
   detailsTitleEl.textContent = m.titleJa;
   detailsMetaEl.textContent = noteInfo;
 }
@@ -624,7 +619,7 @@ async function handleMidiFile(file) {
     updateVisualizer();
     startPlayback();
   } catch (err) {
-    statusSummaryEl.textContent = `invalid midi: ${err.message}`;
+    detailsMetaEl.textContent = `invalid midi: ${err.message}`;
   }
 }
 
@@ -749,7 +744,6 @@ loopBtn.addEventListener('click', () => {
   if (synth.isPlaying) startPlayback();
 });
 
-exportMidiBtn.addEventListener('click', exportCurrentMidi);
 detailsExportBtn.addEventListener('click', exportCurrentMidi);
 
 detailsBtn.addEventListener('click', () => {
@@ -940,7 +934,7 @@ function initClockControls() {
   }, 15000);
 }
 
-// Boot: fetch real MLIT Tokyo rail geometry and select Tokyo Station
+// Boot: fetch real MLIT Tokyo rail + real OSM Tokyo geography and select Tokyo Station
 async function boot() {
   initClockControls();
   archiveCountEl.textContent = String(MELODIES_LIST.length);
@@ -949,11 +943,15 @@ async function boot() {
   renderCatalogFilters();
   renderCatalog();
   try {
-    const res = await fetch('./data/tokyo-rail.json');
-    const railData = await res.json();
-    await railMap.load(railData);
+    const [railRes, geoRes] = await Promise.all([
+      fetch('./data/tokyo-rail.json'),
+      fetch('./data/tokyo-geography.json').catch(() => null),
+    ]);
+    const railData = await railRes.json();
+    const geoData = geoRes && geoRes.ok ? await geoRes.json() : null;
+    await railMap.load(railData, geoData);
   } catch {
-    await railMap.load(null);
+    await railMap.load(null, null);
   }
   railMap.setAtmosphere(state.atmosphere);
   railMap.setEra(state.eraId);
