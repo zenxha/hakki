@@ -22,9 +22,8 @@ import {
   tonicLabel,
 } from './roman';
 
-// Key profiles calibrated for modern + classical harmony (Aeolian b7 + harmonic 7 balanced in minor)
-const MAJOR_PROFILE = [5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0];
-const MINOR_PROFILE = [5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 3.6, 2.6];
+// Strict Ionian major key profile (CORE INVARIANT: I is always the Ionian major center).
+const IONIAN_PROFILE = [5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0];
 
 const QUALITIES: ChordQuality[] = ['maj', 'min', '7', 'maj7', 'min7', 'dim'];
 
@@ -352,39 +351,30 @@ function decodeChordsViterbi(
 }
 
 /**
- * Functional diatonic score of a decoded chord sequence under a candidate tonal center.
- * Evaluates both major-center and minor-center functional gravity internally and returns
- * the strongest tonal gravity for that pitch class — avoiding any artificial major/minor UI split.
+ * Functional Ionian diatonic score of a decoded chord sequence under a candidate
+ * Ionian reference center `I`.
+ *
+ * CORE INVARIANT: `I` is ALWAYS the Ionian major center (never a minor-mode `i`).
+ * Minor-centered progressions (e.g. Am F C G or Dø7 G7 Cm) score relative to their
+ * Ionian `I` (C: vi IV I V, or E♭: viiø7 III7 vi).
  */
-function scoreProgressionAroundTonic(
+function scoreProgressionAroundIonianTonic(
   chords: RawChordSegment[],
-  tonic: number,
-  gravity: 'major' | 'minor'
+  tonic: number
 ): number {
   if (chords.length === 0) return 0;
 
-  // Diatonic functional table: [semitoneOffset, isMinorQuality] -> weight
-  const majorDiatonic: Record<string, number> = {
+  const ionianDiatonic: Record<string, number> = {
     '0:M': 1.25, // I
     '2:m': 0.9,  // ii
     '4:m': 0.85, // iii
+    '4:M': 0.75, // III7 (V/vi)
     '5:M': 1.05, // IV
     '7:M': 1.1,  // V / V7
-    '9:m': 0.95, // vi
-    '11:d': 0.7, // vii°
-  };
-  const minorDiatonic: Record<string, number> = {
-    '0:m': 1.2,  // i
-    '2:d': 0.75, // ii°
-    '3:M': 0.95, // bIII
-    '5:m': 1.0,  // iv
-    '7:m': 0.75, // v
-    '7:M': 1.15, // V (harmonic dominant)
-    '8:M': 0.95, // bVI
-    '10:M': 0.9, // bVII
+    '9:m': 1.0,  // vi (relative minor home)
+    '11:d': 0.8, // vii° / viiø7
   };
 
-  const table = gravity === 'major' ? majorDiatonic : minorDiatonic;
   let score = 0;
 
   const rels = chords.map((c) => ({
@@ -400,54 +390,46 @@ function scoreProgressionAroundTonic(
 
   for (const r of rels) {
     const key = `${r.rel}:${r.cls}`;
-    score += table[key] ?? -0.55;
+    score += ionianDiatonic[key] ?? -0.55;
   }
 
-  // Cadence & functional pattern bonuses
+  // Cadence & functional pattern bonuses (all Ionian-relative)
   for (let i = 0; i < rels.length - 1; i++) {
     const a = rels[i];
     const b = rels[i + 1];
 
-    if (gravity === 'major') {
-      if (a.rel === 7 && a.cls === 'M' && b.rel === 0 && b.cls === 'M') score += 0.95;
-      if (a.rel === 2 && a.cls === 'm' && b.rel === 7 && b.cls === 'M') score += 0.65;
-      if (a.rel === 5 && a.cls === 'M' && b.rel === 7 && b.cls === 'M') score += 0.55;
-      if (a.rel === 7 && a.cls === 'M' && b.rel === 9 && b.cls === 'm') score += 0.4;
-      if (
-        i + 3 < rels.length &&
-        a.rel === 5 && a.cls === 'M' &&
-        b.rel === 7 && b.cls === 'M' &&
-        rels[i + 2].rel === 4 && rels[i + 2].cls === 'm' &&
-        rels[i + 3].rel === 9 && rels[i + 3].cls === 'm'
-      ) {
-        score += 1.2;
-      }
-    } else {
-      if (a.rel === 7 && a.cls === 'M' && b.rel === 0 && b.cls === 'm') score += 1.05;
-      if (a.rel === 8 && a.cls === 'M' && b.rel === 10 && b.cls === 'M') score += 0.45;
-      if (a.rel === 10 && a.cls === 'M' && b.rel === 0 && b.cls === 'm') score += 0.55;
-      if (a.rel === 0 && a.cls === 'm' && b.rel === 8 && b.cls === 'M') score += 0.65;
-      if (
-        i + 3 < rels.length &&
-        a.rel === 0 && a.cls === 'm' &&
-        b.rel === 8 && b.cls === 'M' &&
-        rels[i + 2].rel === 3 && rels[i + 2].cls === 'M' &&
-        rels[i + 3].rel === 10 && rels[i + 3].cls === 'M'
-      ) {
-        score += 1.1;
-      }
+    if (a.rel === 7 && a.cls === 'M' && b.rel === 0 && b.cls === 'M') score += 0.95; // V -> I
+    if (a.rel === 2 && a.cls === 'm' && b.rel === 7 && b.cls === 'M') score += 0.65; // ii -> V
+    if (a.rel === 5 && a.cls === 'M' && b.rel === 7 && b.cls === 'M') score += 0.55; // IV -> V
+    if (a.rel === 7 && a.cls === 'M' && b.rel === 9 && b.cls === 'm') score += 0.4;  // V -> vi
+    if (a.rel === 4 && a.cls === 'M' && b.rel === 9 && b.cls === 'm') score += 0.85; // III7 -> vi
+    if (a.rel === 11 && a.cls === 'd' && b.rel === 4 && b.cls === 'M') score += 0.65; // vii° -> III7
+    if (
+      i + 3 < rels.length &&
+      a.rel === 5 && a.cls === 'M' &&
+      b.rel === 7 && b.cls === 'M' &&
+      rels[i + 2].rel === 4 && rels[i + 2].cls === 'm' &&
+      rels[i + 3].rel === 9 && rels[i + 3].cls === 'm'
+    ) {
+      score += 1.2; // IV V iii vi
+    }
+    if (
+      i + 3 < rels.length &&
+      a.rel === 9 && a.cls === 'm' &&
+      b.rel === 5 && b.cls === 'M' &&
+      rels[i + 2].rel === 0 && rels[i + 2].cls === 'M' &&
+      rels[i + 3].rel === 7 && rels[i + 3].cls === 'M'
+    ) {
+      score += 1.1; // vi IV I V
     }
   }
 
   const first = rels[0];
   const last = rels[rels.length - 1];
-  if (gravity === 'major') {
-    if (first.rel === 0 && first.cls === 'M') score += 0.55;
-    if (last.rel === 0 && last.cls === 'M') score += 0.65;
-  } else {
-    if (first.rel === 0 && first.cls === 'm') score += 0.65;
-    if (last.rel === 0 && last.cls === 'm') score += 0.55;
-  }
+  if (first.rel === 0 && first.cls === 'M') score += 0.55;
+  if (last.rel === 0 && last.cls === 'M') score += 0.65;
+  if (first.rel === 9 && first.cls === 'm') score += 0.35;
+  if (last.rel === 9 && last.cls === 'm') score += 0.45;
 
   return score / chords.length;
 }
@@ -473,21 +455,17 @@ export function estimateKey(
     for (let pc = 0; pc < 12; pc++) meanChroma[pc] /= activeCount;
   }
 
-  // Score each of the 12 tonal centers using its strongest tonal gravity (no major/minor split)
+  // Score each of the 12 Ionian major reference centers (never minor-mode i)
   const candidates: Array<{ tonic: number; label: string; score: number }> = [];
 
   for (let tonic = 0; tonic < 12; tonic++) {
-    const majScore =
-      pearsonCorrelation(meanChroma, MAJOR_PROFILE, tonic) * 0.55 +
-      scoreProgressionAroundTonic(chords, tonic, 'major') * 0.45;
-    const minScore =
-      pearsonCorrelation(meanChroma, MINOR_PROFILE, tonic) * 0.55 +
-      scoreProgressionAroundTonic(chords, tonic, 'minor') * 0.45;
-    const bestScore = Math.max(majScore, minScore);
+    const ionianScore =
+      pearsonCorrelation(meanChroma, IONIAN_PROFILE, tonic) * 0.55 +
+      scoreProgressionAroundIonianTonic(chords, tonic) * 0.45;
     candidates.push({
       tonic,
       label: tonicLabel(tonic),
-      score: bestScore,
+      score: ionianScore,
     });
   }
 
