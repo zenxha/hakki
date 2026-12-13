@@ -238,6 +238,20 @@ export class EcosystemSim {
   private localWaterFrac = 0;
   private localLandFrac = 1;
   private nearbyWaterSpots: Array<{ x: number; z: number; depth: number }> = [];
+  private landSpawnCooldown = 0;
+  private aquaSpawnCooldown = 0;
+  private landFailStreak = 0;
+  private aquaFailStreak = 0;
+
+  /** Force a fresh habitat survey on the next update (e.g. after a nuclear crater reshapes terrain). */
+  invalidateHabitatSurvey(): void {
+    this.surveyX = Number.NaN;
+    this.surveyZ = Number.NaN;
+    this.landSpawnCooldown = 0;
+    this.aquaSpawnCooldown = 0;
+    this.landFailStreak = 0;
+    this.aquaFailStreak = 0;
+  }
 
   constructor(worldSeed: number, spawnCenter: { x: number; z: number }, initialTimeOfDay = 0.24) {
     this.worldSeed = worldSeed;
@@ -328,7 +342,7 @@ export class EcosystemSim {
     if (sample.height < minAllowedH) return 0;
 
     // Physical spacing guard so tiny islands don't stack large herds directly on top of each other
-    if (!gargantuan && !this.hasSpatialRoom(x, z, genome.size, false)) return 0;
+    if (!gargantuan && !this.hasSpatialRoom(x, z, genome.size, false, isFlyer)) return 0;
 
     const mesh = this.getMesh(genome);
     const baseYaw = this.rng() * Math.PI * 2;
@@ -529,6 +543,8 @@ export class EcosystemSim {
     this.nearbyWaterSpots = spots;
     this.localWaterFrac = spots.length / SAMPLES;
     this.localLandFrac = landHits / SAMPLES;
+    this.landFailStreak = 0;
+    this.aquaFailStreak = 0;
   }
 
   /** Checks whether a creature of `size` physically fits in the water at `(x, z)` (depth + turning room). */
@@ -561,12 +577,13 @@ export class EcosystemSim {
   }
 
   /** Size-proportional spacing check so new groups don't spawn stacked directly on top of existing creatures. */
-  private hasSpatialRoom(x: number, z: number, size: number, aquatic: boolean): boolean {
+  private hasSpatialRoom(x: number, z: number, size: number, aquatic: boolean, isFlyer = false): boolean {
     const spacingMult = aquatic ? 2.3 : 2.1;
     for (let i = 0; i < this.creatures.length; i++) {
       const c = this.creatures[i];
       if (c.dead) continue;
       if ((c.genome.habitat === 'aquatic') !== aquatic) continue;
+      if (!aquatic && (c.genome.locomotion === 'hover') !== isFlyer) continue;
       const otherSize = c.genome.size * c.juvenileScale;
       const minDist = (size + otherSize) * spacingMult;
       const dx = c.x - x;
@@ -1244,18 +1261,50 @@ export class EcosystemSim {
     }
 
     this.refreshLocalHabitatSurvey(playerPos.x, playerPos.z);
-    const landTarget = this.localLandFrac > 0 ? Math.max(6, Math.round(34 * Math.sqrt(this.localLandFrac))) : 6;
+    const landTarget = this.localLandFrac > 0 ? Math.max(6, Math.round(34 * Math.sqrt(this.localLandFrac))) : 0;
     const aquaTarget = this.localWaterFrac > 0 ? Math.round(38 * Math.sqrt(this.localWaterFrac)) : 0;
 
-    let safety = 0;
-    while (landCount < landTarget && safety++ < 10) {
-      const added = this.spawnLandGroup(playerPos.x, playerPos.z, 36, 98, false, nightness);
-      if (added > 0) landCount += added;
+    this.landSpawnCooldown = Math.max(0, this.landSpawnCooldown - dt);
+    this.aquaSpawnCooldown = Math.max(0, this.aquaSpawnCooldown - dt);
+
+    if (landCount < landTarget && this.landSpawnCooldown <= 0) {
+      let spawnedAny = false;
+      for (let tries = 0; tries < 2 && landCount < landTarget; tries++) {
+        const added = this.spawnLandGroup(playerPos.x, playerPos.z, 36, 98, false, nightness);
+        if (added > 0) {
+          landCount += added;
+          spawnedAny = true;
+        } else {
+          break;
+        }
+      }
+      if (spawnedAny) {
+        this.landFailStreak = 0;
+        this.landSpawnCooldown = 0.25;
+      } else {
+        this.landFailStreak = Math.min(4, this.landFailStreak + 1);
+        this.landSpawnCooldown = Math.min(4.0, 0.5 * (1 << (this.landFailStreak - 1)));
+      }
     }
-    safety = 0;
-    while (aquaCount < aquaTarget && safety++ < 10) {
-      const added = this.spawnAquaticGroup(playerPos.x, playerPos.z, 22, 98, nightness);
-      if (added > 0) aquaCount += added;
+
+    if (aquaCount < aquaTarget && this.aquaSpawnCooldown <= 0) {
+      let spawnedAny = false;
+      for (let tries = 0; tries < 2 && aquaCount < aquaTarget; tries++) {
+        const added = this.spawnAquaticGroup(playerPos.x, playerPos.z, 22, 98, nightness);
+        if (added > 0) {
+          aquaCount += added;
+          spawnedAny = true;
+        } else {
+          break;
+        }
+      }
+      if (spawnedAny) {
+        this.aquaFailStreak = 0;
+        this.aquaSpawnCooldown = 0.25;
+      } else {
+        this.aquaFailStreak = Math.min(4, this.aquaFailStreak + 1);
+        this.aquaSpawnCooldown = Math.min(4.0, 0.5 * (1 << (this.aquaFailStreak - 1)));
+      }
     }
 
     // Independently spawn rare land gargantuans and depth-scaled deep-ocean aquatic gargantuans
