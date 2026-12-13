@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   decodePolyline,
+  loadDataset,
   parseDataset,
   getBestTime,
   getBestTransfers,
@@ -162,5 +163,18 @@ describe('railsense quiz generator & grader', () => {
     assert.equal(matchesStationQuery(shinjuku, 'shin'), true);
     assert.equal(matchesStationQuery(shinjuku, '新宿'), true);
     assert.equal(matchesStationQuery(shinjuku, 'osaka'), false);
+  });
+});
+
+describe('railsense loadDataset', () => {
+  it('rejects when a data file is missing instead of parsing the error page', async (t) => {
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      const file = path.join(DATA_DIR, path.basename(String(url)));
+      if (url.endsWith('/out_routes.u16') || !fs.existsSync(file)) {
+        return new Response('<!DOCTYPE html><title>404</title>', { status: 404 });
+      }
+      return new Response(fs.readFileSync(file));
+    });
+    await assert.rejects(loadDataset('./data'), /out_routes\.u16 returned HTTP 404/);
   });
 });
