@@ -1,0 +1,254 @@
+import { describe, expect, it } from 'vitest';
+import {
+  PRESETS,
+  applySpice,
+  describeHarmonicRole,
+  formatChordSpec,
+  formatChordSymbolForTonic,
+  inferTonic,
+  normalizePitchClass,
+  parseChordToken,
+  parseProgression,
+  suggestReharms,
+  transposeChords,
+  voiceProgression,
+  type ChordSpec,
+  type PitchClass,
+  type VoicingStyle,
+} from '@hakki/harmony';
+
+describe('chord & progression parser', () => {
+  it('parses complex absolute chord symbols', () => {
+    const fsm = parseChordToken('F#m');
+    expect(fsm?.mode).toBe('symbol');
+    expect(fsm?.chord).toMatchObject({ root: 6, quality: 'min' });
+
+    const bbmaj7s11 = parseChordToken('Bbmaj7#11');
+    expect(bbmaj7s11?.chord).toMatchObject({
+      root: 10,
+      quality: 'maj7',
+      tensions: ['#11'],
+    });
+
+    const g7alt = parseChordToken('G7alt');
+    expect(g7alt?.chord).toMatchObject({
+      root: 7,
+      quality: '7',
+      isAlt: true,
+    });
+
+    const dHalfDim = parseChordToken('Dø7');
+    expect(dHalfDim?.chord).toMatchObject({ root: 2, quality: 'm7b5' });
+
+    const cOverE = parseChordToken('C/E');
+    expect(cOverE?.chord).toMatchObject({ root: 0, quality: 'maj', bass: 4 });
+  });
+
+  it('parses Roman numerals, Nashville numbers, and barlines with beat splitting', () => {
+    const roman = parseProgression('IV V iii vi', { tonic: 0 });
+    expect(roman.errors).toEqual([]);
+    expect(roman.inputMode).toBe('roman');
+    expect(roman.chords.map((c) => [c.root, c.quality])).toEqual([
+      [5, 'maj'],
+      [7, 'maj'],
+      [4, 'min'],
+      [9, 'min'],
+    ]);
+
+    const nash = parseProgression('4 5 3m 6m', { tonic: 2 }); // key of D
+    expect(nash.errors).toEqual([]);
+    expect(nash.inputMode).toBe('nashville');
+    expect(nash.chords.map((c) => [c.root, c.quality])).toEqual([
+      [7, 'maj'],
+      [9, 'maj'],
+      [6, 'min'],
+      [11, 'min'],
+    ]);
+
+    const barred = parseProgression('| Imaj7 vi7 | ii7 V7 |', {
+      tonic: 0,
+      beatsPerBar: 4,
+    });
+    expect(barred.errors).toEqual([]);
+    expect(barred.chords).toHaveLength(4);
+    expect(barred.chords.every((c) => c.beats === 2)).toBe(true);
+  });
+});
+
+describe('inferTonic & 12-key transposition / enharmonic spelling', () => {
+  it('infers tonal center from cadential progressions', () => {
+    const inC = parseProgression('Dm7 G7 Cmaj7');
+    expect(inC.tonic).toBe(0);
+
+    const inEb = parseProgression('Fm7 Bb7 Ebmaj7');
+    expect(inEb.tonic).toBe(3);
+    expect(inEb.key.label).toBe('E♭');
+
+    const inG = inferTonic(parseProgression('Am7 D7 Gmaj7').chords);
+    expect(inG.tonic).toBe(7);
+  });
+
+  it('transposes across all 12 keys and applies key-appropriate enharmonic spelling', () => {
+    const base = parseProgression('Dm7 G7 Cmaj7', { tonic: 0 }).chords;
+    for (let target = 0; target < 12; target++) {
+      const shifted = transposeChords(base, 0, target as PitchClass);
+      const romans = shifted.map((c) => formatChordSpec(c, target, 'roman'));
+      expect(romans).toEqual(['ii7', 'V7', 'Imaj7']);
+    }
+
+    // Flat key Bb (10) spells bII/IV/I with flats
+    expect(formatChordSymbolForTonic(10, 'maj7', 10)).toBe('B♭maj7');
+    expect(formatChordSymbolForTonic(3, 'maj7', 10)).toBe('E♭maj7');
+
+    // Sharp key E (4) spells with sharps
+    expect(formatChordSymbolForTonic(6, 'min7', 4)).toBe('F#m7');
+
+    // Passing diminished spells sharp ascending (#I°7 -> ii7), flat descending (bIII°7 -> ii7)
+    expect(formatChordSymbolForTonic(1, 'dim7', 0, 2)).toBe('C#°7');
+    expect(formatChordSymbolForTonic(3, 'dim7', 0, 2)).toBe('E♭°7');
+  });
+});
+
+describe('DP voice-leading optimizer', () => {
+  function totalUpperL1(voiced: ReturnType<typeof voiceProgression>, loop: boolean): number {
+    let total = 0;
+    const n = voiced.length;
+    const limit = loop ? n : n - 1;
+    for (let i = 0; i < limit; i++) {
+      const a = voiced[i].voicing.upper;
+      const b = voiced[(i + 1) % n].voicing.upper;
+      const len = Math.min(a.length, b.length);
+      for (let k = 0; k < len; k++) {
+        total += Math.abs(b[k] - a[k]);
+      }
+    }
+    return total;
+  }
+
+  it('produces much smoother voice movement than naive root-position stacks', () => {
+    const prog = parseProgression('Cmaj7 Fmaj7 Bm7b5 Em7 Am7 Dm7 G7 Cmaj7', { tonic: 0 }).chords;
+    const voiced = voiceProgression(prog, { style: 'smooth', tonic: 0, loop: true });
+    const dpMovement = totalUpperL1(voiced, true);
+
+    // Naive root-position close stack near C4 (60)
+    const naiveUppers = prog.map((c) => {
+      const root = 60 + c.root;
+      const intervals = c.quality === 'maj7' ? [0, 4, 7, 11] : c.quality === 'm7b5' ? [0, 3, 6, 10] : c.quality === '7' ? [0, 4, 7, 10] : [0, 3, 7, 10];
+      return intervals.map((s) => root + s);
+    });
+    let naiveMovement = 0;
+    for (let i = 0; i < naiveUppers.length; i++) {
+      const a = naiveUppers[i];
+      const b = naiveUppers[(i + 1) % naiveUppers.length];
+      for (let k = 0; k < 4; k++) naiveMovement += Math.abs(b[k] - a[k]);
+    }
+
+    expect(dpMovement).toBeLessThan(naiveMovement * 0.45);
+  });
+
+  it('maintains Low-Interval Limits, bass separation, and loop wrap-around smoothness across all 4 styles', () => {
+    const styles: VoicingStyle[] = ['smooth', 'drop2', 'shell', 'rootless'];
+    const prog = parseProgression('Dm9 G13 Cmaj9 A7alt', { tonic: 0 }).chords;
+
+    for (const style of styles) {
+      const voiced = voiceProgression(prog, { style, tonic: 0, loop: true });
+      expect(voiced).toHaveLength(prog.length);
+
+      for (const vc of voiced) {
+        const { bass, upper } = vc.voicing;
+        expect(bass).toBeGreaterThanOrEqual(28);
+        expect(bass).toBeLessThanOrEqual(55);
+        expect(upper.length).toBeGreaterThanOrEqual(2);
+        // Bass stays >= 5 semitones below lowest upper voice
+        expect(upper[0] - bass).toBeGreaterThanOrEqual(5);
+
+        // Hard Low-Interval Limits on upper voices
+        for (let i = 0; i < upper.length - 1; i++) {
+          const low = upper[i];
+          const diff = upper[i + 1] - low;
+          if (diff === 1) expect(low).toBeGreaterThanOrEqual(60);
+          if (diff === 2) expect(low).toBeGreaterThanOrEqual(55);
+          if (diff === 3 || diff === 4) expect(low).toBeGreaterThanOrEqual(52);
+          if (diff === 5 || diff === 6) expect(low).toBeGreaterThanOrEqual(50);
+        }
+
+        if (style === 'rootless') {
+          expect(vc.voicing.rootlessType === 'A' || vc.voicing.rootlessType === 'B').toBe(true);
+          // Rootless omits the root pitch class from upper structure (except dim7)
+          const upperPcs = upper.map((m) => normalizePitchClass(m));
+          expect(upperPcs).not.toContain(vc.chord.root);
+        }
+      }
+
+      // Loop wrap-around C_{N-1} -> C_0 should stay compact
+      const last = voiced[voiced.length - 1].voicing.upper;
+      const first = voiced[0].voicing.upper;
+      const wrapCentroidJump = Math.abs(
+        last.reduce((s, n) => s + n, 0) / last.length -
+          first.reduce((s, n) => s + n, 0) / first.length,
+      );
+      expect(wrapCentroidJump).toBeLessThan(6);
+    }
+  });
+});
+
+describe('contextual reharmonization rules & spice levels', () => {
+  it('triggers dom-to-minor-alt for III7 -> vi', () => {
+    const chords = parseProgression('Fmaj7 E7 Am7', { tonic: 0 }).chords;
+    const sugs = suggestReharms(chords, 1, 0, true);
+    expect(sugs.some((s) => s.rule === 'dom-to-minor-alt')).toBe(true);
+    const alt = sugs.find((s) => s.id === 'dom-to-minor-alt:alt');
+    expect(alt?.replacement[0].isAlt).toBe(true);
+  });
+
+  it('triggers passing-dim for III -> VI (maj/dom)', () => {
+    const chords = parseProgression('E7 A7 D7 G7', { tonic: 0 }).chords;
+    const sugs = suggestReharms(chords, 0, 0, true);
+    const passing = sugs.find((s) => s.rule === 'passing-dim');
+    expect(passing).toBeDefined();
+    expect(passing?.replacement).toHaveLength(2);
+    expect(passing?.replacement[1]).toMatchObject({ root: 6, quality: 'dim7' });
+  });
+
+  it('triggers tritone-sub and backdoor-bVII on V7 -> I', () => {
+    const chords = parseProgression('Dm7 G7 Cmaj7', { tonic: 0 }).chords;
+    const sugs = suggestReharms(chords, 1, 0, true);
+    const tritone = sugs.find((s) => s.rule === 'tritone-sub' && s.id.includes('dom-sub'));
+    expect(tritone?.replacement[0].root).toBe(1); // Db7
+
+    const backdoor = sugs.find((s) => s.rule === 'backdoor-bVII');
+    expect(backdoor?.replacement[0].root).toBe(10); // Bb9#11
+  });
+
+  it('transforms progressions cleanly across Spice 0..3', () => {
+    const base: ChordSpec[] = parseProgression('Dm7 G7 Cmaj7 Fmaj7', { tonic: 0 }).chords;
+
+    const s0 = applySpice(base, 0, 0, true);
+    expect(s0.map((c) => c.quality)).toEqual(['min', 'maj', 'maj', 'maj']);
+
+    const s1 = applySpice(base, 0, 1, true);
+    expect(s1.map((c) => c.quality)).toEqual(['min7', '7', 'maj7', 'maj7']);
+
+    const s2 = applySpice(base, 0, 2, true);
+    expect(s2[3].tensions).toContain('#11'); // Lydian #11 on IV
+
+    const s3 = applySpice(base, 0, 3, true);
+    expect(s3[1].root).toBe(1); // ii -> bII9#11 -> I tritone sub
+    expect(describeHarmonicRole(s3[1], 0)).toBe('tritone sub');
+  });
+});
+
+describe('curated presets', () => {
+  it('provides 12 valid presets that voice-lead cleanly', () => {
+    expect(PRESETS).toHaveLength(12);
+    for (const preset of PRESETS) {
+      expect(preset.chords.length).toBeGreaterThanOrEqual(4);
+      const voiced = voiceProgression(preset.chords, {
+        style: preset.defaultStyle,
+        tonic: preset.defaultTonic,
+        loop: true,
+      });
+      expect(voiced).toHaveLength(preset.chords.length);
+    }
+  });
+});
