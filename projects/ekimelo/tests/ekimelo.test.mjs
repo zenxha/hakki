@@ -8,6 +8,15 @@ import { encodeMidi, decodeMidi, midiToName, nameToMidi, midiToFreq } from '../s
 import { MELODIES_LIST, MELODIES_BY_ID } from '../src/melodies.js';
 import { STATIONS, STATIONS_BY_ID, ERAS, getStationEntryForEra } from '../src/stations.js';
 import { SYNTH_PRESETS, SYNTH_PRESETS_BY_ID } from '../src/synth.js';
+import {
+  project,
+  coordsToSvgPath,
+  TOKYO_BAY_POLYGON,
+  RECLAIMED_ISLANDS,
+  TOKYO_RIVERS,
+  TOKYO_PARKS,
+  GEO_LABELS,
+} from '../src/geography.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIDIS_DIR = path.resolve(__dirname, '..', 'midis');
@@ -122,4 +131,24 @@ test('Real MLIT Tokyo rail geometry JSON covers all 33 stations and primary line
   }
   assert.equal(rail.primary.JY.length, 30, 'Expected 30 Yamanote MLIT segments');
   assert.ok(rail.context.length > 400, 'Expected Central Tokyo context rail web');
+});
+
+test('Tokyo geography layer covers bay, islands, rivers, and parks with valid Tokyo coords', () => {
+  assert.ok(TOKYO_BAY_POLYGON.length >= 10);
+  assert.ok(RECLAIMED_ISLANDS.length >= 5);
+  assert.ok(TOKYO_RIVERS.length >= 5);
+  assert.ok(TOKYO_PARKS.length >= 6);
+  assert.ok(GEO_LABELS.length >= 6);
+
+  const bayPath = coordsToSvgPath(TOKYO_BAY_POLYGON, true);
+  assert.ok(bayPath.startsWith('M') && bayPath.endsWith('Z'));
+
+  // Imperial Palace projects near origin (0, 0)
+  const palace = project(139.7528, 35.6852);
+  assert.ok(Math.abs(palace.x) < 100 && Math.abs(palace.y) < 100);
+
+  // Rivers flow downstream toward lower latitude / Tokyo Bay
+  const sumida = TOKYO_RIVERS.find((r) => r.id === 'sumida');
+  assert.ok(sumida);
+  assert.ok(sumida.coords[0][1] > sumida.coords[sumida.coords.length - 1][1]);
 });

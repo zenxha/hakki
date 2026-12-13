@@ -10,6 +10,41 @@
   --rule-hi: rgba(226, 223, 214, 0.32);
   --led: #c94436;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  /* Map geography & atmosphere tokens (animated smoothly across 24h) */
+  --map-land: #0d0d0c;
+  --map-water: #0a1017;
+  --map-water-deep: #070c12;
+  --map-shore: rgba(140, 174, 204, 0.18);
+  --map-park: #121712;
+  --map-park-stroke: rgba(146, 176, 140, 0.16);
+  --map-grid: rgba(226, 223, 214, 0.028);
+  --map-rail-ctx: rgba(226, 223, 214, 0.12);
+  --map-rail-casing: rgba(11, 11, 10, 0.85);
+  --map-label-stroke: #0d0d0c;
+  --map-label-ja: #8d8a82;
+  --map-label-major: #e2dfd6;
+  --map-label-en: #6a6760;
+  --map-geo-water: rgba(132, 162, 190, 0.42);
+  --map-geo-park: rgba(142, 168, 138, 0.42);
+  --map-geo-land: rgba(142, 138, 130, 0.38);
+  --map-station-fill: #0d0d0c;
+  --map-station-ring: rgba(226, 223, 214, 0.48);
+  --map-station-ring-major: rgba(226, 223, 214, 0.82);
+  --map-hud-bg: rgba(11, 11, 10, 0.72);
+  --modal-backdrop: rgba(11, 11, 10, 0.62);
+  --line-jy: #80c342;
+  --line-jc: #f15a22;
+  --line-jb: #ffd400;
+  --line-jk: #00b2e5;
+}
+
+[data-theme-mode="day"] {
+  --modal-backdrop: rgba(33, 32, 29, 0.24);
+  --line-jy: #5e9e28;
+  --line-jc: #d94816;
+  --line-jb: #c79a00;
+  --line-jk: #008bb8;
 }
 
 * {
@@ -42,7 +77,7 @@ html, body {
 .map-canvas {
   position: absolute;
   inset: 0;
-  background: var(--oled);
+  background: var(--map-land);
   cursor: grab;
   touch-action: none;
 }
@@ -56,6 +91,89 @@ html, body {
   height: 100%;
   display: block;
   user-select: none;
+}
+
+/* Geographic Map Layers */
+.geo-water-bay {
+  fill: var(--map-water);
+  stroke: var(--map-shore);
+  stroke-width: 1.1;
+  stroke-linejoin: round;
+}
+.geo-water-deep {
+  fill: var(--map-water-deep);
+  stroke: none;
+}
+.geo-land-island {
+  fill: var(--map-land);
+  stroke: var(--map-shore);
+  stroke-width: 0.95;
+  stroke-linejoin: round;
+}
+.geo-river-shore {
+  fill: none;
+  stroke: var(--map-shore);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.65;
+}
+.geo-river {
+  fill: none;
+  stroke: var(--map-water);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.geo-moat {
+  fill: none;
+  stroke: var(--map-water);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.geo-pond {
+  fill: var(--map-water);
+  stroke: var(--map-shore);
+  stroke-width: 0.7;
+}
+.geo-park {
+  fill: var(--map-park);
+  stroke: var(--map-park-stroke);
+  stroke-width: 0.85;
+  stroke-linejoin: round;
+}
+.geo-grid-line {
+  stroke: var(--map-grid);
+  stroke-width: 1;
+}
+.rail-context-path {
+  stroke: var(--map-rail-ctx);
+  stroke-width: 1.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.geo-label {
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+.geo-label-ja {
+  font-size: 9.5px;
+  font-family: var(--mono);
+  letter-spacing: 0.2em;
+  fill: var(--map-geo-land);
+}
+.geo-label-en {
+  font-size: 7.5px;
+  font-family: var(--mono);
+  letter-spacing: 0.14em;
+  fill: var(--map-geo-land);
+  opacity: 0.75;
+}
+.geo-label-water .geo-label-ja,
+.geo-label-water .geo-label-en {
+  fill: var(--map-geo-water);
+}
+.geo-label-park .geo-label-ja,
+.geo-label-park .geo-label-en {
+  fill: var(--map-geo-park);
 }
 
 .station-node {

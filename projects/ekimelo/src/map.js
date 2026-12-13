@@ -7,24 +7,23 @@
 
 import { STATIONS, getStationEntryForEra } from './stations.js';
 import { MELODIES_BY_ID } from './melodies.js';
+import {
+  project,
+  coordsToSvgPath,
+  TOKYO_BAY_POLYGON,
+  TOKYO_BAY_DEEP_POLYGON,
+  RECLAIMED_ISLANDS,
+  TOKYO_RIVERS,
+  TOKYO_MOATS,
+  TOKYO_PONDS,
+  TOKYO_PARKS,
+  GEO_LABELS,
+} from './geography.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 // Real JR East line colors (muted at draw time so the monochrome theme still leads)
 const LINE_COLORS = { JY: '#80c342', JC: '#f15a22', JB: '#ffd400', JK: '#00b2e5' };
-
-// Reference projection centered on Central Tokyo (Imperial Palace / Yamanote center)
-const REF_LNG = 139.742;
-const REF_LAT = 35.682;
-const COS_LAT = Math.cos((REF_LAT * Math.PI) / 180);
-const PROJ_SCALE = 5600; // world units per degree lat
-
-function project(lng, lat) {
-  return {
-    x: (lng - REF_LNG) * COS_LAT * PROJ_SCALE,
-    y: -(lat - REF_LAT) * PROJ_SCALE,
-  };
-}
 
 /**
  * Decode a Google-encoded polyline string (precision 5) into [{lng, lat}].
@@ -155,13 +154,80 @@ export class TokyoRailMap {
 
     const precision = this.railData?.precision ?? 5;
 
+    // 0. Geographic Base Layer: Tokyo Bay, Reclaimed Islands, Rivers, Moats & Parks
+    const geoG = el('g', { class: 'layer-geography' }, worldG);
+
+    // Tokyo Bay open water & bathymetry depth band
+    el('path', {
+      d: coordsToSvgPath(TOKYO_BAY_POLYGON, true),
+      class: 'geo-water-bay',
+    }, geoG);
+
+    el('path', {
+      d: coordsToSvgPath(TOKYO_BAY_DEEP_POLYGON, true),
+      class: 'geo-water-deep',
+    }, geoG);
+
+    // Major Tokyo Rivers (Sumida, Arakawa, Kanda, Nihonbashi, Meguro, Tama)
+    const riversG = el('g', { class: 'geo-rivers' }, geoG);
+    for (const r of TOKYO_RIVERS) {
+      const d = coordsToSvgPath(r.coords, false);
+      el('path', {
+        d,
+        class: 'geo-river-shore',
+        'stroke-width': r.width + 1.6,
+      }, riversG);
+      el('path', {
+        d,
+        class: 'geo-river',
+        'stroke-width': r.width,
+        'data-river-id': r.id,
+      }, riversG);
+    }
+
+    // Reclaimed Islands (Odaiba, Toyosu, Tsukishima, Wharves) over the bay
+    const islandsG = el('g', { class: 'geo-islands' }, geoG);
+    for (const isl of RECLAIMED_ISLANDS) {
+      el('path', {
+        d: coordsToSvgPath(isl.coords, true),
+        class: 'geo-land-island',
+        'data-island-id': isl.id,
+      }, islandsG);
+    }
+
+    // Urban Green Grounds (Imperial Palace, Yoyogi/Meiji, Shinjuku Gyoen, Ueno, Rikugien, Hama-rikyu)
+    const parksG = el('g', { class: 'geo-parks' }, geoG);
+    for (const park of TOKYO_PARKS) {
+      el('path', {
+        d: coordsToSvgPath(park.coords, true),
+        class: 'geo-park',
+        'data-park-id': park.id,
+      }, parksG);
+    }
+
+    // Imperial Palace Moats & Shinobazu Pond
+    const moatsG = el('g', { class: 'geo-moats' }, geoG);
+    for (const moat of TOKYO_MOATS) {
+      el('path', {
+        d: coordsToSvgPath(moat.coords, moat.closed),
+        class: 'geo-moat',
+        'stroke-width': moat.width,
+      }, moatsG);
+    }
+    for (const pond of TOKYO_PONDS) {
+      el('path', {
+        d: coordsToSvgPath(pond.coords, true),
+        class: 'geo-pond',
+      }, moatsG);
+    }
+
     // Subtle Tokyo geographic coordinate crosshair grid
     const gridG = el('g', { class: 'map-grid' }, worldG);
     for (let x = -1200; x <= 1200; x += 160) {
-      el('line', { x1: x, y1: -1000, x2: x, y2: 1000, stroke: 'rgba(226,223,214,0.025)', 'stroke-width': 1 }, gridG);
+      el('line', { x1: x, y1: -1000, x2: x, y2: 1000, class: 'geo-grid-line' }, gridG);
     }
     for (let y = -1000; y <= 1000; y += 160) {
-      el('line', { x1: -1200, y1: y, x2: 1200, y2: y, stroke: 'rgba(226,223,214,0.025)', 'stroke-width': 1 }, gridG);
+      el('line', { x1: -1200, y1: y, x2: 1200, y2: y, class: 'geo-grid-line' }, gridG);
     }
 
     // 1. Background real MLIT Tokyo transit spiderweb (Metro, Toei, Private lines)
@@ -174,10 +240,7 @@ export class TokyoRailMap {
       el('path', {
         d: contextPaths,
         fill: 'none',
-        stroke: 'rgba(226, 223, 214, 0.11)',
-        'stroke-width': 1.1,
-        'stroke-linecap': 'round',
-        'stroke-linejoin': 'round',
+        class: 'rail-context-path',
       }, contextG);
     }
 
@@ -216,30 +279,33 @@ export class TokyoRailMap {
       }, jyG);
     }
 
-    // Subtle Imperial Palace & Tokyo Bay labels in real geographic positions
-    const palacePos = project(139.7528, 35.6852);
-    const palaceTxt = el('text', {
-      x: palacePos.x,
-      y: palacePos.y,
-      fill: 'rgba(120, 117, 110, 0.42)',
-      'font-size': 10,
-      'font-family': 'var(--mono)',
-      'text-anchor': 'middle',
-      'letter-spacing': '0.18em',
-    }, worldG);
-    palaceTxt.textContent = '皇居';
-
-    const bayPos = project(139.776, 35.636);
-    const bayTxt = el('text', {
-      x: bayPos.x,
-      y: bayPos.y,
-      fill: 'rgba(120, 117, 110, 0.36)',
-      'font-size': 10,
-      'font-family': 'var(--mono)',
-      'text-anchor': 'middle',
-      'letter-spacing': '0.18em',
-    }, worldG);
-    bayTxt.textContent = 'tokyo bay';
+    // Geographic water / park / bay cartographic labels (zoom-aware LOD)
+    const geoLabelsG = el('g', { class: 'layer-geo-labels' }, worldG);
+    this.geoLabelNodes = [];
+    for (const lbl of GEO_LABELS) {
+      const p = project(lbl.lng, lbl.lat);
+      const lg = el('g', {
+        class: `geo-label geo-label-${lbl.kind}`,
+        transform: `translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)})`,
+      }, geoLabelsG);
+      const mainTxt = el('text', {
+        x: 0,
+        y: 0,
+        'text-anchor': 'middle',
+        class: 'geo-label-ja',
+      }, lg);
+      mainTxt.textContent = lbl.text;
+      if (lbl.sub) {
+        const subTxt = el('text', {
+          x: 0,
+          y: 11,
+          'text-anchor': 'middle',
+          class: 'geo-label-en',
+        }, lg);
+        subTxt.textContent = lbl.sub;
+      }
+      this.geoLabelNodes.push({ node: lg, minZoom: lbl.minZoom });
+    }
 
     // Tour ring marker
     this.trainMarker = el('g', { class: 'tour-train-marker', opacity: '0' }, worldG);
@@ -399,6 +465,15 @@ export class TokyoRailMap {
     const tx = w / 2 - this.cam.cx * this.cam.zoom;
     const ty = h / 2 - this.cam.cy * this.cam.zoom;
     this.worldG.setAttribute('transform', `translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${this.cam.zoom.toFixed(4)})`);
+    this.updateLod();
+  }
+
+  updateLod() {
+    if (!this.geoLabelNodes) return;
+    const z = this.cam.zoom;
+    for (const item of this.geoLabelNodes) {
+      item.node.setAttribute('opacity', z >= item.minZoom ? '1' : '0');
+    }
   }
 
   initInteractions() {
