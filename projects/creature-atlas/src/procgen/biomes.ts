@@ -1,4 +1,11 @@
-import { fbm2D, noise3D, ridged2D } from './noise';
+import {
+  type CaveSystem,
+  evaluateCavesListSDF,
+  getCavesInBounds,
+  getCavesNearPoint,
+  smin,
+} from './caves';
+import { fbm2D, ridged2D } from './noise';
 
 export type BiomeId = 'tidal' | 'meadow' | 'forest' | 'canyon' | 'basalt';
 
@@ -57,6 +64,49 @@ export interface TerrainSample {
   biome: BiomeId;
 }
 
+export interface TerrainCrater {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  depth: number;
+  rimHeight: number;
+}
+
+let activeCraters: TerrainCrater[] = [];
+
+export function addTerrainCrater(crater: TerrainCrater): TerrainCrater | null {
+  activeCraters.push(crater);
+  if (activeCraters.length > 64) {
+    return activeCraters.shift() ?? null;
+  }
+  return null;
+}
+
+export function setTerrainCraters(craters: readonly TerrainCrater[]): void {
+  activeCraters = craters.map((c) => ({ ...c }));
+}
+
+export function getTerrainCraters(): readonly TerrainCrater[] {
+  return activeCraters;
+}
+
+export function clearTerrainCraters(): void {
+  activeCraters = [];
+}
+
+/** True if `(x, z)` lies inside any nuclear crater's scorched flora-clearing radius. */
+export function isPointInCraterBlast(x: number, z: number, radiusMult = 1.16): boolean {
+  for (let i = 0; i < activeCraters.length; i++) {
+    const c = activeCraters[i];
+    const r = c.radius * radiusMult;
+    const dx = x - c.x;
+    const dz = z - c.z;
+    if (dx * dx + dz * dz <= r * r) return true;
+  }
+  return false;
+}
+
 export function sampleTerrain(x: number, z: number, seed: number): TerrainSample {
   // Macro-continental scale for distinct oceans, archipelagos, plains, and mountain ranges
   const continent = fbm2D(x * 0.0011, z * 0.0011, seed + 13, 3);
@@ -70,26 +120,42 @@ export function sampleTerrain(x: number, z: number, seed: number): TerrainSample
 
   const detail = fbm2D(wx, wz, seed + 101, 5);
   const ridge = ridged2D(wx * 1.25, wz * 1.25, seed + 307, 4);
-  const moisture = Math.min(1, Math.max(0, fbm2D(x * 0.0026, z * 0.0026, seed + 709, 3) * 0.5 + 0.5));
-  const heat = Math.min(1, Math.max(0, fbm2D(x * 0.0022 + 4.1, z * 0.0022 - 2.7, seed + 911, 3) * 0.5 + 0.5));
+  let moisture = Math.min(1, Math.max(0, fbm2D(x * 0.0026, z * 0.0026, seed + 709, 3) * 0.5 + 0.5));
+  let heat = Math.min(1, Math.max(0, fbm2D(x * 0.0022 + 4.1, z * 0.0022 - 2.7, seed + 911, 3) * 0.5 + 0.5));
 
-  // Combine continental shelves + jagged alpine mountain peaks + island chains
+  // Combine continental shelves + jagged alpine mountain peaks + smooth ocean island chains
   const mountainMask = Math.max(0, Math.min(1, (continent + 0.25) * 1.35));
   const alpineBoost = Math.pow(ridge, 2.0) * 58 * Math.max(0, Math.min(1.25, continent + 0.28));
-  const islandBoost = continent < -0.08 ? (archipelago * archipelago * 14 - 4.0) : 0;
+  const islandMask = smoothstep01(-0.04, -0.22, continent);
+  const islandBoost = islandMask * (archipelago * archipelago * 14 - 4.0);
   let height = continent * 18 + detail * 15 + ridge * ridge * 40 * mountainMask + alpineBoost + islandBoost - 0.8;
 
-  // Flat canyon mesas / plateaus in warm dry regions
-  if (moisture < 0.45 && height > 2.5 && height < 28) {
+  // Flat canyon mesas / plateaus in warm dry regions (smoothly faded at elevation & moisture boundaries)
+  if (moisture < 0.45 && height > 2.0 && height < 31) {
     const stepSize = 4.2;
-    const terrace = Math.floor(height / stepSize) * stepSize + ((height % stepSize) / stepSize) ** 2.6 * stepSize;
-    const blend = Math.min(1, (0.45 - moisture) * 3.0);
-    height = height * (1 - blend * 0.65) + terrace * (blend * 0.65);
+    const frac = (((height % stepSize) + stepSize) % stepSize) / stepSize;
+    const smoothFrac = frac * frac * (3 - 2 * frac);
+    const terrace = Math.floor(height / stepSize) * stepSize + (frac * 0.25 + smoothFrac * smoothFrac * 0.75) * stepSize;
+    const moistBlend = smoothstep01(0.45, 0.15, moisture);
+    const heightFade = smoothstep01(2.0, 5.5, height) * smoothstep01(31.0, 26.0, height);
+    const blend = moistBlend * heightFade * 0.65;
+    height = height * (1 - blend) + terrace * blend;
   }
 
-  // Deepen sea basins for rich underwater reefs & trenches
+  // Deepen sea basins into coastal shelves -> deep reefs -> abyssal basins -> extreme hadal chasms
   if (height < 0) {
     height *= 1.85;
+    if (height < -3.5) {
+      const deepFactor = smoothstep01(-3.5, -14.5, height);
+      const abyssNoise = ridged2D(x * 0.0018 - 6.4, z * 0.0018 + 3.9, seed + 509, 3);
+      const trench = Math.pow(Math.max(0, 1.0 - abyssNoise), 2.0);
+      height -= deepFactor * (11.0 + trench * 19.0);
+
+      // Select hadal sinkholes and deep ocean chasms plunging down to ~-75m..-88m
+      const hadalRegion = smoothstep01(0.14, 0.52, fbm2D(x * 0.0009 + 9.1, z * 0.0009 - 4.7, seed + 613, 2));
+      const hadalCleft = Math.pow(Math.max(0, 1.0 - ridged2D(x * 0.0023 + 2.3, z * 0.0023 - 8.1, seed + 739, 3)), 2.2);
+      height -= deepFactor * hadalRegion * (14.0 + hadalCleft * 34.0);
+    }
   }
 
   let biome: BiomeId = 'meadow';
@@ -105,6 +171,37 @@ export function sampleTerrain(x: number, z: number, seed: number): TerrainSample
     biome = 'meadow';
   }
 
+  // Apply nuclear crater leveling, bowl excavation, scorched basalt interior, and raised ejecta rim
+  if (activeCraters.length > 0) {
+    for (let i = 0; i < activeCraters.length; i++) {
+      const c = activeCraters[i];
+      const maxR = c.radius * 1.48;
+      const dx = x - c.x;
+      const dz = z - c.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= maxR * maxR) continue;
+      const u = Math.sqrt(d2) / Math.max(0.1, c.radius);
+      const floorY = Math.max(-85, c.y - c.depth);
+      const bowlWall = 1.0 - smoothstep01(0.56, 1.02, u);
+      const levelBlend = 1.0 - smoothstep01(0.52, 1.08, u);
+      const targetH = Math.min(height, floorY + (1.0 - bowlWall) * c.depth);
+      height = height * (1.0 - levelBlend) + targetH * levelBlend;
+
+      // Raised blast rim around crater lip
+      if (u > 0.78 && u < 1.46) {
+        const rimT = (u - 1.08) / 0.17;
+        height += Math.exp(-rimT * rimT) * c.rimHeight;
+      }
+
+      // Charred scorched volcanic floor inside crater
+      if (u < 0.96) {
+        biome = 'basalt';
+        moisture = Math.min(moisture, 0.12);
+        heat = Math.max(heat, 0.78);
+      }
+    }
+  }
+
   return { height, moisture, heat, biome };
 }
 
@@ -114,9 +211,38 @@ function smoothstep01(edge0: number, edge1: number, x: number): number {
 }
 
 /**
+ * Returns a smoothly blended biome fog/sky tint based on continuous elevation, moisture, and heat
+ * (matching terrain.wgsl's smooth biome blending so atmosphere transitions seamlessly across borders).
+ */
+export function sampleBlendedFogTint(sample: TerrainSample): [number, number, number] {
+  const h = sample.height;
+  const forcedBasalt = sample.biome === 'basalt' ? 1.0 : 0.0;
+  const wTidal = (1.0 - smoothstep01(1.2, 4.2, h)) * (1.0 - forcedBasalt);
+  const wBasalt = Math.max(smoothstep01(16.5, 24.5, h), forcedBasalt);
+  const dryWeight = smoothstep01(0.54, 0.32, sample.moisture) + smoothstep01(0.56, 0.72, sample.heat) * 0.6;
+  const wCanyon = Math.max(0, Math.min(1, dryWeight)) * (1.0 - wTidal) * (1.0 - wBasalt);
+  const lushRem = Math.max(0, 1.0 - wTidal - wBasalt - wCanyon);
+  const wForest = lushRem * smoothstep01(0.50, 0.66, sample.moisture) * smoothstep01(3.0, 6.2, h);
+  const wMeadow = Math.max(0, lushRem - wForest);
+
+  const sum = wTidal + wBasalt + wCanyon + wForest + wMeadow || 1;
+  const t = BIOMES.tidal.fogTint;
+  const b = BIOMES.basalt.fogTint;
+  const c = BIOMES.canyon.fogTint;
+  const f = BIOMES.forest.fogTint;
+  const m = BIOMES.meadow.fogTint;
+
+  return [
+    (t[0] * wTidal + b[0] * wBasalt + c[0] * wCanyon + f[0] * wForest + m[0] * wMeadow) / sum,
+    (t[1] * wTidal + b[1] * wBasalt + c[1] * wCanyon + f[1] * wForest + m[1] * wMeadow) / sum,
+    (t[2] * wTidal + b[2] * wBasalt + c[2] * wCanyon + f[2] * wForest + m[2] * wMeadow) / sum,
+  ];
+}
+
+/**
  * Signed rock density using a pre-sampled column surface height (`> 0` solid rock, `<= 0` air/cave).
- * Caves carve 3D winding tunnels and deep chambers inside hills & mountains while keeping low plains
- * and underwater seafloors sealed.
+ * Combines the surface heightfield with procedural cave structure presets via smooth CSG subtraction
+ * (`smin`), preserving metric signed-distance behavior and crisp, walkable entrances everywhere.
  */
 export function sampleTerrainDensityFromHeight(
   x: number,
@@ -124,65 +250,19 @@ export function sampleTerrainDensityFromHeight(
   z: number,
   surfaceH: number,
   seed: number,
-  precomputedMouth?: number,
+  precomputedCaves?: readonly CaveSystem[],
 ): number {
   const base = surfaceH - y;
-  if (y > surfaceH + 1.5) return base;
+  if (y > surfaceH + 2.0) return base;
+  if (y < -112) return Math.max(base, -110 - y);
 
-  // --- Underwater sea caves & grottoes in deeper ocean regions ---
-  if (surfaceH < WATER_LEVEL - 3.5) {
-    if (y > surfaceH + 0.5 || y < surfaceH - 20.0 || y < -34.0) return base;
-    const seaDepthMask = smoothstep01(WATER_LEVEL - 3.5, WATER_LEVEL - 7.5, surfaceH);
-    const bedFloorSeal = smoothstep01(Math.max(-34.0, surfaceH - 18.5), Math.max(-29.0, surfaceH - 13.5), y);
-    if (bedFloorSeal <= 0) return Math.max(base, Math.max(-33.5, surfaceH - 17.5) - y);
+  const caves = precomputedCaves ?? getCavesNearPoint(x, z, seed);
+  if (caves.length === 0) return base;
 
-    const roofDepth = surfaceH - y;
-    const seaMouthN = precomputedMouth ?? fbm2D(x * 0.017, z * 0.017, seed + 2503, 2);
-    const seaMouth = smoothstep01(0.22, 0.42, seaMouthN);
-    const seaRoofGate = Math.max(smoothstep01(3.8, 7.2, roofDepth), seaMouth * smoothstep01(0.0, 2.2, roofDepth));
-    if (seaRoofGate <= 0) return base;
+  const caveVoid = evaluateCavesListSDF(x, y, z, caves);
+  if (caveVoid >= base + 0.85) return base;
 
-    const u1 = noise3D(x * 0.022, y * 0.075, z * 0.022, seed + 1601);
-    const u2 = noise3D(x * 0.022 + 11.4, y * 0.075 - 5.7, z * 0.022 + 9.2, seed + 1811);
-    const uDist = Math.hypot(u1, u2);
-    const uTunnel = Math.max(0, 0.34 - uDist) * 34.0;
-    const uVault = Math.max(0, noise3D(x * 0.016, y * 0.055, z * 0.016, seed + 2113) - 0.28) * 20.0 * smoothstep01(4.2, 8.0, roofDepth);
-    return base - (uTunnel + uVault) * seaDepthMask * bedFloorSeal * seaRoofGate;
-  }
-
-  // --- Land & mountain caves: wide roofed caverns inside mountains (no narrow hillside slits) ---
-  if (surfaceH < 9.0) return base;
-
-  const floorSeal = smoothstep01(WATER_LEVEL + 1.0, WATER_LEVEL + 3.6, y);
-  if (floorSeal <= 0) {
-    return Math.max(base, WATER_LEVEL + 1.6 - y);
-  }
-
-  const roofDepth = surfaceH - y;
-  const mountainMass = smoothstep01(9.0, 16.5, surfaceH);
-  // Open broad cave mouths only at lower flanks of taller mountains/hills, never slashing peaks or flat hills
-  const flankMouthBand = smoothstep01(3.2, 6.0, y) * (1.0 - smoothstep01(11.5, 16.5, y));
-  const landMouthN = precomputedMouth ?? fbm2D(x * 0.013, z * 0.013, seed + 1907, 2);
-  const mouthOpen =
-    smoothstep01(0.28, 0.48, landMouthN) *
-    flankMouthBand *
-    smoothstep01(0.0, 2.0, roofDepth);
-  const roofGate = Math.max(smoothstep01(5.8, 10.0, roofDepth), mouthOpen);
-  if (roofGate <= 0) return base;
-
-  // Wide gently-sloped multi-level arches inside mountain massifs
-  const c1 = noise3D(x * 0.017, y * 0.065, z * 0.017, seed + 503);
-  const c2 = noise3D(x * 0.017 + 17.3, y * 0.065 - 9.1, z * 0.017 + 13.7, seed + 809);
-  const tunnelDist = Math.hypot(c1, c2);
-  const tunnelCarve = Math.max(0, 0.37 - tunnelDist) * 40.0;
-
-  // Broad deep subterranean caverns strictly beneath >= 6.5m rock roofs
-  const deepRoof = smoothstep01(6.5, 12.0, roofDepth);
-  const vault = noise3D(x * 0.013, y * 0.045, z * 0.013, seed + 1201);
-  const vaultCarve = Math.max(0, vault - 0.25) * 26.0 * deepRoof;
-
-  const carve = (tunnelCarve + vaultCarve) * mountainMass * floorSeal * roofGate;
-  return base - carve;
+  return smin(base, caveVoid, 0.85);
 }
 
 /** Full 3D rock density at world `(x, y, z)` (`> 0` is solid ground/rock, `<= 0` is open air/cave). */
@@ -197,11 +277,24 @@ export function sampleTerrainDensityGradient(
   y: number,
   z: number,
   seed: number,
-  eps = 0.55,
+  eps = 0.28,
 ): { nx: number; ny: number; nz: number; gradMag: number } {
-  const dx = sampleTerrainDensity(x - eps, y, z, seed) - sampleTerrainDensity(x + eps, y, z, seed);
-  const dy = sampleTerrainDensity(x, y - eps, z, seed) - sampleTerrainDensity(x, y + eps, z, seed);
-  const dz = sampleTerrainDensity(x, y, z - eps, seed) - sampleTerrainDensity(x, y, z + eps, seed);
+  const caves = getCavesInBounds(x - eps, x + eps, z - eps, z + eps, seed);
+  const hCenter = sampleTerrain(x, z, seed).height;
+  const hXm = sampleTerrain(x - eps, z, seed).height;
+  const hXp = sampleTerrain(x + eps, z, seed).height;
+  const hZm = sampleTerrain(x, z - eps, seed).height;
+  const hZp = sampleTerrain(x, z + eps, seed).height;
+
+  const dx =
+    sampleTerrainDensityFromHeight(x - eps, y, z, hXm, seed, caves) -
+    sampleTerrainDensityFromHeight(x + eps, y, z, hXp, seed, caves);
+  const dy =
+    sampleTerrainDensityFromHeight(x, y - eps, z, hCenter, seed, caves) -
+    sampleTerrainDensityFromHeight(x, y + eps, z, hCenter, seed, caves);
+  const dz =
+    sampleTerrainDensityFromHeight(x, y, z - eps, hZm, seed, caves) -
+    sampleTerrainDensityFromHeight(x, y, z + eps, hZp, seed, caves);
   const span = 2 * eps;
   const gx = dx / span;
   const gy = dy / span;
@@ -225,7 +318,7 @@ export interface TerrainHit {
   nz: number;
 }
 
-/** Raycasts against the 3D terrain + cave + mountain SDF using adaptive marching + binary refinement. */
+/** Raycasts against the 3D terrain + cave + mountain SDF using adaptive stepping + binary refinement. */
 export function raycastTerrain(
   origin: [number, number, number],
   dir: [number, number, number],
@@ -233,15 +326,16 @@ export function raycastTerrain(
   seed: number,
 ): TerrainHit | null {
   let prevT = 0;
-  const step = 0.9;
-  for (let t = 0.5; t <= maxDist; t += step) {
+  let t = 0.35;
+  while (t <= maxDist) {
     const px = origin[0] + dir[0] * t;
     const py = origin[1] + dir[1] * t;
     const pz = origin[2] + dir[2] * t;
-    if (sampleTerrainDensity(px, py, pz, seed) > 0) {
+    const d = sampleTerrainDensity(px, py, pz, seed);
+    if (d > 0) {
       let lo = prevT;
       let hi = t;
-      for (let it = 0; it < 6; it++) {
+      for (let it = 0; it < 7; it++) {
         const mid = (lo + hi) * 0.5;
         const mx = origin[0] + dir[0] * mid;
         const my = origin[1] + dir[1] * mid;
@@ -257,6 +351,7 @@ export function raycastTerrain(
       return { x: hx, y: hy, z: hz, dist: hitDist, nx: g.nx, ny: g.ny, nz: g.nz };
     }
     prevT = t;
+    t += Math.max(0.42, Math.min(1.8, -d * 0.62));
   }
   return null;
 }
@@ -288,7 +383,11 @@ export function findSpawnPoint(seed: number): { x: number; y: number; z: number 
       const x = Math.cos(angle) * r;
       const z = Math.sin(angle) * r;
       const s = sampleTerrain(x, z, seed);
-      if (s.height >= 2.5 && s.height <= 15) {
+      if (
+        s.height >= 2.5 &&
+        s.height <= 15 &&
+        sampleTerrainDensityFromHeight(x, s.height - 0.8, z, s.height, seed) > 0.25
+      ) {
         const score = 10 - Math.abs(s.height - 6.5) - r * 0.025;
         if (score > bestScore) {
           bestScore = score;

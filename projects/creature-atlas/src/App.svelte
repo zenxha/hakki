@@ -1,26 +1,37 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { bioSynth } from './audio/bioSynth';
-  import { getActiveTreeColliders, resolveTreeCollisions } from './engine/floraMesh';
+  import { getActiveTreeColliders, raycastCrystals, resolveTreeCollisions } from './engine/floraMesh';
   import { initWebGpu } from './engine/gpu';
   import { WorldRenderer } from './engine/renderer';
-  import { CombatManager, WEAPONS, type WeaponId } from './game/combat';
+  import { CombatManager, NUKE_TIERS, WEAPONS, type WeaponId } from './game/combat';
+  import {
+    addItemToInventory,
+    canAddItemToInventory,
+    HOTBAR_SIZE,
+    type InventorySlot,
+    isToolWeapon,
+    loadInventory,
+    moveOrSwapSlots,
+    saveInventory,
+  } from './game/inventory';
+  import type { PhoneAppId } from './game/phoneScreen';
   import { EcosystemSim, type TargetHit } from './game/ecosystem';
+  import { stepPlayerTerrainCollision } from './game/playerCollision';
   import {
     type CatalogEntry,
     loadCatalog,
     recordSpeciesDiscovery,
     updateEntryMeta,
   } from './game/storage';
-  import FieldGuide from './lib/FieldGuide.svelte';
+  import FieldGuide, { type GuideTab } from './lib/FieldGuide.svelte';
   import HUD, { type ToastMessage } from './lib/HUD.svelte';
   import {
     BIOMES,
     type BiomeId,
     findSpawnPoint,
+    sampleBlendedFogTint,
     sampleTerrain,
-    sampleTerrainDensity,
-    sampleTerrainDensityGradient,
     WATER_LEVEL,
   } from './procgen/biomes';
 
@@ -35,8 +46,20 @@
   let worldSeed = $state(4217);
   let started = $state(false);
   let guideOpen = $state(false);
+  let guideTab = $state<GuideTab>('atlas');
+  let escapeOpen = $state(false);
   let pointerLocked = $state(false);
   let muted = $state(false);
+  let audioVolume = $state(bioSynth.getVolume());
+  let renderDistance = $state<number>((() => {
+    try {
+      const saved = Number(localStorage.getItem('hakki_render_distance'));
+      if (Number.isInteger(saved) && saved >= 1 && saved <= 4) return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 1;
+  })());
   let timeOfDay = $state(0.24);
 
   let currentBiome = $state<BiomeId>('meadow');
@@ -48,11 +71,36 @@
   let submerged = $state(false);
   let damageFlash = $state(0);
 
-  let activeWeapon = $state<WeaponId>('magnifier');
+  // 40-slot inventory (0..9 = 10 square hotbar slots, 10..39 = 30 bag slots) + Phone pseudo-item [F]
+  let inventorySlots = $state<Array<InventorySlot | null>>(loadInventory());
+  let selectedHotbarIndex = $state(0);
+  let phoneActive = $state(false);
+  const hotbarSlots = $derived(inventorySlots.slice(0, HOTBAR_SIZE));
+  const activeWeapon = $derived.by<WeaponId>(() => {
+    if (phoneActive) return 'phone';
+    const slot = inventorySlots[selectedHotbarIndex];
+    if (!slot) return 'none';
+    return isToolWeapon(slot.itemId) ? slot.itemId : 'none';
+  });
+
   let weaponCooldownFrac = $state(0);
   let isZooming = $state(false);
   let guitarNote = $state('');
   let reelIndex = $state(1);
+  let phoneApp = $state<PhoneAppId>('home');
+  let phoneHomeIndex = $state(0);
+  let mapZoomIdx = $state(0);
+  let clockEditing = $state(false);
+  let lanternPlacedDist = $state<number | null>(null);
+
+  let miningProgress = $state(0);
+  let miningTargetDist = $state<number | null>(null);
+  let nukeState = $state<'idle' | 'targeting' | 'inbound'>('idle');
+  let nukeTierLabel = $state(combat.getCurrentNukeTier().label);
+  let nukeCraterRadius = $state(combat.getCurrentNukeTier().craterRadius);
+  let nukeTargetDist = $state<number | null>(null);
+  let nukeFlash = $state(0);
+  let impactFrameMode = $state<'none' | 'invert' | 'bw' | 'ember'>('none');
 
   let catalog = $state<Record<string, CatalogEntry>>(loadCatalog());
   let currentTarget = $state<TargetHit | null>(null);
@@ -80,9 +128,25 @@
   let dragLastY = 0;
   let lastScanTargetUid = -1;
   let lastPingStep = 0;
+  let lastMiningCrystalId = '';
+  let miningSwingAccum = 0;
   let toastSeq = 1;
   let rafId = 0;
   let latestTime = 0;
+  let escapeBlend = 0;
+  let wasPointerLocked = false;
+  let suppressAutoEscapeOnce = false;
+  let pointerUnlockedAt = 0;
+  let resumeGuardUntil = 0;
+  let escapeOpenedAt = 0;
+  let autoEscapeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function syncPhoneUi(): void {
+    phoneApp = combat.phoneApp;
+    phoneHomeIndex = combat.phoneHomeIndex;
+    mapZoomIdx = combat.mapZoomIdx;
+    clockEditing = combat.clockEditing;
+  }
 
   const discoveredCount = $derived(Object.keys(catalog).length);
   const targetEntry = $derived(
@@ -130,16 +194,34 @@
     worldSeed = newSeed;
     const spawn = findSpawnPoint(newSeed);
     placePlayer(newSeed, spawn.x, spawn.z);
-    const nextSim = new EcosystemSim(newSeed, { x: playerPos.x, z: playerPos.z });
+    const nextSim = new EcosystemSim(newSeed, { x: playerPos.x, z: playerPos.z }, timeOfDay);
     sim = nextSim;
     combat.projectiles = [];
     combat.fx = [];
     combat.grappleHook = null;
+    combat.placedLantern = null;
+    combat.nukeTarget = null;
+    combat.nukeDrop = null;
+    combat.nukeFlash = 0;
+    combat.nukeSkyDarken = 0;
+    combat.impactFrameTimer = 0;
+    lanternPlacedDist = null;
+    miningProgress = 0;
+    miningTargetDist = null;
+    lastMiningCrystalId = '';
+    nukeState = 'idle';
+    nukeTargetDist = null;
+    nukeFlash = 0;
+    impactFrameMode = 'none';
     isSwinging = false;
     guitarNote = '';
     combat.reelFeed.clear();
+    combat.phoneScreen.invalidateMap();
+    combat.clockEditing = false;
+    combat.phoneScreenForce = true;
     combat.reelIndex = 1;
     reelIndex = 1;
+    syncPhoneUi();
     currentTarget = null;
     scanProgress = 0;
     lastScanTargetUid = -1;
@@ -161,8 +243,9 @@
 
     try {
       const gpu = await initWebGpu();
-      const ecosystem = new EcosystemSim(initial.seed, { x: playerPos.x, z: playerPos.z });
+      const ecosystem = new EcosystemSim(initial.seed, { x: playerPos.x, z: playerPos.z }, timeOfDay);
       const worldRenderer = new WorldRenderer(gpu, canvasEl, initial.seed, ecosystem);
+      worldRenderer.setRenderDistance(renderDistance);
       sim = ecosystem;
       renderer = worldRenderer;
 
@@ -180,11 +263,21 @@
         const elapsed = now / 1000;
         latestTime = elapsed;
 
-        timeOfDay = (timeOfDay + dt * 0.002) % 1;
+        const canControl = started && !guideOpen && !escapeOpen;
+        if (canControl && activeWeapon === 'phone' && combat.phoneApp === 'clock' && combat.clockEditing) {
+          if (mouseDownPrimary) {
+            timeOfDay = (timeOfDay - dt * 0.28 + 1) % 1;
+            combat.phoneScreenForce = true;
+          } else if (mouseDownSecondary) {
+            timeOfDay = (timeOfDay + dt * 0.28) % 1;
+            combat.phoneScreenForce = true;
+          }
+        } else if (!escapeOpen && !guideOpen) {
+          timeOfDay = (timeOfDay + dt * 0.002) % 1;
+        }
+        escapeBlend += ((escapeOpen ? 1 : 0) - escapeBlend) * Math.min(1, dt * 13);
         damageFlash = Math.max(0, damageFlash - dt * 2.2);
         screenShake = Math.max(0, screenShake - dt * 2.8);
-
-        const canControl = started && !guideOpen;
         const zoomActive = canControl && activeWeapon === 'magnifier' && (mouseDownSecondary || keys.has('KeyV'));
         isZooming = zoomActive;
         const targetFov = zoomActive ? 32 : 68;
@@ -198,8 +291,8 @@
         const feetY = playerPos.y - eyeHeight;
         const waterDepth = WATER_LEVEL - terrainBefore.height;
         const currentlyInWater = wasInWater
-          ? waterDepth > 0.72 && feetY < WATER_LEVEL - 0.15
-          : waterDepth > 0.92 && feetY < WATER_LEVEL - 0.55;
+          ? (waterDepth > 0.72 || feetY < WATER_LEVEL - 0.35) && feetY < WATER_LEVEL - 0.15
+          : (waterDepth > 0.92 || feetY < WATER_LEVEL - 0.75) && feetY < WATER_LEVEL - 0.55;
         const currentlySubmerged = playerPos.y < WATER_LEVEL;
         inWater = currentlyInWater;
         submerged = currentlySubmerged;
@@ -335,9 +428,20 @@
           velY -= 22.0 * dt;
         }
 
-        playerPos.x += velX * dt;
-        playerPos.y += velY * dt;
-        playerPos.z += velZ * dt;
+        // Substepped 3D terrain & cave capsule movement + collision
+        const playerVel = { vx: velX, vy: velY, vz: velZ };
+        let nextGrounded = stepPlayerTerrainCollision(
+          playerPos,
+          playerVel,
+          dt,
+          eyeHeight,
+          grounded,
+          currentlyInWater,
+          worldSeed,
+        );
+        velX = playerVel.vx;
+        velY = playerVel.vy;
+        velZ = playerVel.vz;
 
         // Smooth ease-in pendulum tension + reel-in constraint once projectile hook latches
         const activeHook = combat.grappleHook;
@@ -353,14 +457,16 @@
           const uz = rz / dist;
 
           // Reel cable shorter with Right-click or Shift
-          if (canControl && (mouseDownSecondary || keys.has('ShiftLeft') || keys.has('ShiftRight'))) {
+          const reelingUp = canControl && (mouseDownSecondary || keys.has('ShiftLeft') || keys.has('ShiftRight'));
+          if (reelingUp) {
             activeHook.length = Math.max(2.4, activeHook.length - 17.5 * dt);
             velX -= ux * 24.0 * tensionBlend * dt;
             velY -= uy * 24.0 * tensionBlend * dt;
             velZ -= uz * 24.0 * tensionBlend * dt;
           }
 
-          if (dist > activeHook.length) {
+          const ropeTaut = dist > activeHook.length;
+          if (ropeTaut) {
             const excess = (dist - activeHook.length) * tensionBlend;
             playerPos.x -= ux * excess;
             playerPos.y -= uy * excess;
@@ -372,8 +478,15 @@
               velY -= uy * damp;
               velZ -= uz * damp;
             }
-            if (uy < -0.15) grounded = false;
+            if (uy < -0.15) nextGrounded = false;
           }
+          // Re-verify terrain clearance after pendulum constraint pull
+          const postHookVel = { vx: velX, vy: velY, vz: velZ };
+          nextGrounded = stepPlayerTerrainCollision(playerPos, postHookVel, 0, eyeHeight, nextGrounded, currentlyInWater, worldSeed);
+          if ((ropeTaut || reelingUp) && uy < -0.15) nextGrounded = false;
+          velX = postHookVel.vx;
+          velY = postHookVel.vy;
+          velZ = postHookVel.vz;
         }
 
         // Tree trunk solid collisions
@@ -389,58 +502,16 @@
         playerPos.x = treeRes.x;
         playerPos.z = treeRes.z;
 
-        // True 3D terrain & cave collision (supports cave floors, walls, ceilings, and mountain slopes)
         const terrain = sampleTerrain(playerPos.x, playerPos.z, worldSeed);
-        const footProbeY = playerPos.y - eyeHeight + 0.22;
-        const dFeet = sampleTerrainDensity(playerPos.x, footProbeY, playerPos.z, worldSeed);
-        let floorContact = false;
-        if (dFeet > -0.24) {
-          const gf = sampleTerrainDensityGradient(playerPos.x, footProbeY, playerPos.z, worldSeed);
-          const penF = (dFeet + 0.24) / Math.max(0.75, gf.gradMag);
-          if (gf.ny > 0.45) {
-            playerPos.y += gf.ny * penF;
-            if (velY < 0) velY = 0;
-            floorContact = true;
-          } else {
-            playerPos.x += gf.nx * penF;
-            playerPos.y += Math.max(0, gf.ny) * penF * 0.4;
-            playerPos.z += gf.nz * penF;
-            const vn = velX * gf.nx + velY * gf.ny + velZ * gf.nz;
-            if (vn < 0) {
-              velX -= vn * gf.nx;
-              velZ -= vn * gf.nz;
-            }
-          }
-        }
-
-        const headProbeY = playerPos.y - 0.18;
-        const dHead = sampleTerrainDensity(playerPos.x, headProbeY, playerPos.z, worldSeed);
-        if (dHead > -0.45) {
-          const gh = sampleTerrainDensityGradient(playerPos.x, headProbeY, playerPos.z, worldSeed);
-          const penH = (dHead + 0.45) / Math.max(0.75, gh.gradMag);
-          playerPos.x += gh.nx * penH;
-          playerPos.y += gh.ny * penH;
-          playerPos.z += gh.nz * penH;
-          const vn = velX * gh.nx + velY * gh.ny + velZ * gh.nz;
-          if (vn < 0) {
-            velX -= vn * gh.nx;
-            velY -= vn * gh.ny;
-            velZ -= vn * gh.nz;
-          }
-          if (gh.ny > 0.55) floorContact = true;
-        }
-
-        if (currentlyInWater) {
-          grounded = false;
-        } else {
-          grounded = floorContact;
-        }
+        grounded = currentlyInWater ? false : nextGrounded;
 
         const activeSim = sim ?? ecosystem;
 
-        // Update ecosystem & enraged attacks
+        // Update ecosystem & enraged attacks (timeOfDay drives sleeping & nocturnal activity)
+        // Brief dramatic detonation hitstop: slows world motion during stark impact frames for massive weight
+        const worldDt = combat.impactFrameTimer > 0 ? dt * 0.08 : dt;
         activeSim.update(
-          dt,
+          worldDt,
           elapsed,
           { x: playerPos.x, y: playerPos.y - eyeHeight, z: playerPos.z },
           playerSpeed,
@@ -454,6 +525,7 @@
             screenShake = 0.65;
             bioSynth.playHitImpact(true);
           },
+          timeOfDay,
         );
 
         // Soft body-collision clearance so camera cannot clip inside creatures
@@ -484,47 +556,82 @@
             grounded = false;
           },
           (amt) => {
-            screenShake = Math.min(1, screenShake + amt);
+            screenShake = Math.min(2.2, screenShake + amt);
+          },
+          (crater) => {
+            worldRenderer.applyTerrainCrater(crater);
+            combat.phoneScreen.invalidateMap();
           },
         );
+        nukeFlash = combat.nukeFlash;
+        if (combat.impactFrameTimer > 0 && combat.impactFrameTotal > 0) {
+          const prog = 1.0 - combat.impactFrameTimer / combat.impactFrameTotal;
+          impactFrameMode = prog < 0.34 ? 'invert' : prog < 0.72 ? 'bw' : 'ember';
+        } else {
+          impactFrameMode = 'none';
+        }
+        nukeState = combat.nukeDrop ? 'inbound' : combat.nukeTarget ? 'targeting' : 'idle';
+        if (combat.nukeDrop) {
+          const activeTier = NUKE_TIERS[combat.nukeDrop.tierIdx] ?? combat.getCurrentNukeTier();
+          nukeTierLabel = activeTier.label;
+          nukeCraterRadius = activeTier.craterRadius;
+        } else {
+          const curTier = combat.getCurrentNukeTier();
+          nukeTierLabel = curTier.label;
+          nukeCraterRadius = curTier.craterRadius;
+        }
+        nukeTargetDist = combat.nukeTarget
+          ? Math.hypot(
+              combat.nukeTarget.x - playerPos.x,
+              combat.nukeTarget.y - playerPos.y,
+              combat.nukeTarget.z - playerPos.z,
+            )
+          : null;
         const curWeaponDef = WEAPONS.find((w) => w.id === activeWeapon);
         weaponCooldownFrac =
-          curWeaponDef && curWeaponDef.cooldown > 0
+          curWeaponDef && activeWeapon !== 'none' && curWeaponDef.cooldown > 0
             ? Math.min(1, combat.cooldownTimer / curWeaponDef.cooldown)
             : 0;
 
-        // Camera forward ray & scanner
+        // Camera forward ray & scanner (only active when holding Identify tool)
         const cp = Math.cos(pitch);
         const sp = Math.sin(pitch);
         const sy = Math.sin(yaw);
         const cy = Math.cos(yaw);
         const camForward: [number, number, number] = [sy * cp, sp, cy * cp];
-        const scanRange = activeWeapon === 'magnifier' ? (zoomActive ? 46 : 34) : 24;
-        const hit = canControl
-          ? activeSim.findTargetInSight([playerPos.x, playerPos.y, playerPos.z], camForward, scanRange)
-          : null;
+        bioSynth.updateListener(
+          playerPos.x,
+          playerPos.y,
+          playerPos.z,
+          camForward[0],
+          camForward[1],
+          camForward[2],
+          0,
+          1,
+          0,
+        );
+        const scanRange = zoomActive ? 46 : 34;
+        const hit =
+          canControl && activeWeapon === 'magnifier'
+            ? activeSim.findTargetInSight([playerPos.x, playerPos.y, playerPos.z], camForward, scanRange)
+            : null;
 
         currentTarget = hit;
 
         if (hit) {
           const c = hit.creature;
           const blocked = c.genome.unindexable || Boolean(catalog[c.genome.id]);
-          c.scanHighlight = c.genome.unindexable
-            ? 0.08 + Math.random() * 0.14
-            : !blocked && activeWeapon === 'magnifier'
-              ? 1.0
-              : 0.3;
+          c.scanHighlight = c.genome.unindexable ? 0.08 + Math.random() * 0.14 : blocked ? 0.5 : 1.0;
 
           const scanningInput =
-            !blocked &&
-            (keys.has('KeyE') || (activeWeapon === 'magnifier' && pointerLocked && mouseDownPrimary));
+            !blocked && (keys.has('KeyE') || (pointerLocked && mouseDownPrimary));
           if (scanningInput) {
             if (c.uid !== lastScanTargetUid) {
               lastScanTargetUid = c.uid;
               scanProgress = 0;
               lastPingStep = 0;
             }
-            const scanRate = activeWeapon === 'magnifier' ? (zoomActive ? 1.65 : 1.25) : 0.72;
+            const scanRate = zoomActive ? 1.65 : 1.25;
             scanProgress = Math.min(1, scanProgress + dt * scanRate);
             const step = Math.floor(scanProgress * 6);
             if (step > lastPingStep && scanProgress < 1) {
@@ -555,15 +662,80 @@
           lastScanTargetUid = -1;
         }
 
+        // Hold-M1 Crystal Pickaxe mining loop
+        if (canControl && activeWeapon === 'pickaxe') {
+          const cHit = raycastCrystals(
+            [playerPos.x, playerPos.y, playerPos.z],
+            camForward,
+            6.2,
+            worldSeed,
+            worldRenderer.getFloraChunkCache(),
+          );
+          miningTargetDist = cHit ? cHit.dist : null;
+          if (cHit && mouseDownPrimary) {
+            if (cHit.id !== lastMiningCrystalId) {
+              lastMiningCrystalId = cHit.id;
+              miningProgress = 0;
+              miningSwingAccum = 0.24;
+            }
+            miningSwingAccum += dt;
+            if (miningSwingAccum >= 0.26) {
+              miningSwingAccum = 0;
+              combat.swingAnim = 1.0;
+              bioSynth.playCrystalHit([cHit.x, cHit.y + 1.0, cHit.z]);
+              combat.spawnBioSplatter(cHit.x, cHit.y + 1.0, cHit.z, cHit.color, 5);
+              screenShake = Math.min(1, screenShake + 0.045);
+            }
+            const mineDuration = 0.85 + Math.min(0.65, cHit.scaleY * 0.22);
+            miningProgress = Math.min(1, miningProgress + dt / mineDuration);
+            if (miningProgress >= 1) {
+              const yieldCount = cHit.scaleY >= 1.55 ? 3 : cHit.scaleY >= 1.05 ? 2 : 1;
+              if (canAddItemToInventory(inventorySlots, 'crystal_shard', yieldCount) <= 0) {
+                pushToast('Inventory Full', 'Make space in Inventory [B]');
+                miningProgress = 0;
+                lastMiningCrystalId = '';
+              } else {
+                worldRenderer.destroyCrystal(cHit.cx, cHit.cz, cHit.id);
+                activeSim.spawnCrystalShards(cHit.x, cHit.y, cHit.z, cHit.color, cHit.scaleXZ, 14);
+                bioSynth.playCrystalShatter([cHit.x, cHit.y + 1.0, cHit.z]);
+                screenShake = Math.min(1, screenShake + 0.16);
+                const addedRes = addItemToInventory(inventorySlots, 'crystal_shard', yieldCount);
+                inventorySlots = addedRes.slots;
+                saveInventory(inventorySlots);
+                pushToast(`Mined Crystal Shard ×${addedRes.added}`, 'Stored in Pack [B]');
+                miningProgress = 0;
+                miningTargetDist = null;
+                lastMiningCrystalId = '';
+              }
+            }
+          } else {
+            miningProgress = Math.max(0, miningProgress - dt * 2.5);
+            if (miningProgress <= 0) lastMiningCrystalId = '';
+          }
+        } else {
+          miningProgress = Math.max(0, miningProgress - dt * 3.5);
+          miningTargetDist = null;
+          lastMiningCrystalId = '';
+        }
+
         // Periodic HUD sync
         hudUpdateAccum += dt;
         if (hudUpdateAccum > 0.1) {
           hudUpdateAccum = 0;
           currentBiome = terrain.biome;
           playerCoords = { x: playerPos.x, z: playerPos.z };
+          if (combat.placedLantern) {
+            lanternPlacedDist = Math.hypot(
+              combat.placedLantern.x - playerPos.x,
+              combat.placedLantern.y - playerPos.y,
+              combat.placedLantern.z - playerPos.z,
+            );
+          } else {
+            lanternPlacedDist = null;
+          }
         }
 
-        const fogTint = BIOMES[terrain.biome].fogTint;
+        const fogTint = sampleBlendedFogTint(terrain);
 
         const shakeX = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
         const shakeY = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 0.045 : 0;
@@ -583,6 +755,8 @@
           activeWeapon,
           moveBob,
           catalog,
+          escapeBlend,
+          terrain.biome,
         );
 
         rafId = requestAnimationFrame(tick);
@@ -644,13 +818,59 @@
 
   function triggerActiveWeapon(): void {
     const activeSim = sim;
-    if (!activeSim || !started || guideOpen || activeWeapon === 'magnifier') return;
+    if (!activeSim || !started || guideOpen || escapeOpen || activeWeapon === 'magnifier' || activeWeapon === 'none') return;
+    if (activeWeapon === 'pickaxe') {
+      // Single click swings pickaxe; holding M1 mines crystals continuously in the frame loop
+      if (combat.swingAnim < 0.25) {
+        combat.swingAnim = 0.9;
+        bioSynth.playSwordSwing();
+      }
+      return;
+    }
+    if (activeWeapon === 'nuke') {
+      if (combat.cooldownTimer > 0) return;
+      if (combat.nukeDrop) {
+        bioSynth.playNukeBeep(true);
+        return;
+      }
+      if (combat.nukeTarget) {
+        combat.confirmNukeStrike();
+        pushToast('Orbital Strike Confirmed', 'Warhead descending — clear the target zone!');
+        return;
+      }
+      const cpN = Math.cos(pitch);
+      const spN = Math.sin(pitch);
+      const syN = Math.sin(yaw);
+      const cyN = Math.cos(yaw);
+      const hit = combat.markNukeTarget([playerPos.x, playerPos.y, playerPos.z], [syN * cpN, spN, cyN * cpN], worldSeed);
+      if (hit) {
+        pushToast('Strike Target Locked', 'M1 again to confirm drop · M2 to cancel');
+      }
+      return;
+    }
     if (activeWeapon === 'grapple') {
       shootGrapple();
       return;
     }
     if (activeWeapon === 'phone') {
-      reelIndex = combat.nextReel(catalog, worldSeed);
+      if (combat.phoneApp === 'home') {
+        const launched = combat.confirmHomeApp();
+        if (launched === 'atlas') {
+          toggleGuide();
+        }
+        syncPhoneUi();
+      } else if (combat.phoneApp === 'map') {
+        combat.cycleMapZoom();
+        syncPhoneUi();
+      } else if (combat.phoneApp === 'clock') {
+        if (combat.clockEditing) {
+          timeOfDay = (timeOfDay - 0.035 + 1) % 1;
+          combat.phoneScreenForce = true;
+          bioSynth.playUiTick(520);
+        }
+      } else {
+        reelIndex = combat.nextReel(catalog, worldSeed);
+      }
       return;
     }
     const cp = Math.cos(pitch);
@@ -658,6 +878,23 @@
     const sy = Math.sin(yaw);
     const cy = Math.cos(yaw);
     const dir: [number, number, number] = [sy * cp, sp, cy * cp];
+    if (activeWeapon === 'lantern') {
+      if (combat.cooldownTimer > 0) return;
+      if (combat.placedLantern) {
+        combat.recallLantern();
+        lanternPlacedDist = null;
+      } else {
+        combat.placeLantern([playerPos.x, playerPos.y, playerPos.z], dir, worldSeed);
+        if (combat.placedLantern) {
+          lanternPlacedDist = Math.hypot(
+            combat.placedLantern.x - playerPos.x,
+            combat.placedLantern.y - playerPos.y,
+            combat.placedLantern.z - playerPos.z,
+          );
+        }
+      }
+      return;
+    }
     if (activeWeapon === 'guitar') {
       if (combat.cooldownTimer > 0) return;
       const power = keys.has('ShiftLeft') || keys.has('ShiftRight');
@@ -692,20 +929,136 @@
     bioSynth.unlock();
     started = true;
     guideOpen = false;
+    escapeOpen = false;
     Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
   }
 
-  function toggleGuide(): void {
+  function openEscapeMenu(): void {
     if (!started) return;
-    guideOpen = !guideOpen;
-    if (guideOpen && document.pointerLockElement) {
+    if (autoEscapeTimer) {
+      clearTimeout(autoEscapeTimer);
+      autoEscapeTimer = null;
+    }
+    escapeOpen = true;
+    escapeOpenedAt = performance.now();
+    guideOpen = false;
+    combat.phoneScreenForce = true;
+    if (document.pointerLockElement) {
+      suppressAutoEscapeOnce = true;
       document.exitPointerLock();
     }
+    bioSynth.playUiConfirm(true);
+  }
+
+  function resumeWorld(): void {
+    if (!started) return;
+    if (autoEscapeTimer) {
+      clearTimeout(autoEscapeTimer);
+      autoEscapeTimer = null;
+    }
+    escapeOpen = false;
+    resumeGuardUntil = performance.now() + 900;
+    bioSynth.unlock();
+    bioSynth.playUiConfirm(false);
+    Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
+  }
+
+  function closeGuide(): void {
+    if (!guideOpen) return;
+    if (autoEscapeTimer) {
+      clearTimeout(autoEscapeTimer);
+      autoEscapeTimer = null;
+    }
+    guideOpen = false;
+    resumeGuardUntil = performance.now() + 900;
+    Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
+  }
+
+  function selectHotbarIndex(idx: number): void {
+    const clamped = ((idx % HOTBAR_SIZE) + HOTBAR_SIZE) % HOTBAR_SIZE;
+    const prevWeapon = activeWeapon;
+    selectedHotbarIndex = clamped;
+    phoneActive = false;
+    if (prevWeapon === 'nuke' && activeWeapon !== 'nuke') {
+      combat.nukeTarget = null;
+    }
+    combat.clockEditing = false;
+    combat.phoneScreenForce = true;
+    syncPhoneUi();
+  }
+
+  function togglePhone(): void {
+    if (!started || guideOpen || escapeOpen) return;
+    const prevWeapon = activeWeapon;
+    phoneActive = !phoneActive;
+    if (prevWeapon === 'nuke' && activeWeapon !== 'nuke') {
+      combat.nukeTarget = null;
+    }
+    combat.clockEditing = false;
+    combat.phoneScreenForce = true;
+    bioSynth.playUiTick(phoneActive ? 740 : 480);
+    syncPhoneUi();
+  }
+
+  function handleSwapSlots(fromIdx: number, toIdx: number): void {
+    inventorySlots = moveOrSwapSlots(inventorySlots, fromIdx, toIdx);
+    saveInventory(inventorySlots);
+    if (activeWeapon !== 'nuke') {
+      combat.nukeTarget = null;
+    }
+  }
+
+  function toggleGuideTab(tab: GuideTab): void {
+    if (!started) return;
+    if (guideOpen) {
+      if (guideTab === tab) {
+        closeGuide();
+      } else {
+        guideTab = tab;
+        bioSynth.playUiTick(660);
+      }
+      return;
+    }
+    if (autoEscapeTimer) {
+      clearTimeout(autoEscapeTimer);
+      autoEscapeTimer = null;
+    }
+    guideTab = tab;
+    guideOpen = true;
+    escapeOpen = false;
+    if (document.pointerLockElement) {
+      suppressAutoEscapeOnce = true;
+      document.exitPointerLock();
+    }
+  }
+
+  function toggleGuide(): void {
+    toggleGuideTab('atlas');
   }
 
   function toggleMute(): void {
     muted = !muted;
     bioSynth.setMuted(muted);
+  }
+
+  function handleSetVolume(vol: number): void {
+    audioVolume = vol;
+    if (muted && vol > 0) {
+      muted = false;
+      bioSynth.setMuted(false);
+    }
+    bioSynth.setVolume(vol);
+  }
+
+  function handleSetRenderDistance(chunks: number): void {
+    const clamped = Math.max(1, Math.min(4, Math.round(chunks)));
+    renderDistance = clamped;
+    renderer?.setRenderDistance(clamped);
+    try {
+      localStorage.setItem('hakki_render_distance', String(clamped));
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   async function shareCurrentCoords(): Promise<void> {
@@ -727,39 +1080,94 @@
   }
 
   function handleKeyDown(e: KeyboardEvent): void {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-      if (e.key === 'Escape') {
+    if (e.code === 'Escape') {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         (e.target as HTMLElement).blur();
       }
+      if (guideOpen) {
+        closeGuide();
+        return;
+      }
+      if (started) {
+        if (escapeOpen) {
+          if (performance.now() - escapeOpenedAt > 180) {
+            resumeWorld();
+          }
+        } else if (performance.now() - pointerUnlockedAt > 250) {
+          openEscapeMenu();
+        }
+        return;
+      }
+    }
+
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
       return;
     }
 
-    if (e.code === 'Tab' || e.code === 'KeyF') {
+    const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
+
+    if (e.code === 'Tab' && !hasModifier) {
+      if (!guideOpen) {
+        if (!e.repeat) {
+          e.preventDefault();
+          toggleGuideTab('atlas');
+        }
+        return;
+      }
+      // Allow standard Tab keyboard navigation inside the open modal
+      return;
+    }
+
+    if (e.code === 'KeyB' && !e.repeat && !hasModifier) {
       e.preventDefault();
-      toggleGuide();
+      toggleGuideTab('inventory');
       return;
     }
 
-    if (e.code === 'Escape' && guideOpen) {
-      guideOpen = false;
+    if (e.code === 'KeyF' && !e.repeat && !hasModifier) {
+      e.preventDefault();
+      togglePhone();
       return;
     }
 
-    if (e.code === 'KeyM') {
+    if (e.code === 'KeyM' && !e.repeat && !hasModifier) {
       toggleMute();
       return;
     }
 
-    if (started && !guideOpen) {
-      if (e.code === 'Digit1') activeWeapon = 'magnifier';
-      else if (e.code === 'Digit2') activeWeapon = 'sword';
-      else if (e.code === 'Digit3') activeWeapon = 'shotgun';
-      else if (e.code === 'Digit4') activeWeapon = 'bazooka';
-      else if (e.code === 'Digit5') activeWeapon = 'grapple';
-      else if (e.code === 'Digit6') activeWeapon = 'guitar';
-      else if (e.code === 'Digit7') activeWeapon = 'phone';
-      else if (e.code === 'KeyC' && !e.repeat && !inWater) {
-        isCrouching = !isCrouching;
+    if (started && !guideOpen && !escapeOpen) {
+      if (!e.repeat && !hasModifier) {
+        if (e.code === 'Digit1') selectHotbarIndex(0);
+        else if (e.code === 'Digit2') selectHotbarIndex(1);
+        else if (e.code === 'Digit3') selectHotbarIndex(2);
+        else if (e.code === 'Digit4') selectHotbarIndex(3);
+        else if (e.code === 'Digit5') selectHotbarIndex(4);
+        else if (e.code === 'Digit6') selectHotbarIndex(5);
+        else if (e.code === 'Digit7') selectHotbarIndex(6);
+        else if (e.code === 'Digit8') selectHotbarIndex(7);
+        else if (e.code === 'Digit9') selectHotbarIndex(8);
+        else if (e.code === 'Digit0') selectHotbarIndex(9);
+        else if (e.code === 'KeyR' && combat.placedLantern) {
+          combat.recallLantern();
+          lanternPlacedDist = null;
+        } else if (e.code === 'KeyE' && activeWeapon === 'nuke') {
+          const tierDef = combat.cycleNukeTier();
+          if (!combat.nukeDrop) {
+            nukeTierLabel = tierDef.label;
+            nukeCraterRadius = tierDef.craterRadius;
+          }
+          pushToast(`Warhead Yield: ${tierDef.label}`, `${tierDef.craterRadius}m crater · ${tierDef.blastRadius}m blast radius`);
+        } else if (e.code === 'KeyE' && activeWeapon === 'phone' && combat.phoneApp === 'clock') {
+          combat.clockEditing = !combat.clockEditing;
+          combat.phoneScreenForce = true;
+          bioSynth.playUiTick(combat.clockEditing ? 820 : 540);
+          syncPhoneUi();
+        } else if (e.code === 'KeyQ' && activeWeapon === 'phone' && combat.phoneApp !== 'home') {
+          combat.goPhoneHome();
+          syncPhoneUi();
+        } else if (e.code === 'KeyC' && !inWater) {
+          isCrouching = !isCrouching;
+        }
       }
     }
 
@@ -771,23 +1179,74 @@
   }
 
   function handleWheel(e: WheelEvent): void {
-    if (!started || guideOpen) return;
-    const idx = WEAPONS.findIndex((w) => w.id === activeWeapon);
+    if (!started || guideOpen || escapeOpen || phoneActive || e.deltaY === 0) return;
     const dir = e.deltaY > 0 ? 1 : -1;
-    const next = (idx + dir + WEAPONS.length) % WEAPONS.length;
-    activeWeapon = WEAPONS[next].id;
+    selectHotbarIndex(selectedHotbarIndex + dir);
   }
 
-  function handlePointerLockChange(): void {
-    pointerLocked = document.pointerLockElement === canvasEl;
-    if (!pointerLocked) {
-      mouseDownPrimary = false;
-      mouseDownSecondary = false;
+  function handleWindowBlur(): void {
+    if (autoEscapeTimer) {
+      clearTimeout(autoEscapeTimer);
+      autoEscapeTimer = null;
+    }
+    keys.clear();
+    mouseDownPrimary = false;
+    mouseDownSecondary = false;
+    draggingLook = false;
+    if (pointerLocked) {
+      suppressAutoEscapeOnce = true;
     }
   }
 
+  function handlePointerLockChange(): void {
+    const nowLocked = document.pointerLockElement === canvasEl;
+    pointerLocked = nowLocked;
+    if (!nowLocked) {
+      mouseDownPrimary = false;
+      mouseDownSecondary = false;
+      if (wasPointerLocked) {
+        pointerUnlockedAt = performance.now();
+        const allowAutoEscape =
+          !suppressAutoEscapeOnce &&
+          started &&
+          !guideOpen &&
+          !escapeOpen &&
+          performance.now() > resumeGuardUntil &&
+          document.hasFocus() &&
+          !document.hidden;
+        if (allowAutoEscape) {
+          if (autoEscapeTimer) clearTimeout(autoEscapeTimer);
+          autoEscapeTimer = setTimeout(() => {
+            autoEscapeTimer = null;
+            if (
+              started &&
+              !guideOpen &&
+              !escapeOpen &&
+              !pointerLocked &&
+              performance.now() > resumeGuardUntil &&
+              document.hasFocus() &&
+              !document.hidden
+            ) {
+              escapeOpen = true;
+              escapeOpenedAt = performance.now();
+              combat.phoneScreenForce = true;
+            }
+          }, 25);
+        }
+      }
+      suppressAutoEscapeOnce = false;
+    } else {
+      suppressAutoEscapeOnce = false;
+      if (autoEscapeTimer) {
+        clearTimeout(autoEscapeTimer);
+        autoEscapeTimer = null;
+      }
+    }
+    wasPointerLocked = nowLocked;
+  }
+
   function handleMouseMove(e: MouseEvent): void {
-    if (!started || guideOpen) return;
+    if (!started || guideOpen || escapeOpen) return;
     const sensScale = isZooming ? 0.5 : 1.0;
     if (pointerLocked) {
       yaw -= e.movementX * 0.0022 * sensScale;
@@ -803,11 +1262,11 @@
   }
 
   function handleCanvasMouseDown(e: MouseEvent): void {
-    if (!started || guideOpen) return;
+    if (!started || guideOpen || escapeOpen) return;
     bioSynth.unlock();
     if (e.button === 0) {
+      mouseDownPrimary = true;
       if (pointerLocked) {
-        mouseDownPrimary = true;
         triggerActiveWeapon();
       } else {
         draggingLook = true;
@@ -816,7 +1275,9 @@
         if (activeWeapon === 'phone') {
           triggerActiveWeapon();
         }
-        Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
+        if (!guideOpen && !escapeOpen) {
+          Promise.resolve(canvasEl?.requestPointerLock?.()).catch(() => {});
+        }
       }
     } else if (e.button === 2) {
       mouseDownSecondary = true;
@@ -835,8 +1296,32 @@
           sim,
           latestTime,
         );
+      } else if (activeWeapon === 'nuke') {
+        if (combat.cancelNukeTarget()) {
+          pushToast('Strike Cancelled', 'Target marker cleared');
+        }
+      } else if (activeWeapon === 'lantern' && combat.placedLantern) {
+        combat.recallLantern();
+        lanternPlacedDist = null;
       } else if (activeWeapon === 'phone') {
-        combat.toggleLikeReel();
+        if (combat.phoneApp === 'home') {
+          combat.cycleHomeApp();
+          syncPhoneUi();
+        } else if (combat.phoneApp === 'map') {
+          combat.goPhoneHome();
+          syncPhoneUi();
+        } else if (combat.phoneApp === 'clock') {
+          if (combat.clockEditing) {
+            timeOfDay = (timeOfDay + 0.035) % 1;
+            combat.phoneScreenForce = true;
+            bioSynth.playUiTick(660);
+          } else {
+            combat.goPhoneHome();
+            syncPhoneUi();
+          }
+        } else {
+          combat.toggleLikeReel();
+        }
       }
     }
   }
@@ -858,6 +1343,7 @@
 <svelte:window
   onkeydown={handleKeyDown}
   onkeyup={handleKeyUp}
+  onblur={handleWindowBlur}
   onmousemove={handleMouseMove}
   onmouseup={handleMouseUp}
   onwheel={handleWheel}
@@ -893,9 +1379,9 @@
         <div><strong>WASD</strong> Move / Swim</div>
         <div><strong>Shift</strong> Sprint / Swim Fast</div>
         <div><strong>Space / C</strong> Jump / Ascend & Dive</div>
-        <div><strong>1–7 / Scroll</strong> Hotbar Tools</div>
-        <div><strong>Hold E / Click</strong> Scan, Fire, Grapple, Play, or Scroll</div>
-        <div><strong>Right-Click</strong> Zoom / Reel / Riff / Like</div>
+        <div><strong>1–8 / Scroll</strong> Hotbar Tools (8: Lantern)</div>
+        <div><strong>Hold E / Click</strong> Scan, Fire, Grapple, Place Lantern, or Phone</div>
+        <div><strong>Esc</strong> Phone Menu (Seed, Audio, Studio)</div>
         <div><strong>Tab / F</strong> Open Field Atlas</div>
         <div><strong>M</strong> Mute Audio</div>
       </div>
@@ -915,10 +1401,26 @@
     target={currentTarget}
     {targetEntry}
     {scanProgress}
+    {miningProgress}
+    {miningTargetDist}
+    {nukeState}
+    {nukeTierLabel}
+    {nukeCraterRadius}
+    {nukeTargetDist}
+    {nukeFlash}
+    {impactFrameMode}
+    {hotbarSlots}
+    {selectedHotbarIndex}
+    {phoneActive}
     {activeWeapon}
     {weaponCooldownFrac}
     {guitarNote}
     {reelIndex}
+    {phoneApp}
+    {phoneHomeIndex}
+    {mapZoomIdx}
+    {clockEditing}
+    {lanternPlacedDist}
     {isZooming}
     {isCrouching}
     {isSprinting}
@@ -927,14 +1429,23 @@
     {submerged}
     {damageFlash}
     {muted}
+    {audioVolume}
+    {renderDistance}
     {pointerLocked}
+    {escapeOpen}
     {toasts}
-    onSelectWeapon={(id) => (activeWeapon = id)}
-    onOpenGuide={toggleGuide}
+    onSelectHotbarIndex={selectHotbarIndex}
+    onTogglePhone={togglePhone}
+    onOpenGuide={() => toggleGuideTab('atlas')}
+    onOpenInventory={() => toggleGuideTab('inventory')}
+    onResume={resumeWorld}
+    onOpenMenu={openEscapeMenu}
     onToggleMute={toggleMute}
+    onSetVolume={handleSetVolume}
+    onSetRenderDistance={handleSetRenderDistance}
     onShareCoords={shareCurrentCoords}
     onRandomSeed={handleRandomSeed}
-    onSetTimeOfDay={(v) => (timeOfDay = v)}
+    onApplySeed={(seed) => applyWorldSeed(seed)}
   />
 {/if}
 
@@ -944,7 +1455,14 @@
     {catalog}
     {worldSeed}
     {renderer}
-    onClose={() => (guideOpen = false)}
+    activeTab={guideTab}
+    slots={inventorySlots}
+    {selectedHotbarIndex}
+    {phoneActive}
+    onSwitchTab={(tab) => (guideTab = tab)}
+    onSwapSlots={handleSwapSlots}
+    onSelectHotbarIndex={selectHotbarIndex}
+    onClose={closeGuide}
     onUpdateEntry={handleUpdateEntry}
   />
 {/if}

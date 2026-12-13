@@ -1,9 +1,11 @@
 struct FrameUniforms {
   viewProj: mat4x4<f32>,
   invViewProj: mat4x4<f32>,
+  lightViewProj: mat4x4<f32>,
   cameraPos: vec4<f32>,
   sunDir: vec4<f32>,
   fogColor: vec4<f32>,
+  lanternLight: vec4<f32>, // xyz = world pos, w = intensity
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -83,10 +85,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
   // Beer-Lambert shallow-to-deep absorption
   let shallowCol = vec3<f32>(0.11, 0.58, 0.60);
-  let midCol = vec3<f32>(0.04, 0.29, 0.40);
-  let deepCol = vec3<f32>(0.015, 0.09, 0.17);
-  let depthFac = clamp(in.depth / 8.5, 0.0, 1.0);
-  let baseWater = mix(shallowCol, mix(midCol, deepCol, smoothstep(0.25, 1.0, depthFac)), smoothstep(0.0, 0.45, depthFac));
+  let midCol = vec3<f32>(0.035, 0.27, 0.39);
+  let deepCol = vec3<f32>(0.005, 0.025, 0.075);
+  let depthFac = clamp(in.depth / 34.0, 0.0, 1.0);
+  let baseWater = mix(shallowCol, mix(midCol, deepCol, smoothstep(0.22, 1.0, depthFac)), smoothstep(0.0, 0.42, depthFac));
 
   // Subsurface sun scatter through wave crests
   let sss = pow(max(0.0001, dot(-viewDir, sun + vec3<f32>(0.0, 0.25, 0.0))), 3.5) * in.waveCrest * dayFactor;
@@ -105,13 +107,28 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let foamNoise = vnoise(p * 1.9 + vec2<f32>(t * 0.45, t * 0.35));
   let shorePulse = sin(in.depth * 14.0 - t * 2.8) * 0.5 + 0.5;
   let foamMask = (1.0 - smoothstep(0.0, 0.62, in.depth)) * smoothstep(0.32, 0.72, foamNoise + shorePulse * 0.35);
-  let foamCol = mix(vec3<f32>(0.55, 0.75, 0.78), vec3<f32>(0.92, 0.98, 1.0), dayFactor);
+  let foamCol = mix(vec3<f32>(0.10, 0.15, 0.22), vec3<f32>(0.92, 0.98, 1.0), dayFactor);
 
-  var col = mix(baseWater * (0.42 + 0.58 * dayFactor) + sssCol, skyRefl, fresnel * 0.78) + sunCol * spec * 1.35;
+  var col = mix(baseWater * (0.12 + 0.88 * dayFactor) + sssCol, skyRefl, fresnel * 0.78) + sunCol * spec * 1.35;
   col = mix(col, foamCol, clamp(foamMask * 0.82, 0.0, 1.0));
 
-  let fogCol = select(frame.fogColor.rgb, vec3<f32>(0.03, 0.23, 0.31), underwaterCam);
-  let fogDensity = select(frame.fogColor.w, 0.036, underwaterCam);
+  // Warm lantern reflection & water illumination
+  if (frame.lanternLight.w > 0.01) {
+    let toL = frame.lanternLight.xyz - in.worldPos;
+    let dL = length(toL);
+    let atten = frame.lanternLight.w / (1.0 + dL * dL * 0.0085 + dL * 0.035);
+    let rangeFade = 1.0 - smoothstep(34.0, 62.0, dL);
+    let lDir = toL / max(0.001, dL);
+    let hL = normalize(lDir + viewDir);
+    let lSpec = pow(max(dot(n, hL), 0.0001), 42.0);
+    col += vec3<f32>(1.0, 0.78, 0.44) * min(2.2, atten * rangeFade * (0.34 + 1.05 * lSpec));
+  }
+
+  let abyssDepth = clamp(-frame.cameraPos.y / 36.0, 0.0, 1.0);
+  let hadalDepth = clamp((-frame.cameraPos.y - 26.0) / 36.0, 0.0, 1.0);
+  let uwFogCol = mix(mix(vec3<f32>(0.03, 0.23, 0.31), vec3<f32>(0.008, 0.055, 0.12), abyssDepth), vec3<f32>(0.004, 0.015, 0.048), hadalDepth);
+  let fogCol = select(frame.fogColor.rgb, uwFogCol, underwaterCam);
+  let fogDensity = select(frame.fogColor.w, mix(0.027, 0.022, hadalDepth), underwaterCam);
   let fog = 1.0 - exp(-dist * fogDensity);
   col = mix(col, fogCol, clamp(fog, 0.0, 1.0));
 

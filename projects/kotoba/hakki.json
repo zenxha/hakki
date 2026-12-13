@@ -1,0 +1,11 @@
+{
+  "title": "Kotoba",
+  "tagline": "Three EN/JA language puzzles — Centroid + Traps, Pragmatic Dials, Quick-Draw — scored locally in the browser.",
+  "kind": "web",
+  "status": "live",
+  "tags": ["nlp", "bilingual", "puzzles", "onnx", "wasm"],
+  "install": "npm ci",
+  "test": "npm run typecheck && npm test",
+  "build": "npm run build",
+  "dist": "dist"
+}

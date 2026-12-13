@@ -20,8 +20,8 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Test monorepo discovery script
-        run: node --test scripts/discover.test.mjs
+      - name: Test monorepo scripts
+        run: node --test scripts/discover.test.mjs scripts/build-pages.test.mjs
 
       - name: Validate manifests, check <= 10 MiB binary guard & run affected project tests
         run: |

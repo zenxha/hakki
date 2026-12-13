@@ -41,6 +41,7 @@ A few notes before opening a PR:
 - Plain HTML works as-is: drop `index.html` and `hakki.json` and omit `install`, `build`, and `dist`.
 - If a project needs a backend, host it elsewhere and set `"url"` in `hakki.json` so the portal links to it.
 - Use relative asset paths (`base: './'` in Vite, `./file`) so subpath hosting does not break.
+- Projects automatically inherit the shared HAKKI favicon during the Pages build; include your own `<link rel="icon" ...>` in `index.html` to override it.
 - Keep tracked files at or under 10 MiB. Put larger weights or datasets on GitHub Releases or Hugging Face with a small fetch script.
 - Coding agents are fine for building the repo; keep the apps themselves free of runtime LLM API calls (local models you train yourself are welcome).
 
@@ -56,6 +57,9 @@ node scripts/build-pages.mjs
 
 | Project | Kind | Notes |
 | --- | --- | --- |
+| [`projects/kotoba`](./projects/kotoba) | `web` | Three `en`/`ja` language puzzles — Centroid + Traps, Pragmatic Dials, Quick-Draw — scored locally via `multilingual-e5-small` (ONNX/WASM). |
 | [`projects/ear`](./projects/ear) | `web` | Record or drop audio to get polyphonic `.mid` for solo piano, or chords relative to `I` (`IV — V — iii — vi`) with live transposition. |
 | [`projects/creature-atlas`](./projects/creature-atlas) | `web` | Zero-asset WebGPU procedural world and fauna explorer with synthesized bio-cries and a cataloguing field atlas. |
 | [`projects/ekimelo`](./projects/ekimelo) | `web` | Interactive Tokyo rail map and historic departure melody archive (44 `.mid` files) with 8 hardware synth variations and platform PA horn acoustics. |
+| [`projects/railsense`](./projects/railsense) | `web` | Tokyo rail route drill: build the fastest lines and transfers between two stations, scored in real weekday timetable minutes. |
+| [`projects/wire-the-fly`](./projects/wire-the-fly) | `web` | Puzzle game where you wire a fruit fly's sensor neurons to its muscles and watch spiking circuits steer it around a petri dish. |
