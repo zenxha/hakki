@@ -1,5 +1,6 @@
 import {
   type BiomeId,
+  isPointInCraterBlast,
   sampleTerrain,
   sampleTerrainDensity,
   sampleTerrainDensityFromHeight,
@@ -1168,7 +1169,163 @@ export function generateChunkFlora(cx: number, cz: number, worldSeed: number): C
     }
   }
 
+  // Filter out any flora wiped by nuclear craters AND any shattered crystals without disturbing chunk RNG order
+  for (const kind of ALL_FLORA_KINDS) {
+    const arr = buckets[kind];
+    if (arr.length === 0) continue;
+    let write = 0;
+    for (let i = 0; i < arr.length; i += 12) {
+      const wx = arr[i];
+      const wy = arr[i + 1];
+      const wz = arr[i + 2];
+      if (isPointInCraterBlast(wx, wz, 1.18)) continue;
+      if (kind === 1 && destroyedCrystalIds.has(getCrystalId(wx, wy, wz))) continue;
+      if (write !== i) {
+        for (let k = 0; k < 12; k++) arr[write + k] = arr[i + k];
+      }
+      write += 12;
+    }
+    arr.length = write;
+  }
+
   return floraRecord((kind) => new Float32Array(buckets[kind]));
+}
+
+const destroyedCrystalIds = new Set<string>();
+
+export function getCrystalId(x: number, y: number, z: number): string {
+  return `${Math.round(x * 10)},${Math.round(y * 10)},${Math.round(z * 10)}`;
+}
+
+export function markCrystalDestroyed(id: string): void {
+  destroyedCrystalIds.add(id);
+}
+
+export function setDestroyedCrystals(ids: readonly string[]): void {
+  destroyedCrystalIds.clear();
+  for (let i = 0; i < ids.length; i++) destroyedCrystalIds.add(ids[i]);
+}
+
+export function getDestroyedCrystals(): string[] {
+  return Array.from(destroyedCrystalIds);
+}
+
+export function resetDestroyedCrystals(): void {
+  destroyedCrystalIds.clear();
+}
+
+export function clearChunkColliderCache(): void {
+  chunkColliderCache.clear();
+}
+
+export interface CrystalHit {
+  id: string;
+  cx: number;
+  cz: number;
+  x: number;
+  y: number;
+  z: number;
+  dist: number;
+  scaleXZ: number;
+  scaleY: number;
+  color: [number, number, number];
+}
+
+/** Removes a single destroyed crystal from a cached ChunkFloraBuckets in-place, returning a fresh kind-1 Float32Array. */
+export function removeCrystalFromBuckets(buckets: ChunkFloraBuckets, crystalId: string): boolean {
+  const src = buckets[1];
+  if (src.length === 0) return false;
+  const kept: number[] = [];
+  let removed = false;
+  for (let i = 0; i < src.length; i += 12) {
+    if (getCrystalId(src[i], src[i + 1], src[i + 2]) === crystalId) {
+      removed = true;
+      continue;
+    }
+    for (let k = 0; k < 12; k++) kept.push(src[i + k]);
+  }
+  if (removed) {
+    buckets[1] = new Float32Array(kept);
+  }
+  return removed;
+}
+
+/** Raycasts against active Crystal Spires (kind === 1) across the 3x3 chunk window around `origin`. */
+export function raycastCrystals(
+  origin: [number, number, number],
+  dir: [number, number, number],
+  maxDist: number,
+  worldSeed: number,
+  chunkCache?: ReadonlyMap<string, ChunkFloraBuckets>,
+): CrystalHit | null {
+  const [ox, oy, oz] = origin;
+  const [dx, dy, dz] = dir;
+  const cx = Math.floor(ox / CHUNK_SIZE);
+  const cz = Math.floor(oz / CHUNK_SIZE);
+  let best: CrystalHit | null = null;
+  let bestDist = maxDist;
+
+  for (let dzC = -1; dzC <= 1; dzC++) {
+    for (let dxC = -1; dxC <= 1; dxC++) {
+      const kx = cx + dxC;
+      const kz = cz + dzC;
+      const key = `${kx},${kz}`;
+      const buckets = chunkCache?.get(key);
+      if (!buckets) continue;
+      const buf = buckets[1];
+      for (let i = 0; i < buf.length; i += 12) {
+        const x = buf[i];
+        const y = buf[i + 1];
+        const z = buf[i + 2];
+        const scaleXZ = buf[i + 3];
+        const r = buf[i + 4];
+        const g = buf[i + 5];
+        const b = buf[i + 6];
+        const scaleY = buf[i + 11];
+        const id = getCrystalId(x, y, z);
+        if (destroyedCrystalIds.has(id)) continue;
+
+        const rad = Math.max(0.42, 0.56 * scaleXZ);
+        const h = Math.max(1.8, 2.75 * scaleY);
+        const midY = y + h * 0.5;
+        // Quick sphere pre-cull
+        const toX = x - ox;
+        const toY = midY - oy;
+        const toZ = z - oz;
+        const proj = toX * dx + toY * dy + toZ * dz;
+        const boundR = Math.max(rad, h * 0.55) + 0.35;
+        if (proj < -boundR || proj > bestDist + boundR) continue;
+
+        // Ray vs capsule segment (x, y + rad .. y + h - rad*0.3, z)
+        const s0y = y + 0.2;
+        const s1y = y + h;
+        const tRay = Math.max(0.3, Math.min(bestDist, proj));
+        const px = ox + dx * tRay;
+        const py = oy + dy * tRay;
+        const pz = oz + dz * tRay;
+        const clampedY = Math.max(s0y, Math.min(s1y, py));
+        const distToAxis = Math.hypot(px - x, py - clampedY, pz - z);
+        if (distToAxis <= rad + 0.24 && tRay < bestDist) {
+          bestDist = tRay;
+          best = {
+            id,
+            cx: kx,
+            cz: kz,
+            x,
+            y,
+            z,
+            dist: tRay,
+            scaleXZ,
+            scaleY,
+            color: [r, g, b],
+          };
+        }
+      }
+    }
+  }
+  // worldSeed kept in signature for parity & future fallback if cache empty
+  void worldSeed;
+  return best;
 }
 
 export interface TreeCollider {

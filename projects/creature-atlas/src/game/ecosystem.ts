@@ -927,6 +927,84 @@ export class EcosystemSim {
     }
   }
 
+  /** Spawns bursting prismatic crystal shards when mining/shattering a crystal spire. */
+  spawnCrystalShards(
+    x: number,
+    y: number,
+    z: number,
+    color: [number, number, number],
+    scale = 1.0,
+    count = 14,
+  ): void {
+    const bright: [number, number, number] = [
+      Math.min(1, color[0] * 0.6 + 0.45),
+      Math.min(1, color[1] * 0.6 + 0.45),
+      Math.min(1, color[2] * 0.6 + 0.45),
+    ];
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const burst = 2.8 + Math.random() * 5.8;
+      this.gibs.push({
+        x: x + (Math.random() - 0.5) * 0.65 * scale,
+        y: y + Math.random() * 1.6 * scale,
+        z: z + (Math.random() - 0.5) * 0.65 * scale,
+        vx: Math.cos(a) * burst,
+        vy: 3.2 + Math.random() * 5.6,
+        vz: Math.sin(a) * burst,
+        yaw: Math.random() * Math.PI * 2,
+        pitch: Math.random() * Math.PI * 2,
+        roll: Math.random() * Math.PI * 2,
+        angVx: (Math.random() - 0.5) * 18,
+        angVy: (Math.random() - 0.5) * 18,
+        angVz: (Math.random() - 0.5) * 18,
+        scale: Math.max(0.10, (0.12 + Math.random() * 0.16) * scale),
+        stretchX: 0.45 + Math.random() * 0.4,
+        stretchZ: 1.2 + Math.random() * 1.1,
+        colorA: color,
+        colorB: bright,
+        life: 6.5,
+        maxLife: 6.5,
+      });
+    }
+    if (this.gibs.length > 260) {
+      this.gibs.splice(0, this.gibs.length - 260);
+    }
+  }
+
+  /** Spawns glowing volcanic rock & ash debris tossed out by a nuclear crater detonation. */
+  spawnCraterDebris(x: number, y: number, z: number, radius: number, count = 42): void {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * radius * 0.75;
+      const speed = 10 + Math.random() * 24;
+      const fiery = i % 3 === 0;
+      this.gibs.push({
+        x: x + Math.cos(a) * r,
+        y: y + 0.6 + Math.random() * 2.5,
+        z: z + Math.sin(a) * r,
+        vx: Math.cos(a) * speed,
+        vy: 14 + Math.random() * 26,
+        vz: Math.sin(a) * speed,
+        yaw: Math.random() * Math.PI * 2,
+        pitch: Math.random() * Math.PI * 2,
+        roll: Math.random() * Math.PI * 2,
+        angVx: (Math.random() - 0.5) * 14,
+        angVy: (Math.random() - 0.5) * 14,
+        angVz: (Math.random() - 0.5) * 14,
+        scale: 0.24 + Math.random() * 0.42,
+        stretchX: 0.7 + Math.random() * 0.8,
+        stretchZ: 0.7 + Math.random() * 0.8,
+        colorA: fiery ? [0.95, 0.34, 0.08] : [0.16, 0.14, 0.16],
+        colorB: fiery ? [1.0, 0.72, 0.22] : [0.32, 0.22, 0.18],
+        life: 11.0,
+        maxLife: 11.0,
+      });
+    }
+    if (this.gibs.length > 260) {
+      this.gibs.splice(0, this.gibs.length - 260);
+    }
+  }
+
   /** Emits dripping blood/ichor droplets from visibly wounded creatures as they limp or struggle in flight. */
   private spawnInjuryDrip(c: CreatureEntity, injuryRatio: number): void {
     const g = c.genome;

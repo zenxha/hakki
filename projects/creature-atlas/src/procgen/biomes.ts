@@ -64,6 +64,48 @@ export interface TerrainSample {
   biome: BiomeId;
 }
 
+export interface TerrainCrater {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  depth: number;
+  rimHeight: number;
+}
+
+let activeCraters: TerrainCrater[] = [];
+
+export function addTerrainCrater(crater: TerrainCrater): void {
+  activeCraters.push(crater);
+  if (activeCraters.length > 64) {
+    activeCraters.shift();
+  }
+}
+
+export function setTerrainCraters(craters: readonly TerrainCrater[]): void {
+  activeCraters = craters.map((c) => ({ ...c }));
+}
+
+export function getTerrainCraters(): readonly TerrainCrater[] {
+  return activeCraters;
+}
+
+export function clearTerrainCraters(): void {
+  activeCraters = [];
+}
+
+/** True if `(x, z)` lies inside any nuclear crater's scorched flora-clearing radius. */
+export function isPointInCraterBlast(x: number, z: number, radiusMult = 1.16): boolean {
+  for (let i = 0; i < activeCraters.length; i++) {
+    const c = activeCraters[i];
+    const r = c.radius * radiusMult;
+    const dx = x - c.x;
+    const dz = z - c.z;
+    if (dx * dx + dz * dz <= r * r) return true;
+  }
+  return false;
+}
+
 export function sampleTerrain(x: number, z: number, seed: number): TerrainSample {
   // Macro-continental scale for distinct oceans, archipelagos, plains, and mountain ranges
   const continent = fbm2D(x * 0.0011, z * 0.0011, seed + 13, 3);
@@ -77,8 +119,8 @@ export function sampleTerrain(x: number, z: number, seed: number): TerrainSample
 
   const detail = fbm2D(wx, wz, seed + 101, 5);
   const ridge = ridged2D(wx * 1.25, wz * 1.25, seed + 307, 4);
-  const moisture = Math.min(1, Math.max(0, fbm2D(x * 0.0026, z * 0.0026, seed + 709, 3) * 0.5 + 0.5));
-  const heat = Math.min(1, Math.max(0, fbm2D(x * 0.0022 + 4.1, z * 0.0022 - 2.7, seed + 911, 3) * 0.5 + 0.5));
+  let moisture = Math.min(1, Math.max(0, fbm2D(x * 0.0026, z * 0.0026, seed + 709, 3) * 0.5 + 0.5));
+  let heat = Math.min(1, Math.max(0, fbm2D(x * 0.0022 + 4.1, z * 0.0022 - 2.7, seed + 911, 3) * 0.5 + 0.5));
 
   // Combine continental shelves + jagged alpine mountain peaks + smooth ocean island chains
   const mountainMask = Math.max(0, Math.min(1, (continent + 0.25) * 1.35));
@@ -126,6 +168,37 @@ export function sampleTerrain(x: number, z: number, seed: number): TerrainSample
     biome = 'forest';
   } else {
     biome = 'meadow';
+  }
+
+  // Apply nuclear crater leveling, bowl excavation, scorched basalt interior, and raised ejecta rim
+  if (activeCraters.length > 0) {
+    for (let i = 0; i < activeCraters.length; i++) {
+      const c = activeCraters[i];
+      const maxR = c.radius * 1.48;
+      const dx = x - c.x;
+      const dz = z - c.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= maxR * maxR) continue;
+      const u = Math.sqrt(d2) / Math.max(0.1, c.radius);
+      const floorY = Math.max(-85, c.y - c.depth);
+      const bowlWall = 1.0 - smoothstep01(0.56, 1.02, u);
+      const levelBlend = 1.0 - smoothstep01(0.52, 1.08, u);
+      const targetH = Math.min(height, floorY + (1.0 - bowlWall) * c.depth);
+      height = height * (1.0 - levelBlend) + targetH * levelBlend;
+
+      // Raised blast rim around crater lip
+      if (u > 0.78 && u < 1.46) {
+        const rimT = (u - 1.08) / 0.17;
+        height += Math.exp(-rimT * rimT) * c.rimHeight;
+      }
+
+      // Charred scorched volcanic floor inside crater
+      if (u < 0.96) {
+        biome = 'basalt';
+        moisture = Math.min(moisture, 0.12);
+        heat = Math.max(heat, 0.78);
+      }
+    }
   }
 
   return { height, moisture, heat, biome };

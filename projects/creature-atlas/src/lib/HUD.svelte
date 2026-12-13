@@ -1,6 +1,7 @@
 <script lang="ts">
   import { WEAPONS, type WeaponId } from '../game/combat';
   import type { CreatureEntity } from '../game/ecosystem';
+  import { ITEMS, type InventorySlot } from '../game/inventory';
   import {
     getTimePhaseLabel,
     MAP_ZOOM_METERS,
@@ -25,6 +26,17 @@
     target: { creature: CreatureEntity; distance: number } | null;
     targetEntry: CatalogEntry | null;
     scanProgress: number;
+    miningProgress: number;
+    miningTargetDist: number | null;
+    nukeState: 'idle' | 'targeting' | 'inbound';
+    nukeTierLabel: string;
+    nukeCraterRadius: number;
+    nukeTargetDist: number | null;
+    nukeFlash: number;
+    impactFrameMode: 'none' | 'invert' | 'bw' | 'ember';
+    hotbarSlots: ReadonlyArray<InventorySlot | null>;
+    selectedHotbarIndex: number;
+    phoneActive: boolean;
     activeWeapon: WeaponId;
     weaponCooldownFrac: number;
     guitarNote: string;
@@ -46,8 +58,10 @@
     pointerLocked: boolean;
     escapeOpen: boolean;
     toasts: ToastMessage[];
-    onSelectWeapon: (id: WeaponId) => void;
+    onSelectHotbarIndex: (idx: number) => void;
+    onTogglePhone: () => void;
     onOpenGuide: () => void;
+    onOpenInventory: () => void;
     onResume: () => void;
     onOpenMenu: () => void;
     onToggleMute: () => void;
@@ -66,6 +80,17 @@
     target,
     targetEntry,
     scanProgress,
+    miningProgress,
+    miningTargetDist,
+    nukeState,
+    nukeTierLabel,
+    nukeCraterRadius,
+    nukeTargetDist,
+    nukeFlash,
+    impactFrameMode,
+    hotbarSlots,
+    selectedHotbarIndex,
+    phoneActive,
     activeWeapon,
     weaponCooldownFrac,
     guitarNote,
@@ -87,8 +112,10 @@
     pointerLocked,
     escapeOpen,
     toasts,
-    onSelectWeapon,
+    onSelectHotbarIndex,
+    onTogglePhone,
     onOpenGuide,
+    onOpenInventory,
     onResume,
     onOpenMenu,
     onToggleMute,
@@ -106,9 +133,14 @@
   });
 
   const currentWeaponDef = $derived(WEAPONS.find((w) => w.id === activeWeapon) ?? WEAPONS[0]);
+  const ringProgress = $derived(Math.max(scanProgress, miningProgress));
   const timePhase = $derived(getTimePhaseLabel(timeOfDay));
   const selectedHomeApp = $derived(PHONE_HOME_APPS[phoneHomeIndex] ?? PHONE_HOME_APPS[0]);
   const zoomMeters = $derived(MAP_ZOOM_METERS[mapZoomIdx % MAP_ZOOM_METERS.length]);
+
+  function hotbarKeyLabel(idx: number): string {
+    return idx === 9 ? '0' : String(idx + 1);
+  }
 
   function submitCustomSeed(e: Event): void {
     e.preventDefault();
@@ -139,12 +171,23 @@
   <div class="damage-vignette" style="opacity: {damageFlash * 0.7}"></div>
 {/if}
 
+{#if impactFrameMode !== 'none'}
+  <div class="impact-frame {impactFrameMode}"></div>
+{/if}
+
+{#if nukeFlash > 0.01 && impactFrameMode === 'none'}
+  <div class="nuke-flash" style="opacity: {Math.min(0.95, nukeFlash)}"></div>
+{/if}
+
 <div class="hud">
   <div class="top-row">
     <div class="top-spacer"></div>
     <div class="top-actions">
       <button class="glass action-btn primary" onclick={onOpenGuide}>
         Field Atlas <span class="mono badge">{discoveredCount}</span> <span class="key mono">Tab</span>
+      </button>
+      <button class="glass action-btn" onclick={onOpenInventory} title="Open Inventory (B)">
+        Inventory <span class="key mono">B</span>
       </button>
       <button class="glass action-btn" onclick={onOpenMenu} title="Open Phone Menu (Esc)">
         Menu <span class="key mono">Esc</span>
@@ -157,26 +200,38 @@
     <div class="reticle-wrap">
       <div
         class="reticle"
-        class:targeted={Boolean(target) && activeWeapon === 'magnifier'}
-        class:scanning={scanProgress > 0.01}
+        class:targeted={(Boolean(target) && activeWeapon === 'magnifier') || (activeWeapon === 'pickaxe' && miningTargetDist !== null)}
+        class:scanning={ringProgress > 0.01}
         class:weapon-mode={activeWeapon !== 'magnifier'}
         style="--w-accent: {currentWeaponDef.accent}"
       >
         <svg viewBox="0 0 64 64" class="ring">
           <circle cx="32" cy="32" r="24" class="ring-bg" />
-          {#if scanProgress > 0}
+          {#if ringProgress > 0}
             <circle
               cx="32"
               cy="32"
               r="24"
               class="ring-fill"
               stroke-dasharray={150.8}
-              stroke-dashoffset={150.8 * (1 - scanProgress)}
+              stroke-dashoffset={150.8 * (1 - ringProgress)}
             />
           {/if}
         </svg>
         <div class="dot-center"></div>
       </div>
+
+      {#if activeWeapon === 'pickaxe' && miningTargetDist !== null}
+        <div class="glass target-tag">
+          <div class="target-title">
+            <span>Crystal Spire</span>
+            <span class="mono dist">{miningTargetDist.toFixed(1)}m</span>
+          </div>
+          <div class="target-meta mono">
+            <span class="prompt">{miningProgress > 0.01 ? `Mining ${Math.round(miningProgress * 100)}%` : 'Hold M1 to Mine'}</span>
+          </div>
+        </div>
+      {/if}
 
       {#if target && activeWeapon === 'magnifier'}
         {@const g = target.creature.genome}
@@ -229,6 +284,16 @@
       <div class="controls-bar mono">
         {#if isSwinging}
           <span class="stance sprint">GRAPPLED · M2 / Shift Reel · Space Detach</span>
+        {:else if activeWeapon === 'nuke'}
+          {#if nukeState === 'targeting'}
+            <span class="stance danger">{nukeTierLabel} ({nukeCraterRadius}m) · LOCKED{nukeTargetDist !== null ? ` ${nukeTargetDist.toFixed(0)}m` : ''} · M1 CONFIRM · M2 CANCEL · E Yield</span>
+          {:else if nukeState === 'inbound'}
+            <span class="stance danger">{nukeTierLabel} INBOUND — CLEAR BLAST ZONE</span>
+          {:else}
+            <span class="stance sprint">NUKE [{nukeTierLabel} · {nukeCraterRadius}m crater] · M1 Mark Target · E Cycle Yield</span>
+          {/if}
+        {:else if activeWeapon === 'pickaxe'}
+          <span class="stance swim">PICKAXE · Hold M1 on Crystal Spires to Mine</span>
         {:else if activeWeapon === 'guitar'}
           <span class="stance sprint">GUITAR · Aim Pitch = Fret · M1 Strum · M2 Riff · Shift Power{guitarNote ? ` · [${guitarNote}]` : ''}</span>
         {:else if activeWeapon === 'lantern'}
@@ -239,15 +304,15 @@
           {/if}
         {:else if activeWeapon === 'phone'}
           {#if phoneApp === 'home'}
-            <span class="stance sprint">PHONE HOME · M1 Open ({selectedHomeApp.label}) · M2 Cycle</span>
+            <span class="stance sprint">PHONE HOME · M1 Open ({selectedHomeApp.label}) · M2 Cycle · F Put Away</span>
           {:else if phoneApp === 'map'}
-            <span class="stance swim">MAP RADAR · M1 Zoom ({zoomMeters}m) · M2 / Q Home</span>
+            <span class="stance swim">MAP RADAR · M1 Zoom ({zoomMeters}m) · M2 / Q Home · F Put Away</span>
           {:else if phoneApp === 'clock'}
             <span class="stance {clockEditing ? 'sprint' : 'stealth'}">
-              {clockEditing ? `CLOCK (EDITING ${timePhase.toUpperCase()}) · M1 ◄ · M2 ► · E Done` : `CLOCK (${timePhase.toUpperCase()}) · E Edit Time · M2 / Q Home`}
+              {clockEditing ? `CLOCK (EDITING ${timePhase.toUpperCase()}) · M1 ◄ · M2 ► · E Done` : `CLOCK (${timePhase.toUpperCase()}) · E Edit Time · M2 / Q Home · F Put Away`}
             </span>
           {:else}
-            <span class="stance sprint">REELS · M1 Next Reel · M2 Like ♥ · Q Home · #{reelIndex}</span>
+            <span class="stance sprint">REELS · M1 Next Reel · M2 Like ♥ · Q Home · F Put Away · #{reelIndex}</span>
           {/if}
         {:else if submerged}
           <span class="stance swim">SUBMERGED · SPACE Ascend · C Dive</span>
@@ -262,27 +327,52 @@
           <span class="stance stealth">LANTERN LIT ({lanternPlacedDist.toFixed(0)}m) · R Recall</span>
         {/if}
         {#if !pointerLocked}
-          <span class="click-hint">Click world to engage · 1-8 tools · Esc Menu · Tab Atlas</span>
+          <span class="click-hint">Click world to engage · 1-0 Hotbar · F Phone · B Bag · Tab Atlas · Esc Menu</span>
         {/if}
       </div>
 
-      <!-- 7-Slot Hotbar -->
-      <div class="hotbar">
-        {#each WEAPONS as weapon}
-          {@const active = activeWeapon === weapon.id}
-          <button
-            class="glass slot"
-            class:active
-            style="--w-accent: {weapon.accent}"
-            onclick={() => onSelectWeapon(weapon.id)}
-          >
-            <span class="slot-num mono">{weapon.slot}</span>
-            <div class="slot-name">{weapon.name}</div>
-            {#if active && weaponCooldownFrac > 0}
-              <div class="cd-bar" style="width: {weaponCooldownFrac * 100}%"></div>
-            {/if}
-          </button>
-        {/each}
+      <!-- 10-Slot Square Hotbar + Adjacent Off-Color Phone Pseudo-Item -->
+      <div class="hotbar-dock">
+        <div class="hotbar">
+          {#each hotbarSlots as slot, idx}
+            {@const active = !phoneActive && selectedHotbarIndex === idx}
+            {@const def = slot ? ITEMS[slot.itemId] : null}
+            <button
+              class="glass slot"
+              class:active
+              class:empty={!slot}
+              style="--w-accent: {def ? def.accent : '#64748b'}"
+              onclick={() => onSelectHotbarIndex(idx)}
+              title={def ? `${def.name} [${hotbarKeyLabel(idx)}]` : `Empty slot [${hotbarKeyLabel(idx)}]`}
+            >
+              <span class="slot-num mono">{hotbarKeyLabel(idx)}</span>
+              {#if slot && def}
+                <span class="slot-icon" style="color: {def.accent}">{def.icon}</span>
+                <div class="slot-name">{def.shortName}</div>
+                {#if slot.count > 1}
+                  <span class="slot-count mono">{slot.count}</span>
+                {/if}
+              {/if}
+              {#if active && weaponCooldownFrac > 0}
+                <div class="cd-bar" style="width: {weaponCooldownFrac * 100}%"></div>
+              {/if}
+            </button>
+          {/each}
+        </div>
+
+        <div class="phone-divider"></div>
+
+        <button
+          class="slot phone-pseudo-slot"
+          class:active={phoneActive}
+          style="--w-accent: #38bdf8"
+          onclick={onTogglePhone}
+          title="Toggle Phone [F] (returns to last item when put away)"
+        >
+          <span class="slot-num mono phone-key">F</span>
+          <span class="slot-icon phone-icon">▯</span>
+          <div class="slot-name">Phone</div>
+        </button>
       </div>
     {/if}
   </div>
@@ -383,6 +473,43 @@
     pointer-events: none;
     background: radial-gradient(circle at center, transparent 45%, rgba(240, 42, 42, 0.75) 100%);
     z-index: 8;
+  }
+
+  .impact-frame {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 12;
+  }
+
+  .impact-frame.invert {
+    backdrop-filter: contrast(1100%) grayscale(100%) invert(1);
+    -webkit-backdrop-filter: contrast(1100%) grayscale(100%) invert(1);
+    background: radial-gradient(circle at center, rgba(255, 255, 255, 0.12) 0%, rgba(0, 0, 0, 0.35) 100%);
+  }
+
+  .impact-frame.bw {
+    backdrop-filter: contrast(1200%) grayscale(100%) brightness(1.15);
+    -webkit-backdrop-filter: contrast(1200%) grayscale(100%) brightness(1.15);
+    background: repeating-conic-gradient(
+      from 0deg at 50% 50%,
+      rgba(255, 255, 255, 0.22) 0deg 3deg,
+      transparent 3deg 11deg
+    );
+  }
+
+  .impact-frame.ember {
+    backdrop-filter: contrast(380%) saturate(260%);
+    -webkit-backdrop-filter: contrast(380%) saturate(260%);
+    background: radial-gradient(circle at center, rgba(255, 245, 200, 0.72) 0%, rgba(255, 110, 20, 0.45) 65%, rgba(12, 4, 2, 0.55) 100%);
+  }
+
+  .nuke-flash {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(circle at center, rgba(255, 252, 240, 1) 0%, rgba(255, 185, 92, 0.92) 55%, rgba(249, 115, 22, 0.75) 100%);
+    z-index: 9;
   }
 
   .hud {
@@ -628,45 +755,123 @@
     color: #bae6fd;
   }
 
+  .stance.danger {
+    background: rgba(239, 68, 68, 0.34);
+    color: #fecaca;
+    border: 1px solid rgba(248, 113, 113, 0.55);
+  }
+
+  .hotbar-dock {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    pointer-events: auto;
+  }
+
   .hotbar {
     display: flex;
-    gap: 8px;
+    gap: 6px;
     pointer-events: auto;
   }
 
   .slot {
     position: relative;
-    min-width: 108px;
-    padding: 9px 14px;
-    text-align: left;
+    width: 58px;
+    height: 58px;
+    padding: 5px 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    text-align: center;
     cursor: pointer;
     overflow: hidden;
-    transition: transform 0.1s ease, border-color 0.1s ease;
+    border-radius: 10px;
+    transition: transform 0.1s ease, border-color 0.1s ease, background 0.1s ease;
+  }
+
+  .slot.empty {
+    opacity: 0.62;
   }
 
   .slot:hover {
     border-color: var(--w-accent);
+    opacity: 1;
   }
 
   .slot.active {
     border-color: var(--w-accent);
-    background: rgba(16, 28, 44, 0.88);
-    transform: translateY(-2px);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    background: rgba(16, 28, 44, 0.9);
+    transform: translateY(-3px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48), inset 0 0 0 1px var(--w-accent);
+    opacity: 1;
   }
 
   .slot-num {
     position: absolute;
-    top: 6px;
-    right: 8px;
-    font-size: 10px;
+    top: 3px;
+    left: 5px;
+    font-size: 9px;
     color: var(--text-muted);
+    line-height: 1;
+  }
+
+  .slot-icon {
+    font-size: 19px;
+    line-height: 1;
+    margin-top: 2px;
   }
 
   .slot-name {
-    font-size: 13px;
+    font-size: 9px;
     font-weight: 700;
     color: var(--text-main);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .slot-count {
+    position: absolute;
+    right: 4px;
+    bottom: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #fff;
+    background: rgba(6, 12, 22, 0.86);
+    padding: 0 3px;
+    border-radius: 4px;
+    line-height: 1.2;
+  }
+
+  .phone-divider {
+    width: 1px;
+    height: 36px;
+    background: rgba(148, 185, 220, 0.24);
+  }
+
+  .phone-pseudo-slot {
+    background: rgba(24, 30, 56, 0.84);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(116, 158, 228, 0.36);
+  }
+
+  .phone-pseudo-slot.active {
+    background: rgba(22, 46, 78, 0.94);
+    border-color: #38bdf8;
+    box-shadow: 0 6px 22px rgba(56, 189, 248, 0.28), inset 0 0 0 1px #38bdf8;
+  }
+
+  .phone-key {
+    color: #7dd3fc;
+    font-weight: 700;
+  }
+
+  .phone-icon {
+    color: #7dd3fc;
+    font-size: 18px;
   }
 
   .cd-bar {

@@ -1,4 +1,10 @@
-import { ALL_FLORA_KINDS, type ChunkFloraBuckets, generateChunkFlora } from './floraMesh';
+import { setTerrainCraters, type TerrainCrater } from '../procgen/biomes';
+import {
+  ALL_FLORA_KINDS,
+  type ChunkFloraBuckets,
+  generateChunkFlora,
+  setDestroyedCrystals,
+} from './floraMesh';
 import { buildTerrainChunkData, buildWaterVertices } from './terrainMesh';
 
 export type WorldWorkerRequest =
@@ -25,6 +31,11 @@ export type WorldWorkerRequest =
       offsetZ: number;
       halfSpan: number;
       subdivs: number;
+    }
+  | {
+      type: 'syncWorldEdits';
+      craters: TerrainCrater[];
+      destroyedCrystals: string[];
     };
 
 export type WorldWorkerResponse =
@@ -59,6 +70,12 @@ const workerSelf = self as unknown as {
 
 workerSelf.onmessage = (ev: MessageEvent<WorldWorkerRequest>) => {
   const req = ev.data;
+  if (req.type === 'syncWorldEdits') {
+    setTerrainCraters(req.craters);
+    setDestroyedCrystals(req.destroyedCrystals);
+    return;
+  }
+
   if (req.type === 'chunk') {
     const data = buildTerrainChunkData(req.cx, req.cz, req.worldSeed);
     workerSelf.postMessage(

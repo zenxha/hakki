@@ -2,7 +2,16 @@ import { mat4 } from 'wgpu-matrix';
 import type { CombatManager, WeaponId } from '../game/combat';
 import type { EcosystemSim } from '../game/ecosystem';
 import type { CatalogEntry } from '../game/storage';
-import { type BiomeId, sampleTerrain } from '../procgen/biomes';
+import {
+  addTerrainCrater,
+  type BiomeId,
+  clearTerrainCraters,
+  getTerrainCraters,
+  isPointInCraterBlast,
+  sampleTerrain,
+  type TerrainCrater,
+  WATER_LEVEL,
+} from '../procgen/biomes';
 import type { CreatureGenome } from '../procgen/genome';
 import type { ProceduralMesh } from '../procgen/meshBuilder';
 import {
@@ -14,12 +23,17 @@ import {
 import {
   ALL_FLORA_KINDS,
   type ChunkFloraBuckets,
+  clearChunkColliderCache,
   createFloraMeshes,
   floraRecord,
   type FloraKind,
   type FloraMeshAsset,
   generateChunkFlora,
+  getDestroyedCrystals,
+  markCrystalDestroyed,
   registerChunkFloraColliders,
+  removeCrystalFromBuckets,
+  resetDestroyedCrystals,
 } from './floraMesh';
 import { createIndexBuffer, createVertexBuffer, type GpuContext } from './gpu';
 import creatureWgsl from './shaders/creature.wgsl?raw';
@@ -1081,8 +1095,105 @@ export class WorldRenderer {
     this.worldWorker?.postMessage(req);
   }
 
+  private syncWorkerWorldEdits(): void {
+    this.postWorkerJob({
+      type: 'syncWorldEdits',
+      craters: getTerrainCraters().map((c) => ({ ...c })),
+      destroyedCrystals: getDestroyedCrystals(),
+    });
+  }
+
+  getFloraChunkCache(): ReadonlyMap<string, ChunkFloraBuckets> {
+    return this.floraChunkCache;
+  }
+
+  /** Shatters and removes a single crystal spire immediately (< 0.1ms) and syncs to worker. */
+  destroyCrystal(cx: number, cz: number, crystalId: string): void {
+    markCrystalDestroyed(crystalId);
+    this.syncWorkerWorldEdits();
+    const k = `${cx},${cz}`;
+    const buckets = this.floraChunkCache.get(k);
+    if (buckets && removeCrystalFromBuckets(buckets, crystalId)) {
+      registerChunkFloraColliders(cx, cz, this.worldSeed, buckets);
+      this.floraDirty = true;
+    }
+  }
+
+  /** Carves a nuclear crater, clears foliage inside blast radius, and re-meshes affected chunks off-thread. */
+  applyTerrainCrater(crater: TerrainCrater): void {
+    addTerrainCrater(crater);
+    clearChunkColliderCache();
+    this.syncWorkerWorldEdits();
+
+    // Immediately strip all flora instances inside the blast zone from cached chunks for instant visual impact
+    for (const [k, buckets] of this.floraChunkCache) {
+      const [kxStr, kzStr] = k.split(',');
+      const kx = Number(kxStr);
+      const kz = Number(kzStr);
+      let touched = false;
+      for (const kind of ALL_FLORA_KINDS) {
+        const src = buckets[kind];
+        if (src.length === 0) continue;
+        const kept: number[] = [];
+        let dropped = false;
+        for (let i = 0; i < src.length; i += 12) {
+          if (isPointInCraterBlast(src[i], src[i + 2], 1.18)) {
+            dropped = true;
+            continue;
+          }
+          for (let j = 0; j < 12; j++) kept.push(src[i + j]);
+        }
+        if (dropped) {
+          buckets[kind] = new Float32Array(kept);
+          touched = true;
+        }
+      }
+      if (touched) {
+        registerChunkFloraColliders(kx, kz, this.worldSeed, buckets);
+        this.floraDirty = true;
+      }
+    }
+
+    // Re-mesh overlapping loaded terrain chunks off-thread (or sync fallback) so the crater opens smoothly
+    const reach = crater.radius * 1.55 + 4;
+    const minCx = Math.floor((crater.x - reach) / CHUNK_SIZE);
+    const maxCx = Math.floor((crater.x + reach) / CHUNK_SIZE);
+    const minCz = Math.floor((crater.z - reach) / CHUNK_SIZE);
+    const maxCz = Math.floor((crater.z + reach) / CHUNK_SIZE);
+
+    for (let kz = minCz; kz <= maxCz; kz++) {
+      for (let kx = minCx; kx <= maxCx; kx++) {
+        const k = `${kx},${kz}`;
+        if (!this.chunks.has(k)) continue;
+        if (this.worldWorker) {
+          this.inFlightChunks.add(k);
+          this.postWorkerJob({
+            type: 'chunk',
+            generation: this.workerGeneration,
+            worldSeed: this.worldSeed,
+            cx: kx,
+            cz: kz,
+          });
+        } else {
+          const old = this.chunks.get(k);
+          old?.vertexBuffer.destroy();
+          old?.indexBuffer.destroy();
+          this.chunks.set(k, buildTerrainChunk(this.gpu.device, kx, kz, this.worldSeed));
+        }
+      }
+    }
+
+    // Also refresh water vertices if the crater floor reaches near or below sea level
+    if (crater.y - crater.depth < WATER_LEVEL + 2.5) {
+      this.waterPending = true;
+    }
+  }
+
   setWorldSeed(worldSeed: number, sim: EcosystemSim): void {
     this.worldSeed = worldSeed;
+    clearTerrainCraters();
+    resetDestroyedCrystals();
+    clearChunkColliderCache();
     this.workerGeneration++;
     this.inFlightChunks.clear();
     this.inFlightFlora.clear();
@@ -1090,6 +1201,7 @@ export class WorldRenderer {
     this.completedChunks.length = 0;
     this.completedFlora.length = 0;
     this.completedWater = null;
+    this.syncWorkerWorldEdits();
     for (const chunk of this.chunks.values()) {
       chunk.vertexBuffer.destroy();
       chunk.indexBuffer.destroy();
@@ -1251,7 +1363,12 @@ export class WorldRenderer {
     if (this.completedChunks.length > 0) {
       for (let i = 0; i < this.completedChunks.length; i++) {
         const data = this.completedChunks[i];
-        if (needed.has(data.key) && !this.chunks.has(data.key)) {
+        if (needed.has(data.key)) {
+          const old = this.chunks.get(data.key);
+          if (old) {
+            old.vertexBuffer.destroy();
+            old.indexBuffer.destroy();
+          }
           this.chunks.set(data.key, uploadTerrainChunk(this.gpu.device, data));
         }
       }
@@ -1508,21 +1625,29 @@ export class WorldRenderer {
       this.smoothedFogTint[2] += (fogTint[2] - this.smoothedFogTint[2]) * fogLerp;
     }
 
+    // High-yield orbital strike sky darkening: eclipses sun into smoky ember-twilight before & after detonation
+    const nukeDarken = Math.max(0, Math.min(1, combat?.nukeSkyDarken ?? 0));
+    const eclipsedSunY = sunNormY * (1.0 - nukeDarken * 0.92) - nukeDarken * 0.14;
+    const eclipsedLen = Math.hypot(sunNormX, eclipsedSunY, sunNormZ) || 1;
+    const effSunX = sunNormX / eclipsedLen;
+    const effSunY = eclipsedSunY / eclipsedLen;
+    const effSunZ = sunNormZ / eclipsedLen;
+
+    const ashFogR = 0.16;
+    const ashFogG = 0.085;
+    const ashFogB = 0.07;
+    const fogR = this.smoothedFogTint[0] * dayScale * (1.0 - nukeDarken * 0.86) + ashFogR * nukeDarken;
+    const fogG = this.smoothedFogTint[1] * dayScale * (1.0 - nukeDarken * 0.88) + ashFogG * nukeDarken;
+    const fogB = this.smoothedFogTint[2] * dayScale * (1.0 - nukeDarken * 0.90) + ashFogB * nukeDarken;
+    const fogDens = 0.0068 + nukeDarken * 0.0052;
+
     const frameData = new Float32Array(FRAME_UNIFORM_FLOATS);
     frameData.set(viewProj, 0);
     frameData.set(invViewProj, 16);
     frameData.set(lightViewProj, 32);
     frameData.set([camPos[0], camPos[1], camPos[2], time], 48);
-    frameData.set([sunNormX, sunNormY, sunNormZ, timeOfDay], 52);
-    frameData.set(
-      [
-        this.smoothedFogTint[0] * dayScale,
-        this.smoothedFogTint[1] * dayScale,
-        this.smoothedFogTint[2] * dayScale,
-        0.0068,
-      ],
-      56,
-    );
+    frameData.set([effSunX, effSunY, effSunZ, timeOfDay], 52);
+    frameData.set([fogR, fogG, fogB, fogDens], 56);
     frameData.set([lanternX, lanternY, lanternZ, lanternIntensity], 60);
     this.gpu.device.queue.writeBuffer(this.frameUniformBuffer, 0, frameData);
 
@@ -1759,6 +1884,113 @@ export class WorldRenderer {
         this.fxScratch[ba + 9] = 0;
         this.fxScratch[ba + 10] = 0;
         this.fxScratch[ba + 11] = 0;
+        fxCount++;
+      }
+
+      // Orbital Nuke Strike Target Marker (pulsing vertical laser beacon + tier-scaled ground perimeter ring & orb)
+      if (combat.nukeTarget && fxCount + 4 <= MAX_FX_INSTANCES) {
+        const nt = combat.nukeTarget;
+        const tierDef = combat.getCurrentNukeTier();
+        const pulse = 0.72 + 0.28 * Math.sin(time * 9.0);
+        // Tall vertical orbital laser beam (thicker for higher tiers)
+        const bBeam = fxCount * 12;
+        this.fxScratch[bBeam + 0] = nt.x;
+        this.fxScratch[bBeam + 1] = nt.y + 46.0;
+        this.fxScratch[bBeam + 2] = nt.z;
+        this.fxScratch[bBeam + 3] = (0.16 + tierDef.tier * 0.07) * pulse;
+        this.fxScratch[bBeam + 4] = 1.0;
+        this.fxScratch[bBeam + 5] = 0.22;
+        this.fxScratch[bBeam + 6] = 0.12;
+        this.fxScratch[bBeam + 7] = 0.82 * pulse;
+        this.fxScratch[bBeam + 8] = 0;
+        this.fxScratch[bBeam + 9] = Math.PI * 0.5;
+        this.fxScratch[bBeam + 10] = 2.0;
+        this.fxScratch[bBeam + 11] = 46.0;
+        fxCount++;
+
+        // Inner pulsing target ring
+        const bRing = fxCount * 12;
+        this.fxScratch[bRing + 0] = nt.x;
+        this.fxScratch[bRing + 1] = nt.y + 0.35;
+        this.fxScratch[bRing + 2] = nt.z;
+        this.fxScratch[bRing + 3] = 2.0 + tierDef.tier * 0.5 + 0.55 * Math.sin(time * 6.5);
+        this.fxScratch[bRing + 4] = 1.0;
+        this.fxScratch[bRing + 5] = 0.32;
+        this.fxScratch[bRing + 6] = 0.10;
+        this.fxScratch[bRing + 7] = 0.92;
+        this.fxScratch[bRing + 8] = 0;
+        this.fxScratch[bRing + 9] = Math.PI * 0.5;
+        this.fxScratch[bRing + 10] = 1.0;
+        this.fxScratch[bRing + 11] = 0;
+        fxCount++;
+
+        // Outer crater-radius preview perimeter ring so player sees exact yield width!
+        const bOuter = fxCount * 12;
+        this.fxScratch[bOuter + 0] = nt.x;
+        this.fxScratch[bOuter + 1] = nt.y + 0.6;
+        this.fxScratch[bOuter + 2] = nt.z;
+        this.fxScratch[bOuter + 3] = tierDef.craterRadius;
+        this.fxScratch[bOuter + 4] = 1.0;
+        this.fxScratch[bOuter + 5] = tierDef.tier >= 3 ? 0.18 : 0.44;
+        this.fxScratch[bOuter + 6] = 0.08;
+        this.fxScratch[bOuter + 7] = 0.46 + 0.18 * pulse;
+        this.fxScratch[bOuter + 8] = 0;
+        this.fxScratch[bOuter + 9] = Math.PI * 0.5;
+        this.fxScratch[bOuter + 10] = 1.0;
+        this.fxScratch[bOuter + 11] = 0;
+        fxCount++;
+
+        // Bright center ground beacon orb
+        const bOrb = fxCount * 12;
+        this.fxScratch[bOrb + 0] = nt.x;
+        this.fxScratch[bOrb + 1] = nt.y + 0.55;
+        this.fxScratch[bOrb + 2] = nt.z;
+        this.fxScratch[bOrb + 3] = (0.48 + tierDef.tier * 0.12) * pulse;
+        this.fxScratch[bOrb + 4] = 1.0;
+        this.fxScratch[bOrb + 5] = 0.72;
+        this.fxScratch[bOrb + 6] = 0.24;
+        this.fxScratch[bOrb + 7] = 0.98;
+        this.fxScratch[bOrb + 8] = 0;
+        this.fxScratch[bOrb + 9] = 0;
+        this.fxScratch[bOrb + 10] = 0;
+        this.fxScratch[bOrb + 11] = 0;
+        fxCount++;
+      }
+
+      // Falling Orbital Nuke Warhead descending from high sky (scaled by yield tier)
+      if (combat.nukeDrop && fxCount + 2 <= MAX_FX_INSTANCES) {
+        const nd = combat.nukeDrop;
+        const wScale = 0.75 + nd.tierIdx * 0.35;
+        // Warhead fuselage cylinder
+        const bBody = fxCount * 12;
+        this.fxScratch[bBody + 0] = nd.x;
+        this.fxScratch[bBody + 1] = nd.y + 1.6 * wScale;
+        this.fxScratch[bBody + 2] = nd.z;
+        this.fxScratch[bBody + 3] = 0.72 * wScale;
+        this.fxScratch[bBody + 4] = 0.26;
+        this.fxScratch[bBody + 5] = 0.28;
+        this.fxScratch[bBody + 6] = 0.34;
+        this.fxScratch[bBody + 7] = 0.99;
+        this.fxScratch[bBody + 8] = 0;
+        this.fxScratch[bBody + 9] = Math.PI * 0.5;
+        this.fxScratch[bBody + 10] = 2.0;
+        this.fxScratch[bBody + 11] = 2.6 * wScale;
+        fxCount++;
+
+        // Blazing plasma nose cone
+        const bNose = fxCount * 12;
+        this.fxScratch[bNose + 0] = nd.x;
+        this.fxScratch[bNose + 1] = nd.y - 0.6 * wScale;
+        this.fxScratch[bNose + 2] = nd.z;
+        this.fxScratch[bNose + 3] = 1.25 * wScale;
+        this.fxScratch[bNose + 4] = 1.0;
+        this.fxScratch[bNose + 5] = 0.52;
+        this.fxScratch[bNose + 6] = 0.14;
+        this.fxScratch[bNose + 7] = 0.98;
+        this.fxScratch[bNose + 8] = 0;
+        this.fxScratch[bNose + 9] = 0;
+        this.fxScratch[bNose + 10] = 0;
+        this.fxScratch[bNose + 11] = 0;
         fxCount++;
       }
 
@@ -2160,6 +2392,21 @@ export class WorldRenderer {
         tz = -0.44 + recoil * 0.12 - latchedPull;
         rx = recoil * 0.18;
         ry = 0.04;
+      } else if (activeWeapon === 'pickaxe') {
+        tx = 0.33 + swayX - swing * 0.14;
+        ty = -0.26 + swayY - swing * 0.16;
+        tz = -0.56 - swing * 0.10;
+        rx = -0.18 - swing * 1.25;
+        ry = 0.14 + swing * 0.28;
+        rz = 0.10 + swing * 0.18;
+      } else if (activeWeapon === 'nuke') {
+        const press = combat?.buttonPressAnim ?? 0;
+        tx = 0.24 + swayX;
+        ty = -0.22 + swayY - press * 0.035;
+        tz = -0.42 + press * 0.03;
+        rx = -0.45 - press * 0.22;
+        ry = -0.22;
+        rz = 0.06;
       } else if (activeWeapon === 'guitar') {
         const strum = combat?.strumAnim ?? 0;
         const neckTilt = Math.max(-0.22, Math.min(0.28, pitch * 0.25));

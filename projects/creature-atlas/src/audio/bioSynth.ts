@@ -756,6 +756,201 @@ class BioSynthEngine {
       osc.stop(t0 + 0.095);
     });
   }
+
+  playCrystalHit(pos?: [number, number, number]): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const spatial = pos ? this.createSpatialOut({ pos, refDistance: 5, maxDistance: 45, rolloffFactor: 1.1 }) : null;
+    if (pos && !spatial) return;
+    const dest = spatial ? spatial.dest : this.out;
+    const scale = spatial ? spatial.gainScale : 1;
+    const now = ctx.currentTime;
+
+    const base = 1150 + Math.random() * 480;
+    const ratios = [1, 1.52, 2.38];
+    for (let i = 0; i < ratios.length; i++) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(base * ratios[i], now);
+      osc.frequency.exponentialRampToValueAtTime(base * ratios[i] * 0.94, now + 0.14);
+      const amp = (i === 0 ? 0.14 : 0.07) * scale;
+      gain.gain.setValueAtTime(amp, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12 + i * 0.03);
+      osc.connect(gain).connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.18 + i * 0.03);
+    }
+  }
+
+  playCrystalShatter(pos?: [number, number, number]): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const spatial = pos ? this.createSpatialOut({ pos, refDistance: 6, maxDistance: 65, rolloffFactor: 1.0 }) : null;
+    if (pos && !spatial) return;
+    const dest = spatial ? spatial.dest : this.out;
+    const scale = spatial ? spatial.gainScale : 1;
+    const now = ctx.currentTime;
+
+    // Cascading crystalline glass-bell shards
+    const notes = [1760, 2349, 2793, 3520, 1975, 3135];
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + i * 0.022 + Math.random() * 0.015;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[i] * (0.94 + Math.random() * 0.12), t0);
+      osc.frequency.exponentialRampToValueAtTime(notes[i] * 0.88, t0 + 0.28);
+      gain.gain.setValueAtTime(0.095 * scale, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.30);
+      osc.connect(gain).connect(dest);
+      osc.start(t0);
+      osc.stop(t0 + 0.32);
+    }
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(3200, now);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.16 * scale, now);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+      src.connect(hp).connect(ng).connect(dest);
+      src.start(now);
+      src.stop(now + 0.24);
+    }
+  }
+
+  playNukeBeep(cancel = false): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const freqs = cancel ? [520, 320] : [740, 1180];
+    freqs.forEach((f, idx) => {
+      const t0 = now + idx * 0.06;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(f, t0);
+      gain.gain.setValueAtTime(0.075, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.07);
+      osc.connect(gain).connect(this.out);
+      osc.start(t0);
+      osc.stop(t0 + 0.08);
+    });
+  }
+
+  playNukeConfirm(): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const freqs = [880, 880, 1320];
+    freqs.forEach((f, idx) => {
+      const t0 = now + idx * 0.095;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(2200, t0);
+      osc.frequency.setValueAtTime(f, t0);
+      gain.gain.setValueAtTime(0.10, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.085);
+      osc.connect(lp).connect(gain).connect(this.out);
+      osc.start(t0);
+      osc.stop(t0 + 0.095);
+    });
+  }
+
+  playNukeWhistle(pos: [number, number, number], duration = 2.0): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const spatial = this.createSpatialOut({ pos, refDistance: 24, maxDistance: 240, rolloffFactor: 0.7 });
+    const dest = spatial ? spatial.dest : this.out;
+    const scale = spatial ? spatial.gainScale : 0.7;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1480, now);
+    osc.frequency.exponentialRampToValueAtTime(260, now + duration);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16 * scale, now + 0.35);
+    gain.gain.linearRampToValueAtTime(0.24 * scale, now + duration - 0.08);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain).connect(dest);
+    osc.start(now);
+    osc.stop(now + duration + 0.04);
+  }
+
+  playNukeExplosion(pos: [number, number, number], intensity = 1.0): void {
+    if (this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const spatial = this.createSpatialOut({ pos, refDistance: 36 * intensity, maxDistance: 320 * intensity, rolloffFactor: 0.55 });
+    const dest = spatial ? spatial.dest : this.out;
+    const scale = (spatial ? Math.max(0.35, spatial.gainScale) : 0.6) * Math.min(1.45, Math.max(0.75, intensity));
+    const tailScale = Math.min(1.85, Math.max(0.75, intensity));
+    const now = ctx.currentTime;
+
+    // Massive seismic sub-bass drop
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(115 / Math.sqrt(tailScale), now);
+    sub.frequency.exponentialRampToValueAtTime(18, now + 1.85 * tailScale);
+    subGain.gain.setValueAtTime(0.55 * scale, now);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.2 * tailScale);
+    sub.connect(subGain).connect(dest);
+    sub.start(now);
+    sub.stop(now + 2.3 * tailScale);
+
+    // Secondary low pressure thump
+    const mid = ctx.createOscillator();
+    const midGain = ctx.createGain();
+    mid.type = 'sawtooth';
+    const mlp = ctx.createBiquadFilter();
+    mlp.type = 'lowpass';
+    mlp.frequency.setValueAtTime(340, now);
+    mlp.frequency.exponentialRampToValueAtTime(42, now + 1.4 * tailScale);
+    mid.frequency.setValueAtTime(72, now);
+    mid.frequency.exponentialRampToValueAtTime(22, now + 1.5 * tailScale);
+    midGain.gain.setValueAtTime(0.28 * scale, now);
+    midGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.7 * tailScale);
+    mid.connect(mlp).connect(midGain).connect(dest);
+    mid.start(now);
+    mid.stop(now + 1.8 * tailScale);
+
+    // Long roaring shockwave crackle & thunder tail
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(3000, now);
+      lp.frequency.exponentialRampToValueAtTime(120, now + 2.6 * tailScale);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.48 * scale, now);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 2.8 * tailScale);
+      src.connect(lp).connect(ng).connect(dest);
+      src.start(now);
+      src.stop(now + 2.9 * tailScale);
+    }
+  }
 }
 
 export const bioSynth = new BioSynthEngine();
