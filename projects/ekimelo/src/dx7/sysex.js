@@ -359,24 +359,107 @@ export function buildUnpackedVoice({
 }
 
 /**
- * Clean-room built-in DX7 voices (no copyrighted ROM data) so the Mark I engine
- * works immediately out of the box before any .syx cartridge is loaded.
+ * Detect the optimal octave shift (-2..+1) so a DX7 patch plays at standard
+ * concert pitch on GM/XG-transcribed MIDI files (like JR-SH .mid archives).
+ * For example: Melodrama (transpose -12, sustaining OP1 at 4x) -> -1 oct;
+ * Fuyu (transpose +12, carriers at 2x) -> -2 oct; KinzkHarp (-12, 2x) -> 0 oct.
+ */
+const CARRIER_MASKS = [
+  0x28, 0x28, 0x24, 0x24, 0x2a, 0x2a, 0x28, 0x28,
+  0x28, 0x24, 0x24, 0x28, 0x28, 0x28, 0x28, 0x20,
+  0x20, 0x20, 0x26, 0x34, 0x36, 0x2e, 0x36, 0x3e,
+  0x3e, 0x34, 0x34, 0x29, 0x3a, 0x39, 0x3e, 0x3f,
+];
+
+export function detectPatchOctaveShift(patch) {
+  const alg = patch[134] & 0x1f;
+  const mask = CARRIER_MASKS[alg] ?? 0x20;
+  const transpose = patch[144] - 24;
+
+  let bestWeight = -1;
+  let dominantRatio = 1;
+
+  for (let op = 0; op < 6; op++) {
+    if (!(mask & (1 << op))) continue;
+    const off = op * 21;
+    const isFixed = patch[off + 17] !== 0;
+    const ol = patch[off + 16];
+    if (isFixed || ol < 40) continue;
+
+    const l1 = patch[off + 4];
+    const l2 = patch[off + 5];
+    const l3 = patch[off + 6];
+    const coarse = patch[off + 18];
+    const fine = patch[off + 19];
+    const ratio = (coarse === 0 ? 0.5 : coarse) * (1 + fine / 100);
+    // Weight sustaining carriers more strongly than brief attack transients
+    const weight = ol * (0.4 + (l1 * 0.2 + l2 * 0.5 + l3 * 0.3) / 100);
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      dominantRatio = ratio;
+    }
+  }
+
+  if (bestWeight < 0 || dominantRatio <= 0) return 0;
+  const effectiveSt = transpose + 12 * Math.log2(dominantRatio);
+  const octShift = -Math.round(effectiveSt / 12);
+  return Math.max(-2, Math.min(1, octShift)) || 0;
+}
+
+/**
+ * Clean-room built-in DX7 voices (no copyrighted ROM data), concert-tuned to
+ * 1x MIDI pitch so JR-SH melodies play authentically out of the box with zero setup.
  */
 export const BUILTIN_DX7_VOICES = {
-  'station-chime': buildUnpackedVoice({
-    name: 'EKI CHIME ',
+  // Shimmering Algorithm 2 bell chime (JR-SH1, JR-SH2, JR-SH5, JR-SH8)
+  'sh-melodrama': buildUnpackedVoice({
+    name: 'SH BELL   ',
     algorithm: 2,
-    feedback: 6,
+    feedback: 7,
     oscSync: 1,
+    transpose: -24, // Concert-tuned: OP1 (4x -> 1x) + OP3 (2x -> 0.5x warm bell body)
     ops: [
-      { op: 6, ol: 76, fixed: true, coarse: 0, fine: 58, detune: 0, r: [95, 72, 12, 32], l: [99, 90, 0, 0], kvs: 0 },
-      { op: 5, ol: 82, coarse: 12, fine: 0, detune: -5, r: [84, 28, 12, 28], l: [99, 88, 0, 0], kvs: 2, rs: 2 },
-      { op: 4, ol: 74, coarse: 6, fine: 0, detune: -5, r: [86, 26, 12, 30], l: [98, 96, 34, 0], kvs: 3, rs: 2 },
-      { op: 3, ol: 99, coarse: 2, fine: 0, detune: -5, r: [99, 42, 12, 42], l: [99, 28, 0, 0], kvs: 2, rs: 1 },
-      { op: 2, ol: 79, coarse: 4, fine: 0, detune: 5, r: [99, 46, 12, 16], l: [99, 80, 56, 0], kvs: 2, rs: 2 },
-      { op: 1, ol: 99, coarse: 4, fine: 0, detune: 5, r: [99, 34, 14, 44], l: [98, 74, 0, 0], kvs: 3, rs: 1 },
+      { op: 6, ol: 79, fixed: true, coarse: 0, fine: 64, detune: 0, r: [96, 74, 10, 31], l: [99, 91, 0, 0], kvs: 0 },
+      { op: 5, ol: 85, coarse: 12, fine: 0, detune: -6, r: [82, 26, 10, 27], l: [99, 90, 0, 0], kvs: 2 },
+      { op: 4, ol: 75, coarse: 6, fine: 0, detune: -6, r: [84, 24, 10, 29], l: [98, 97, 36, 0], kvs: 3 },
+      { op: 3, ol: 99, coarse: 2, fine: 0, detune: -6, r: [99, 40, 10, 40], l: [99, 28, 0, 0], kvs: 2 },
+      { op: 2, ol: 80, coarse: 4, fine: 0, detune: 6, r: [99, 48, 10, 14], l: [99, 80, 58, 0], kvs: 2 },
+      { op: 1, ol: 99, coarse: 4, fine: 0, detune: 6, r: [99, 32, 12, 42], l: [98, 75, 0, 0], kvs: 3 },
     ],
   }),
+  // Plucked metallic Algorithm 3 koto/harp (JR-SH3, JR-SH3-3 Tokyo, JR-SH7-3)
+  'sh-kinzkharp': buildUnpackedVoice({
+    name: 'SH HARP   ',
+    algorithm: 3,
+    feedback: 7,
+    oscSync: 1,
+    transpose: -12, // OP4 (2x) + OP1 (2x) -> exact 1x concert pitch
+    ops: [
+      { op: 6, ol: 97, coarse: 14, fine: 0, detune: 1, r: [95, 48, 28, 24], l: [92, 76, 0, 0], kvs: 3 },
+      { op: 5, ol: 74, coarse: 6, fine: 0, detune: 4, r: [95, 35, 23, 28], l: [99, 70, 0, 0], kvs: 2 },
+      { op: 4, ol: 99, coarse: 2, fine: 0, detune: -6, r: [62, 99, 23, 39], l: [68, 99, 0, 0], kvs: 2 },
+      { op: 3, ol: 90, coarse: 16, fine: 0, detune: -5, r: [95, 48, 28, 24], l: [93, 78, 0, 0], kvs: 2 },
+      { op: 2, ol: 72, coarse: 6, fine: 0, detune: -2, r: [95, 35, 23, 28], l: [99, 70, 0, 0], kvs: 1 },
+      { op: 1, ol: 95, coarse: 2, fine: 0, detune: 0, r: [99, 99, 23, 39], l: [99, 99, 0, 0], kvs: 2 },
+    ],
+  }),
+  // Crystalline Algorithm 15 metallic bell (Fuyu-style sparkle)
+  'sh-fuyu': buildUnpackedVoice({
+    name: 'SH CRYSTAL',
+    algorithm: 15,
+    feedback: 7,
+    oscSync: 0,
+    transpose: -12, // OP3 (2x) + OP1 (2x) -> exact 1x concert pitch
+    ops: [
+      { op: 6, ol: 71, coarse: 7, fine: 0, detune: -6, r: [99, 36, 10, 18], l: [99, 98, 94, 0], kvs: 1 },
+      { op: 5, ol: 77, fixed: true, coarse: 0, fine: 70, detune: -5, r: [99, 36, 10, 14], l: [99, 98, 94, 0], kvs: 0 },
+      { op: 4, ol: 73, fixed: true, coarse: 0, fine: 54, detune: 6, r: [99, 36, 10, 10], l: [99, 98, 98, 0], kvs: 0 },
+      { op: 3, ol: 97, coarse: 2, fine: 0, detune: 6, r: [99, 26, 8, 41], l: [99, 0, 0, 0], kvs: 1 },
+      { op: 2, ol: 66, coarse: 7, fine: 2, detune: -6, r: [99, 36, 10, 22], l: [99, 0, 0, 0], kvs: 1 },
+      { op: 1, ol: 97, coarse: 2, fine: 0, detune: 0, r: [99, 44, 10, 48], l: [99, 0, 0, 0], kvs: 1 },
+    ],
+  }),
+  // Warm 1989 DX7 tine electric piano
   'fm-tine-ep': buildUnpackedVoice({
     name: 'FM TINE EP',
     algorithm: 5,

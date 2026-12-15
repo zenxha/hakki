@@ -142,7 +142,8 @@ export const MELODIES_LIST = [
     source: SOURCE_SHTR,
     era: '1993–2025',
     category: 'gokan',
-    defaultSynth: 'dx7-bell',
+    defaultSynth: 'dx7-mki',
+    defaultDx7Voice: 'sh-melodrama',
     description: 'Hiroshi Shiozuka’s iconic JR-SH1 standard version, heard across Tokyo and central commuter lines.',
   },
   {
@@ -156,7 +157,8 @@ export const MELODIES_LIST = [
     source: SOURCE_SHTR,
     era: '1993–2025',
     category: 'gokan',
-    defaultSynth: 'dx7-bell',
+    defaultSynth: 'dx7-mki',
+    defaultDx7Voice: 'sh-melodrama',
     description: 'Alternate pitch/timbre version of JR-SH1 famously used at Tokyo Station.',
   },
   {
@@ -170,7 +172,8 @@ export const MELODIES_LIST = [
     source: SOURCE_SHTR,
     era: '1993–2025',
     category: 'gokan',
-    defaultSynth: 'dx7-bell',
+    defaultSynth: 'dx7-mki',
+    defaultDx7Voice: 'sh-melodrama',
     description: 'Signature JR-SH2 chime with its memorable closing chord, heard at Yurakucho, Gotanda, and Tokyo Sobu Underground.',
   },
   {
@@ -184,7 +187,8 @@ export const MELODIES_LIST = [
     source: SOURCE_SHTR,
     era: '1993–2025',
     category: 'gokan',
-    defaultSynth: 'dx7-bell',
+    defaultSynth: 'dx7-mki',
+    defaultDx7Voice: 'sh-kinzkharp',
     description: 'Driving JR-SH3 standard version whose rapid closing motif nods to the old departure bell.',
   },
   {
@@ -198,7 +202,8 @@ export const MELODIES_LIST = [
     source: SOURCE_SHTR,
     era: '1993–2025',
     category: 'gokan',
-    defaultSynth: 'dx7-bell',
+    defaultSynth: 'dx7-mki',
+    defaultDx7Voice: 'sh-kinzkharp',
     description: 'Tokyo Station’s iconic Yamanote Track 4–5 timbre/pitch variant of JR-SH3.',
   },
   {
@@ -212,7 +217,8 @@ export const MELODIES_LIST = [
     source: SOURCE_SHTR,
     era: '1993–2025',
     category: 'gokan',
-    defaultSynth: 'dx7-bell',
+    defaultSynth: 'dx7-mki',
+    defaultDx7Voice: 'sh-melodrama',
     description: 'Upbeat JR-SH5 chime with a key modulation and crisp final chord to prompt boarding.',
   },
   {
@@ -226,7 +232,8 @@ export const MELODIES_LIST = [
     source: SOURCE_SHTR,
     era: '1993–2025',
     category: 'gokan',
-    defaultSynth: 'dx7-bell',
+    defaultSynth: 'dx7-mki',
+    defaultDx7Voice: 'sh-kinzkharp',
     description: 'Distinctive syncopated JR-SH7 chime famously heard on Ochanomizu’s riverside Chuo platforms.',
   },
   {
@@ -240,7 +247,8 @@ export const MELODIES_LIST = [
     source: SOURCE_SHTR,
     era: '1993–2025',
     category: 'gokan',
-    defaultSynth: 'dx7-bell',
+    defaultSynth: 'dx7-mki',
+    defaultDx7Voice: 'sh-melodrama',
     description: 'Clean, instantly recognizable Chuo Line staple heard at Yotsuya, Kanda, and west-central stops.',
   },
 

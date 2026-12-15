@@ -246,6 +246,10 @@ export class EkiMeloSynth {
     this.dx7OctaveShift = Math.max(-2, Math.min(2, Math.round(octaves || 0)));
   }
 
+  setDx7OctaveShift(octaves) {
+    this.dx7OctaveShift = Math.max(-2, Math.min(2, Math.round(octaves || 0)));
+  }
+
   applyDx7Tremolo(depth) {
     if (!this.ctx || !this.dx7TremGain || !this.dx7TremDepth) return;
     const now = this.ctx.currentTime;

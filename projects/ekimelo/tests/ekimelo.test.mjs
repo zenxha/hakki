@@ -12,6 +12,7 @@ import {
   parseSysexCartridge,
   sysexChecksum,
   describeVoice,
+  detectPatchOctaveShift,
   buildUnpackedVoice,
   BUILTIN_DX7_VOICES,
   BULK_SYSEX_SIZE,
@@ -168,6 +169,13 @@ test('DX7 SysEx parser unpacks 32-voice bulk dumps, verifies checksums, and desc
   assert.equal(info.ops[5].op, 1);
   assert.equal(info.ops[5].coarse, 4);
   assert.equal(info.ops[5].level, 99);
+
+  // Auto-octave detects -1 oct for Melodrama-style patches (transpose -12, sustaining 4x carrier -> +12 st)
+  assert.equal(detectPatchOctaveShift(cart.voices[25].data), -1);
+  // Built-in clean-room JR-SH voices are already concert-tuned (0 oct shift)
+  for (const [id, voice] of Object.entries(BUILTIN_DX7_VOICES)) {
+    assert.equal(detectPatchOctaveShift(voice), 0, `Built-in voice ${id} should be concert-tuned`);
+  }
 });
 
 test('DX7 Mark I & Modern engines render accurate A4 tuning, match closely, and handle all 32 algorithms', () => {
@@ -188,8 +196,8 @@ test('DX7 Mark I & Modern engines render accurate A4 tuning, match closely, and 
   }
   assert.ok(Math.abs(zc / 0.25 - 440) <= 4, `Expected ~440 Hz, got ${zc / 0.25}`);
 
-  // Mark I vs Modern correlation on built-in station chime
-  const patch = BUILTIN_DX7_VOICES['station-chime'];
+  // Mark I vs Modern correlation on built-in JR-SH voice
+  const patch = BUILTIN_DX7_VOICES['sh-melodrama'];
   const notes = [{ midi: 72, startSec: 0, durationSec: 0.35, velocity: 100 }];
   const mk1 = renderNotesOffline(notes, patch, { sampleRate: 44100, engineMode: 'mark1', tailSec: 0.25 });
   const mod = renderNotesOffline(notes, patch, { sampleRate: 44100, engineMode: 'modern', tailSec: 0.25 });

@@ -8,6 +8,7 @@ import { EkiMeloSynth, SYNTH_PRESETS, SYNTH_PRESETS_BY_ID } from './synth.js';
 import {
   parseSysexCartridge,
   describeVoice,
+  detectPatchOctaveShift,
   BUILTIN_DX7_VOICES,
 } from './dx7/sysex.js';
 import { encodeMidi, decodeMidi } from './midi.js';
@@ -49,23 +50,28 @@ const synth = new EkiMeloSynth();
 const DX7_STORAGE_KEY = 'ekimelo.dx7.v1';
 
 const BUILTIN_DX7_LIST = [
-  { index: 0, name: 'EKI CHIME', data: BUILTIN_DX7_VOICES['station-chime'] },
-  { index: 1, name: 'FM TINE EP', data: BUILTIN_DX7_VOICES['fm-tine-ep'] },
+  { id: 'sh-melodrama', index: 0, name: 'SH BELL', data: BUILTIN_DX7_VOICES['sh-melodrama'] },
+  { id: 'sh-kinzkharp', index: 1, name: 'SH HARP', data: BUILTIN_DX7_VOICES['sh-kinzkharp'] },
+  { id: 'sh-fuyu', index: 2, name: 'SH CRYSTAL', data: BUILTIN_DX7_VOICES['sh-fuyu'] },
+  { id: 'fm-tine-ep', index: 3, name: 'FM TINE EP', data: BUILTIN_DX7_VOICES['fm-tine-ep'] },
 ];
+
+const BUILTIN_DX7_INDEX_BY_ID = Object.fromEntries(BUILTIN_DX7_LIST.map((v, i) => [v.id, i]));
 
 const state = {
   eraId: '1998',
   stationId: 'tokyo',
   activeHistoryIndex: 0,
   melody: MELODIES_BY_ID['jr-sh3-tokyo'],
-  defaultSynthId: 'dx7-bell',
+  defaultSynthId: 'dx7-mki',
   defaultPitchShift: 0,
   defaultTremoloDepth: 0.0,
   loadedData: null,
   customMidi: null,
-  synthId: 'dx7-bell',
+  synthId: 'dx7-mki',
   dx7Cart: null, // { fileName, voices, rawBase64 }
-  dx7VoiceIndex: 0,
+  dx7VoiceIndex: 1,
+  dx7OctaveShift: 0,
   dx7EngineMode: 'mark1',
   dx7LockActive: false,
   pitchShift: 0,
@@ -132,6 +138,9 @@ const syxFileInput = document.getElementById('syx-file-input');
 const dockSyxBtn = document.getElementById('dock-syx-btn');
 const dx7CartRow = document.getElementById('dx7-cart-row');
 const dx7VoiceSelectEl = document.getElementById('dx7-voice-select');
+const dx7OctDownBtn = document.getElementById('dx7-oct-down');
+const dx7OctUpBtn = document.getElementById('dx7-oct-up');
+const dx7OctValEl = document.getElementById('dx7-oct-val');
 const dx7VoiceMetaEl = document.getElementById('dx7-voice-meta');
 const dx7ModeBtn = document.getElementById('dx7-mode-btn');
 const dx7ClearBtn = document.getElementById('dx7-clear-btn');
@@ -320,6 +329,14 @@ async function activateMelody(mel, synthId, pitchShift, autoPlay, onFinished = n
   state.speedRatio = 1.0;
   state.tremoloDepth = keepDx7 ? 0.0 : resolvedTremolo;
 
+  // Auto-select the melody's matched built-in DX7 Mark I voice when no custom .syx is loaded
+  if (!state.dx7Cart && state.synthId === 'dx7-mki') {
+    const mappedIdx = BUILTIN_DX7_INDEX_BY_ID[mel.defaultDx7Voice] ?? 0;
+    state.dx7VoiceIndex = mappedIdx;
+    state.dx7OctaveShift = 0;
+    applyActiveDx7Voice();
+  }
+
   syncControlsUI();
   renderHistoryList();
   renderCatalog();
@@ -427,6 +444,7 @@ function saveDx7State() {
         fileName: state.dx7Cart.fileName,
         rawBase64: state.dx7Cart.rawBase64,
         voiceIndex: state.dx7VoiceIndex,
+        octaveShift: state.dx7OctaveShift,
         engineMode: state.dx7EngineMode,
       })
     );
@@ -449,6 +467,10 @@ function restoreDx7State() {
       rawBase64: saved.rawBase64,
     };
     state.dx7VoiceIndex = Math.max(0, Math.min(parsed.voices.length - 1, saved.voiceIndex ?? 0));
+    state.dx7OctaveShift =
+      typeof saved.octaveShift === 'number'
+        ? Math.max(-2, Math.min(1, Math.round(saved.octaveShift)))
+        : detectPatchOctaveShift(parsed.voices[state.dx7VoiceIndex].data);
     state.dx7EngineMode = saved.engineMode === 'modern' ? 'modern' : 'mark1';
     state.dx7LockActive = true;
     applyActiveDx7Voice();
@@ -461,6 +483,7 @@ function applyActiveDx7Voice() {
   const voice = getActiveDx7Voice();
   if (!voice) return;
   synth.setDx7EngineMode(state.dx7EngineMode);
+  synth.setDx7OctaveShift(state.dx7OctaveShift);
   synth.setDx7Patch(voice.data);
 }
 
@@ -492,6 +515,11 @@ function renderDx7UI() {
     const srcLabel = state.dx7Cart ? state.dx7Cart.fileName : 'built-in';
     dx7VoiceMetaEl.textContent = `alg ${info.algorithm} · fb ${info.feedback} · ${srcLabel}`;
   }
+
+  dx7OctValEl.textContent =
+    state.dx7OctaveShift === 0
+      ? '0'
+      : `${state.dx7OctaveShift > 0 ? '+' : ''}${state.dx7OctaveShift}`;
 
   dx7ModeBtn.textContent = state.dx7EngineMode === 'modern' ? 'modern' : 'mark i';
   dx7ModeBtn.classList.toggle('active', state.dx7EngineMode === 'mark1');
@@ -526,6 +554,7 @@ async function handleSyxFile(file) {
       rawBase64: bytesToBase64(bytes),
     };
     state.dx7VoiceIndex = initialIdx;
+    state.dx7OctaveShift = detectPatchOctaveShift(parsed.voices[initialIdx].data);
     state.dx7LockActive = true;
     state.synthId = 'dx7-mki';
     state.tremoloDepth = 0.0;
@@ -542,7 +571,8 @@ async function handleSyxFile(file) {
 
 function clearDx7Cartridge() {
   state.dx7Cart = null;
-  state.dx7VoiceIndex = 0;
+  state.dx7VoiceIndex = BUILTIN_DX7_INDEX_BY_ID[state.melody?.defaultDx7Voice] ?? 0;
+  state.dx7OctaveShift = 0;
   state.dx7LockActive = false;
   saveDx7State();
   applyActiveDx7Voice();
@@ -915,12 +945,30 @@ synthSelectEl.addEventListener('change', () => {
 
 dx7VoiceSelectEl.addEventListener('change', () => {
   state.dx7VoiceIndex = parseInt(dx7VoiceSelectEl.value, 10) || 0;
+  const active = getActiveDx7Voice();
+  state.dx7OctaveShift = active ? detectPatchOctaveShift(active.data) : 0;
   state.synthId = 'dx7-mki';
   state.dx7LockActive = true;
   applyActiveDx7Voice();
   saveDx7State();
   syncControlsUI();
   startPlayback();
+});
+
+dx7OctDownBtn.addEventListener('click', () => {
+  state.dx7OctaveShift = Math.max(-2, state.dx7OctaveShift - 1);
+  applyActiveDx7Voice();
+  saveDx7State();
+  syncControlsUI();
+  if (synth.isPlaying) startPlayback();
+});
+
+dx7OctUpBtn.addEventListener('click', () => {
+  state.dx7OctaveShift = Math.min(1, state.dx7OctaveShift + 1);
+  applyActiveDx7Voice();
+  saveDx7State();
+  syncControlsUI();
+  if (synth.isPlaying) startPlayback();
 });
 
 dx7ModeBtn.addEventListener('click', () => {
