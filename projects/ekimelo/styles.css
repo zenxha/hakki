@@ -1033,6 +1033,39 @@ html, body {
   text-align: left;
 }
 
+.dx7-cart-row {
+  display: flex;
+  align-items: center;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+}
+
+.dx7-cart-row.hidden {
+  display: none;
+}
+
+.dx7-meta {
+  flex: 1;
+  min-width: 140px;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dx7-dock-btn {
+  margin-left: auto;
+  font-size: 11px;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sfx-toggles {
   display: flex;
   align-items: center;
