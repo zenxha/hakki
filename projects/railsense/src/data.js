@@ -89,6 +89,9 @@ export function parseDataset({
     ? shapesDoc.railways.map((segList) => segList.map((enc) => (enc ? decodePolyline(enc) : null)))
     : null;
 
+  const outRoutes = toU16(outRoutesBuf);
+  const outRoutesIdx = toU32(outRoutesIdxBuf);
+
   return {
     nStations,
     nCandidates,
@@ -99,11 +102,54 @@ export function parseDataset({
     meta: metaDoc || null,
     outMin: toU16(outMinBuf),
     outXfer: toU8(outXferBuf),
-    outRoutes: toU16(outRoutesBuf),
-    outRoutesIdx: toU32(outRoutesIdxBuf),
+    outRoutes,
+    outRoutesIdx,
     homeMin: homeMinBuf ? toU16(homeMinBuf) : null,
     homeXfer: homeXferBuf ? toU8(homeXferBuf) : null,
+    walkLinks: buildWalkLinks(nStations, nCandidates, outRoutes, outRoutesIdx),
   };
+}
+
+/**
+ * Derive the walking-transfer graph between differently-named stations
+ * (e.g. 馬喰横山 ↔ 馬喰町) from the walk hops already encoded in `out_routes.u16`.
+ * Links are undirected. Returns, for each station index, a sorted array of linked station indices.
+ */
+export function buildWalkLinks(nStations, nCandidates, outRoutes, outRoutesIdx) {
+  const sets = new Map();
+  const link = (a, b) => {
+    if (a === b) return;
+    if (!sets.has(a)) sets.set(a, new Set());
+    if (!sets.has(b)) sets.set(b, new Set());
+    sets.get(a).add(b);
+    sets.get(b).add(a);
+  };
+
+  for (let c = 0; c < nCandidates; c++) {
+    let pos = outRoutesIdx[c];
+    const end = outRoutesIdx[c + 1];
+    for (let origin = 0; origin < nStations && pos < end; origin++) {
+      const count = outRoutes[pos++];
+      let prev = origin;
+      for (let h = 0; h < count; h++) {
+        const word = outRoutes[pos++];
+        if (word & WALK_FLAG) {
+          const boarding = outRoutes[pos++];
+          link(prev, boarding);
+        }
+        prev = outRoutes[pos++];
+      }
+    }
+  }
+
+  const links = Array.from({ length: nStations }, () => []);
+  for (const [station, set] of sets) links[station] = [...set].sort((a, b) => a - b);
+  return links;
+}
+
+/** Whether stations `a` and `b` are linked by a walking transfer. */
+export function areWalkLinked(ds, a, b) {
+  return ds.walkLinks?.[a]?.includes(b) ?? false;
 }
 
 /**

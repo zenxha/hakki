@@ -5,7 +5,7 @@
 import { loadDataset } from './data.js';
 import {
   generateRound,
-  getLinesFromStation,
+  getBoardingOptions,
   getStopsOnLine,
   gradeRoute,
   matchesStationQuery,
@@ -56,6 +56,7 @@ const state = {
   round: null,
   legs: [],
   selectedRailway: null,
+  selectedFrom: null, // boarding station for selectedRailway (differs from currentStation() on a walk)
   filterQuery: '',
   result: null, // null | gradeRoute result | { skipped: true, optimalHops, optimalMinutes, optimalTransfers }
   error: '',
@@ -104,6 +105,7 @@ function nextRound() {
   state.roundIndex += 1;
   state.legs = [];
   state.selectedRailway = null;
+  state.selectedFrom = null;
   state.filterQuery = '';
   state.result = null;
   state.error = '';
@@ -112,8 +114,9 @@ function nextRound() {
   state.map.fitStations([state.round.origin, state.round.dest]);
 }
 
-function selectRailway(railwayIdx) {
+function selectRailway(railwayIdx, from = currentStation()) {
   state.selectedRailway = railwayIdx;
+  state.selectedFrom = from;
   state.filterQuery = '';
   state.error = '';
   renderAll();
@@ -122,16 +125,19 @@ function selectRailway(railwayIdx) {
 }
 
 function selectStop(stopIdx) {
-  const from = currentStation();
-  if (from === null || state.selectedRailway === null) return;
+  const cur = currentStation();
+  if (cur === null || state.selectedRailway === null) return;
+  const from = state.selectedFrom ?? cur;
   if (stopIdx === from) return;
 
   state.legs.push({
     railway: state.selectedRailway,
     from,
     to: stopIdx,
+    walk: from !== cur,
   });
   state.selectedRailway = null;
+  state.selectedFrom = null;
   state.filterQuery = '';
   state.error = '';
   renderAll();
@@ -140,6 +146,7 @@ function selectStop(stopIdx) {
 function undoLastLeg() {
   if (state.selectedRailway !== null) {
     state.selectedRailway = null;
+    state.selectedFrom = null;
     state.filterQuery = '';
   } else if (state.legs.length > 0) {
     state.legs.pop();
@@ -185,6 +192,7 @@ function revealAnswer() {
     optimalHops: opt.hops,
   };
   state.selectedRailway = null;
+  state.selectedFrom = null;
   state.error = '';
   state.history.push({
     origin: state.round.origin,
@@ -211,8 +219,9 @@ function renderMap() {
 
   let selectableStops = null;
   if (!revealed && state.selectedRailway !== null) {
-    const cur = currentStation();
-    selectableStops = getStopsOnLine(state.ds, state.selectedRailway, cur).map((x) => x.station.i);
+    selectableStops = getStopsOnLine(state.ds, state.selectedRailway, state.selectedFrom).map(
+      (x) => x.station.i
+    );
   }
 
   state.map.render({
@@ -220,6 +229,7 @@ function renderMap() {
     dest: state.round.dest,
     revealed,
     activeRailway: !revealed ? state.selectedRailway : null,
+    boardingStation: !revealed ? state.selectedFrom : null,
     selectableStops,
     playerLegs: state.legs,
     optimalHops: revealed ? state.round.optimal.hops : [],
@@ -372,41 +382,57 @@ function renderSheet() {
   let pickerHtml = '';
   if (!arrived) {
     if (state.selectedRailway === null) {
-      const lines = getLinesFromStation(state.ds, cur);
-      const q = state.filterQuery.trim().toLowerCase();
-      const filteredLines = q
-        ? lines.filter(
-            (l) => l.ja.toLowerCase().includes(q) || l.en.toLowerCase().includes(q)
+      const options = getBoardingOptions(state.ds, cur);
+      const q = state.filterQuery.trim();
+      const filtered = q
+        ? options.filter(
+            ({ rail, from, walk }) =>
+              rail.ja.toLowerCase().includes(q.toLowerCase()) ||
+              rail.en.toLowerCase().includes(q.toLowerCase()) ||
+              (walk && matchesStationQuery(state.ds.stations[from], q))
           )
-        : lines;
+        : options;
+
+      // Walk options come after the station's own lines, grouped under one header per linked station
+      let lastFrom = cur;
+      const optionsHtml = filtered
+        .map(({ rail, from, walk, walkMin }) => {
+          let header = '';
+          if (walk && from !== lastFrom) {
+            const fromSt = state.ds.stations[from];
+            header = `<div class="option-group jp">walk → ${esc(fromSt.ja)} · ${walkMin} min</div>`;
+          }
+          lastFrom = from;
+          return `${header}
+            <button type="button" class="option-btn" data-railway="${rail.i}" data-from="${from}">
+              <span class="leg-bar" style="background:${esc(rail.color || '#888')}"></span>
+              <span class="option-main">
+                <span class="option-ja">${esc(rail.ja)}</span>
+                <span class="option-en">${esc(rail.en)}</span>
+              </span>
+            </button>
+          `;
+        })
+        .join('');
 
       pickerHtml = `
         <div class="picker">
           <div class="picker-head">
             <span class="jp">From ${esc(curSt.ja)}</span>
-            <span>${lines.length} ${lines.length === 1 ? 'line' : 'lines'}</span>
+            <span>${options.length} ${options.length === 1 ? 'line' : 'lines'}</span>
           </div>
-          ${lines.length > 6 ? `<input class="filter-input" type="text" placeholder="Filter line…" value="${esc(state.filterQuery)}" data-filter="line" />` : ''}
-          <div class="option-list">
-            ${filteredLines
-              .map(
-                (rail) => `
-                  <button type="button" class="option-btn" data-railway="${rail.i}">
-                    <span class="leg-bar" style="background:${esc(rail.color || '#888')}"></span>
-                    <span class="option-main">
-                      <span class="option-ja">${esc(rail.ja)}</span>
-                      <span class="option-en">${esc(rail.en)}</span>
-                    </span>
-                  </button>
-                `
-              )
-              .join('')}
-          </div>
+          ${options.length > 6 ? `<input class="filter-input" type="text" placeholder="Filter line or station…" value="${esc(state.filterQuery)}" data-filter="line" />` : ''}
+          <div class="option-list">${optionsHtml}</div>
         </div>
       `;
     } else {
       const rail = state.ds.railways[state.selectedRailway];
-      const stops = getStopsOnLine(state.ds, state.selectedRailway, cur);
+      const boarding = state.selectedFrom ?? cur;
+      const walkNote =
+        boarding !== cur
+          ? `<span class="hop-note">walk → ${esc(state.ds.stations[boarding].ja)}</span>`
+          : '';
+      const stops = getStopsOnLine(state.ds, state.selectedRailway, boarding);
       const filtered = stops
         .filter(({ station }) => matchesStationQuery(station, state.filterQuery))
         .sort((a, b) => {
@@ -419,7 +445,7 @@ function renderSheet() {
       pickerHtml = `
         <div class="picker">
           <div class="picker-head">
-            <span class="jp">${esc(rail.ja)}</span>
+            <span class="jp">${esc(rail.ja)}${walkNote}</span>
             <button type="button" class="picker-back" data-action="back-line">← lines</button>
           </div>
           <input class="filter-input" type="text" placeholder="Get off at… (日本語 / English)" value="${esc(state.filterQuery)}" data-filter="stop" />
@@ -471,13 +497,14 @@ sheetEl.addEventListener('click', (e) => {
   if (!btn) return;
 
   if (btn.dataset.railway !== undefined) {
-    selectRailway(Number(btn.dataset.railway));
+    selectRailway(Number(btn.dataset.railway), Number(btn.dataset.from));
   } else if (btn.dataset.stop !== undefined) {
     selectStop(Number(btn.dataset.stop));
   } else if (btn.dataset.action === 'undo') {
     undoLastLeg();
   } else if (btn.dataset.action === 'back-line') {
     state.selectedRailway = null;
+    state.selectedFrom = null;
     state.filterQuery = '';
     renderAll();
   } else if (btn.dataset.action === 'check') {
@@ -508,6 +535,7 @@ sheetEl.addEventListener('input', (e) => {
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !state.result && state.selectedRailway !== null) {
     state.selectedRailway = null;
+    state.selectedFrom = null;
     state.filterQuery = '';
     renderAll();
   } else if (e.key === 'Enter') {
