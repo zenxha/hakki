@@ -496,6 +496,14 @@ button {
   background: var(--hover);
 }
 
+/* Header above the lines reachable by a walking transfer */
+.option-group {
+  padding: 8px 6px 4px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px dotted var(--rule);
+}
+
 .option-main {
   flex: 1;
   min-width: 0;

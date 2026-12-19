@@ -1,6 +1,6 @@
 /**
- * Full-viewport N02-25 Tokyo rail SVG map with pan/zoom, Blind vs Map modes,
- * clickable stations, and dual-route reveal (player vs optimal).
+ * Full-viewport N02-25 Tokyo rail SVG map with pan/zoom, clickable stations,
+ * walk-transfer connectors, and dual-route reveal (player vs optimal).
  */
 
 import { getLegGeometry } from './data.js';
@@ -234,6 +234,7 @@ export class RailMap {
     dest,
     revealed = false,
     activeRailway = null,
+    boardingStation = null,
     selectableStops = null,
     playerLegs = [],
     optimalHops = [],
@@ -248,6 +249,8 @@ export class RailMap {
 
     // Compute labeled pin set: always Origin & Destination, plus player/optimal transfers
     const labeled = new Set([origin, dest]);
+    // While picking a stop after a walk, label the station the player walked to
+    if (!revealed && boardingStation !== null) labeled.add(boardingStation);
     for (const leg of playerLegs) {
       labeled.add(leg.from);
       labeled.add(leg.to);
@@ -263,7 +266,7 @@ export class RailMap {
     if (!revealed && activeRailway !== null) {
       this.#drawRailwayFull(activeRailway);
       if (selectableStops && selectableStops.length > 0) {
-        this.#drawSelectableStops(origin, dest, selectableStops);
+        this.#drawSelectableStops(boardingStation ?? origin, dest, selectableStops);
       }
     }
 
@@ -271,6 +274,7 @@ export class RailMap {
     if (playerLegs.length > 0) {
       const showDashed = revealed && optimalHops.length > 0;
       this.#drawLegList(this.gPlayer, playerLegs, {
+        start: origin,
         dashed: showDashed,
         className: 'route-player',
       });
@@ -279,6 +283,7 @@ export class RailMap {
     // 3. Optimal route (only on Reveal)
     if (revealed && optimalHops.length > 0) {
       this.#drawLegList(this.gOptimal, optimalHops, {
+        start: origin,
         dashed: false,
         className: 'route-optimal',
       });
@@ -316,10 +321,10 @@ export class RailMap {
     );
   }
 
-  #drawSelectableStops(origin, dest, selectableStops) {
+  #drawSelectableStops(boarding, dest, selectableStops) {
     const frag = document.createDocumentFragment();
     for (const idx of selectableStops) {
-      if (idx === origin) continue;
+      if (idx === boarding) continue;
       const s = this.ds.stations[idx];
       if (!s || s.dist_km > 32) continue;
       const [x, y] = project(s.lng, s.lat);
@@ -345,12 +350,13 @@ export class RailMap {
     this.gHubs.appendChild(frag);
   }
 
-  #drawLegList(group, legs, { dashed, className }) {
+  #drawLegList(group, legs, { start, dashed, className }) {
     for (let i = 0; i < legs.length; i++) {
       const leg = legs[i];
-      // Walk connector between previous leg's end and this leg's start
-      if (i > 0 && leg.from !== legs[i - 1].to) {
-        const a = this.ds.stations[legs[i - 1].to];
+      // Walk connector from where the player was (origin or previous leg's end) to this leg's start
+      const prevEnd = i === 0 ? start : legs[i - 1].to;
+      if (prevEnd !== undefined && leg.from !== prevEnd) {
+        const a = this.ds.stations[prevEnd];
         const b = this.ds.stations[leg.from];
         if (a && b) {
           group.appendChild(
