@@ -12,6 +12,7 @@ const COS_LAT = Math.cos((CENTER_LAT * Math.PI) / 180);
 const SCALE = 2200; // SVG units per degree lat
 const BASE_W = 1000;
 const BASE_H = 800;
+const MARKER_SCALE = 1.5;
 
 export function project(lng, lat) {
   const x = BASE_W / 2 + (lng - CENTER_LNG) * COS_LAT * SCALE;
@@ -47,6 +48,7 @@ export class RailMap {
     this.dragging = false;
     this.dragMoved = false;
     this.dragStart = null;
+    this.markers = [];
 
     this.svg = el('svg', {
       class: 'rail-svg',
@@ -173,11 +175,38 @@ export class RailMap {
       },
       { passive: false }
     );
+
+    window.addEventListener('resize', () => this.#applyMarkerScale());
   }
 
   #applyViewBox() {
     const { x, y, w, h } = this.view;
     this.svg.setAttribute('viewBox', `${x.toFixed(1)} ${y.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}`);
+    this.#applyMarkerScale();
+  }
+
+  /** SVG user units per screen pixel (preserveAspectRatio "slice" scales by the larger ratio). */
+  #unitsPerPx() {
+    const rect = this.svg.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return 1;
+    return Math.min(this.view.w / rect.width, this.view.h / rect.height);
+  }
+
+  /**
+   * Counter-scale each marker so circles and labels keep the same pixel size
+   * at any zoom; only the distance between stations changes.
+   */
+  #applyMarkerScale() {
+    if (this.markers.length === 0) return;
+    const s = (this.#unitsPerPx() * MARKER_SCALE).toFixed(4);
+    for (const { g, x, y } of this.markers) {
+      g.setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${s})`);
+    }
+  }
+
+  /** Register a marker group drawn around (0,0) at station point (x, y). */
+  #addMarker(g, x, y) {
+    this.markers.push({ g, x, y });
   }
 
   /** Frame the viewport smoothly around a list of station indices. */
@@ -244,6 +273,7 @@ export class RailMap {
     this.gPlayer.innerHTML = '';
     this.gOptimal.innerHTML = '';
     this.gPins.innerHTML = '';
+    this.markers = [];
 
     this.svg.classList.toggle('is-revealed', revealed);
 
@@ -295,6 +325,8 @@ export class RailMap {
         sIdx === origin ? 'origin' : sIdx === dest ? 'dest' : 'transfer';
       this.#drawPin(sIdx, role);
     }
+
+    this.#applyMarkerScale();
   }
 
   #drawRailwayFull(railwayIdx) {
@@ -334,12 +366,13 @@ export class RailMap {
       });
       g.appendChild(
         el('circle', {
-          cx: x.toFixed(1),
-          cy: y.toFixed(1),
+          cx: 0,
+          cy: 0,
           r: idx === dest ? 6 : 3.8,
           class: 'map-stop-dot',
         })
       );
+      this.#addMarker(g, x, y);
       g.addEventListener('click', (e) => {
         if (this.dragMoved) return;
         e.stopPropagation();
@@ -395,16 +428,16 @@ export class RailMap {
     const r = role === 'transfer' ? 4.2 : 5.8;
     g.appendChild(
       el('circle', {
-        cx: x.toFixed(1),
-        cy: y.toFixed(1),
+        cx: 0,
+        cy: 0,
         r,
         class: 'pin-ring',
       })
     );
 
     const text = el('text', {
-      x: (x + 8).toFixed(1),
-      y: (y - 6).toFixed(1),
+      x: 8,
+      y: -6,
       class: 'pin-label',
     });
     text.textContent = s.ja;
@@ -412,14 +445,15 @@ export class RailMap {
 
     if (role !== 'transfer') {
       const sub = el('text', {
-        x: (x + 8).toFixed(1),
-        y: (y + 7).toFixed(1),
+        x: 8,
+        y: 7,
         class: 'pin-sublabel',
       });
       sub.textContent = s.en;
       g.appendChild(sub);
     }
 
+    this.#addMarker(g, x, y);
     this.gPins.appendChild(g);
   }
 }
