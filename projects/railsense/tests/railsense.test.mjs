@@ -17,6 +17,7 @@ import {
 } from '../src/data.js';
 import {
   generateRound,
+  getBestRoute,
   getBoardingOptions,
   getLinesFromStation,
   getStopsOnLine,
@@ -256,13 +257,16 @@ describe('railsense walking transfers', () => {
     assert.equal(result.deltaMin, 0);
   });
 
-  it('accepts a walk from the origin and scores it no faster than optimal', () => {
-    // Start at 馬喰町, walk to 馬喰横山, ride the 新宿線 to 神保町
+  it('grades a walk from the origin by its real time when it beats the stored route', () => {
+    // Stored 馬喰町 → 神保町 is 総武快速 → 丸ノ内線 → 半蔵門線 (22 min); walking to 馬喰横山
+    // and riding the 新宿線 is far faster, and must not be clamped up to the stored time.
     const bakurocho = findStation('bakurocho');
     const bakuroYokoyama = findStation('bakuro-yokoyama');
     const jimbocho = findStation('jimbocho');
     const shinjukuLine = findRailway('Toei.Shinjuku');
-    const opt = getOptimalRoute(ds, bakurocho.i, jimbocho.i);
+    const stored = getOptimalRoute(ds, bakurocho.i, jimbocho.i);
+    const best = getBestRoute(ds, bakurocho.i, jimbocho.i);
+    assert.ok(best.minutes < stored.minutes, `walk-first ${best.minutes} < stored ${stored.minutes}`);
 
     const result = gradeRoute(ds, {
       origin: bakurocho.i,
@@ -270,8 +274,42 @@ describe('railsense walking transfers', () => {
       legs: [{ railway: shinjukuLine.i, from: bakuroYokoyama.i, to: jimbocho.i, walk: true }],
     });
     assert.equal(result.valid, true);
-    assert.ok(result.playerMinutes >= opt.minutes);
+    assert.equal(result.exactMatch, true);
+    assert.equal(result.playerMinutes, best.minutes);
+    assert.equal(result.optimalMinutes, best.minutes);
     assert.equal(result.playerTransfers, 0, 'walking from the origin is not a transfer');
+  });
+
+  it('uses a walk-first route as the answer when it is faster (京成上野 → 品川 via 上野)', () => {
+    const keiseiUeno = findStation('keisei-ueno');
+    const ueno = findStation('ueno');
+    const shinagawa = findStation('shinagawa');
+    const stored = getOptimalRoute(ds, keiseiUeno.i, shinagawa.i);
+    const best = getBestRoute(ds, keiseiUeno.i, shinagawa.i);
+
+    assert.ok(best.minutes < stored.minutes);
+    assert.equal(best.hops[0].walk, true);
+    assert.equal(best.hops[0].from, ueno.i);
+    assert.equal(best.hops[best.hops.length - 1].to, shinagawa.i);
+
+    // Taking the stored (slower) route is now graded as slower than the answer
+    const storedLegs = stored.hops.map((h) => ({ railway: h.railway, from: h.from, to: h.to, walk: h.walk }));
+    const result = gradeRoute(ds, { origin: keiseiUeno.i, dest: shinagawa.i, legs: storedLegs });
+    assert.equal(result.valid, true);
+    assert.equal(result.exactMatch, false);
+    assert.ok(result.deltaMin > 0);
+  });
+
+  it('never returns a best route slower than the stored one', () => {
+    for (let o = 0; o < ds.nCandidates; o += 7) {
+      for (let d = 0; d < ds.nCandidates; d += 11) {
+        if (o === d) continue;
+        const stored = getOptimalRoute(ds, o, d);
+        const best = getBestRoute(ds, o, d);
+        if (!stored) continue;
+        assert.ok(best.minutes <= stored.minutes);
+      }
+    }
   });
 
   it('rejects walks between stations that are not linked', () => {

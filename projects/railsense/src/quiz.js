@@ -43,6 +43,30 @@ export function walkMinutes(ds, a, b) {
 }
 
 /**
+ * The fastest known route from `origin` to hub `dest`, or null.
+ * The stored routes never start with a walk ("station complexes as endpoints, no walk"),
+ * so also try walking from the origin to each linked station and taking that station's
+ * stored route (e.g. 京成上野 → walk → 上野 → 品川). A walk at the start is not a transfer.
+ */
+export function getBestRoute(ds, origin, dest) {
+  let best = getOptimalRoute(ds, origin, dest);
+  for (const linked of ds.walkLinks?.[origin] ?? []) {
+    if (linked === dest) continue; // the route must end on a train
+    const via = getOptimalRoute(ds, linked, dest);
+    if (!via || via.hops.length === 0) continue;
+    const minutes = walkMinutes(ds, origin, linked) + via.minutes;
+    if (best && minutes >= best.minutes) continue;
+    const [first, ...rest] = via.hops;
+    best = {
+      minutes,
+      transfers: via.transfers,
+      hops: [{ ...first, from: linked, walk: true }, ...rest],
+    };
+  }
+  return best;
+}
+
+/**
  * Every way to board a train from `stationIdx`: its own lines first, then the lines of
  * each walk-linked station (e.g. 馬喰町 → walk → 馬喰横山 → 都営新宿線).
  * Returns `Array<{ rail, from, walk, walkMin }>`, where `from` is the boarding station.
@@ -138,14 +162,12 @@ export function generateRound(ds, { area = 'central', rng = Math.random, exclude
     const key = `${origin}->${dest}`;
     if (excludePairs.has(key)) continue;
 
-    const minutes = getBestTime(ds, origin, dest);
-    if (minutes === null || minutes < minTime || minutes > maxTime) continue;
-
-    const transfers = getBestTransfers(ds, origin, dest);
-    if (transfers === null || transfers > 2) continue;
-
-    const optimal = getOptimalRoute(ds, origin, dest);
+    const optimal = getBestRoute(ds, origin, dest);
     if (!optimal || optimal.hops.length === 0) continue;
+
+    const { minutes, transfers } = optimal;
+    if (minutes < minTime || minutes > maxTime) continue;
+    if (transfers > 2) continue;
 
     // Avoid walking-only or ultra-trivial pairs
     const hasWalk = optimal.hops.some((h) => h.walk);
@@ -236,7 +258,7 @@ export function gradeRoute(ds, { origin, dest, legs }) {
     }
   }
 
-  const optimal = getOptimalRoute(ds, origin, dest);
+  const optimal = getBestRoute(ds, origin, dest);
   if (!optimal) {
     return { valid: false, error: 'No optimal route available for this pair.' };
   }
