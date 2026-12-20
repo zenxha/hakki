@@ -80,20 +80,37 @@ html, body {
 .input-bar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
-.demo-links,
-.inline-group {
+/* Hairline Action Buttons (record / upload) */
+.action-btn {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 7px;
+  padding: 5px 10px;
+  line-height: 1;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
-.sep {
-  color: var(--dim);
-  user-select: none;
+.action-btn:hover {
+  border-color: var(--rule-hi);
+  background: var(--surface);
+}
+
+.action-btn-rec.recording {
+  border-color: rgba(201, 68, 54, 0.55);
+  color: var(--led);
 }
 
 /* Understated Text Controls */
@@ -105,6 +122,7 @@ html, body {
   font-family: var(--mono);
   font-size: 12px;
   letter-spacing: 0.02em;
+  text-decoration: none;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -115,11 +133,13 @@ html, body {
 
 .txt-btn:hover,
 .txt-btn.active,
-.txt-btn-bright {
+.txt-btn.playing,
+.txt-btn-bright,
+.txt-btn[aria-expanded="true"] {
   color: var(--fg);
 }
 
-.txt-btn.active {
+.txt-btn[aria-expanded="true"] {
   text-decoration: underline;
   text-underline-offset: 4px;
   text-decoration-color: var(--rule-hi);
@@ -132,24 +152,55 @@ html, body {
   text-decoration-color: var(--rule-hi);
 }
 
-.txt-btn-rec {
+/* Hairline Segmented Controls */
+.seg-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.seg-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--rule);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  padding: 4px 9px;
+  line-height: 1.1;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.seg-btn:last-child {
+  border-right: none;
+}
+
+.seg-btn:hover {
   color: var(--fg);
 }
 
-.txt-btn-rec.recording {
-  color: var(--led);
+.seg-btn.active {
+  background: var(--surface);
+  color: var(--fg);
 }
 
+/* Live-Only LED Indicator */
 .led {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   background: var(--led);
   display: inline-block;
   flex-shrink: 0;
 }
 
-.txt-btn-rec.recording .led {
+.recording .led,
+.playing .led {
   animation: led-blink 0.9s infinite;
 }
 
@@ -159,12 +210,70 @@ html, body {
 }
 
 .scope {
-  width: 80px;
-  height: 22px;
+  width: 78px;
+  height: 24px;
   background: var(--oled);
   border: 1px solid var(--rule);
   border-radius: 2px;
   display: block;
+}
+
+/* Samples Popover */
+.samples-wrap {
+  position: relative;
+  margin-left: 4px;
+}
+
+.samples-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  min-width: 224px;
+  background: var(--oled);
+  border: 1px solid var(--rule-hi);
+  border-radius: 3px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+.sample-item {
+  appearance: none;
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-family: var(--mono);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  text-align: left;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.sample-item:hover {
+  background: var(--surface);
+}
+
+.sample-item.active {
+  background: var(--surface);
+  border-color: var(--rule);
+}
+
+.sample-name {
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.sample-meta {
+  color: var(--muted);
+  font-size: 11px;
 }
 
 /* Main Open Stage */
@@ -182,118 +291,117 @@ html, body {
   gap: 28px;
 }
 
-/* Hero Chord Progression */
-.progression-hero {
-  min-height: 150px;
+/* Unified Proportional Chord Strip + 6px Scrubber */
+.chord-stage {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chord-strip {
+  min-height: 156px;
+  display: flex;
+  align-items: stretch;
   justify-content: center;
-  flex-wrap: wrap;
-  gap: 18px 26px;
-  padding: 24px 8px;
+  gap: 8px;
+  padding: 12px 0;
 }
 
 .placeholder {
+  align-self: center;
   font-size: 32px;
   color: var(--dim);
   letter-spacing: 0.08em;
 }
 
-.hero-token {
+.chord-token {
   appearance: none;
+  min-width: 72px;
   background: transparent;
-  border: 1px solid transparent;
+  border: 1px solid var(--rule);
   border-radius: 3px;
-  padding: 10px 14px;
+  padding: 20px 14px 18px;
   cursor: pointer;
-  display: inline-flex;
+  display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
-.hero-token:hover {
-  border-color: var(--rule);
-  background: var(--surface);
-}
-
-.hero-token.active {
+.chord-token:hover {
   border-color: var(--rule-hi);
   background: var(--surface);
 }
 
-.hero-main {
+.chord-token.active {
+  border-color: var(--rule-hi);
+  background: var(--surface);
+}
+
+.chord-main {
   font-family: var(--mono);
-  font-size: clamp(32px, 6vw, 48px);
+  font-size: clamp(28px, 5vw, 44px);
   font-weight: 500;
   line-height: 1.05;
   letter-spacing: -0.02em;
   color: var(--fg);
 }
 
-.hero-token.active .hero-main {
+.chord-token.active .chord-main {
   color: #f3f0e6;
 }
 
-.hero-sub {
+.chord-sub {
   font-family: var(--mono);
   font-size: 12px;
   color: var(--muted);
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
-.hero-arrow {
-  color: var(--dim);
-  font-size: 18px;
-  margin-bottom: 20px;
-  user-select: none;
+/* Slim 6px Proportional Duration / Playhead Scrubber */
+.chord-scrubber {
+  position: relative;
+  height: 6px;
+  width: 100%;
+  background: var(--oled);
+  border-radius: 2px;
+  overflow: hidden;
 }
 
-/* Minimal Hairline Chord Timeline */
-.chord-timeline {
+.scrubber-segments {
   display: flex;
   gap: 3px;
-  padding: 4px;
-  background: var(--oled);
-  border: 1px solid var(--rule);
-  border-radius: 3px;
-  overflow-x: auto;
+  width: 100%;
+  height: 100%;
 }
 
-.timeline-block {
-  min-width: 56px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 2px;
-  padding: 8px 10px;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+.scrubber-seg {
+  appearance: none;
+  border: none;
+  padding: 0;
+  height: 100%;
+  background: rgba(226, 223, 214, 0.14);
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  transition: background-color 0.14s ease;
 }
 
-.timeline-block:hover {
-  background: var(--surface);
+.scrubber-seg:hover {
+  background: rgba(226, 223, 214, 0.28);
 }
 
-.timeline-block.active {
-  background: var(--surface);
-  border-color: var(--led);
+.scrubber-seg.active {
+  background: rgba(226, 223, 214, 0.52);
 }
 
-.tl-chord {
-  font-family: var(--mono);
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--fg);
-}
-
-.tl-time {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  color: var(--muted);
+.scrubber-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--led);
+  pointer-events: none;
+  transform: translateX(-50%);
 }
 
 /* Recessed OLED Frames */
@@ -316,7 +424,7 @@ html, body {
   cursor: pointer;
 }
 
-/* Stage Meta / Single I = Control */
+/* Stage Meta / Spatial Control Grouping */
 .stage-meta {
   display: flex;
   align-items: center;
@@ -330,8 +438,20 @@ html, body {
 .meta-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 20px;
   flex-wrap: wrap;
+}
+
+.action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.summary-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
 }
 
 .tonic-control {
@@ -389,7 +509,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   flex-wrap: wrap;
   padding-top: 14px;
   border-top: 1px solid var(--rule);
@@ -398,7 +518,7 @@ html, body {
 .foot-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   flex-wrap: wrap;
 }
 
@@ -426,7 +546,7 @@ html, body {
 
 .telemetry-metrics {
   display: flex;
-  gap: 14px;
+  gap: 16px;
   flex-wrap: wrap;
   color: var(--muted);
   font-size: 11px;
@@ -482,8 +602,14 @@ html, body {
   .shell {
     padding: 20px 16px 28px;
   }
-  .scope {
-    display: none;
+  .chord-strip {
+    flex-wrap: wrap;
+  }
+  .chord-token {
+    flex: 1 1 42% !important;
+  }
+  .meta-actions {
+    gap: 14px;
   }
   .stage {
     padding: 28px 0 24px;
