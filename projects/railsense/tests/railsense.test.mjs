@@ -13,9 +13,12 @@ import {
   getOptimalRoute,
   traceRailwayPath,
   getLegGeometry,
+  areWalkLinked,
 } from '../src/data.js';
 import {
   generateRound,
+  getBestRoute,
+  getBoardingOptions,
   getLinesFromStation,
   getStopsOnLine,
   gradeRoute,
@@ -163,6 +166,182 @@ describe('railsense quiz generator & grader', () => {
     assert.equal(matchesStationQuery(shinjuku, 'shin'), true);
     assert.equal(matchesStationQuery(shinjuku, '新宿'), true);
     assert.equal(matchesStationQuery(shinjuku, 'osaka'), false);
+  });
+});
+
+function findRailway(id) {
+  const r = ds.railways.find((rail) => rail.id === id);
+  assert.ok(r, `Railway ${id} should exist`);
+  return r;
+}
+
+describe('railsense walking transfers', () => {
+  it('links differently-named station complexes in both directions', () => {
+    const bakuroYokoyama = findStation('bakuro-yokoyama').i;
+    const bakurocho = findStation('bakurocho').i;
+    const higashiNihombashi = findStation('higashi-nihombashi').i;
+    const hamamatsucho = findStation('hamamatsucho').i;
+    const monorail = findStation('monorail-hamamatsucho').i;
+
+    for (const [a, b] of [
+      [bakuroYokoyama, bakurocho],
+      [bakuroYokoyama, higashiNihombashi],
+      [bakurocho, higashiNihombashi],
+      [hamamatsucho, monorail],
+    ]) {
+      assert.ok(areWalkLinked(ds, a, b), `${ds.stations[a].ja} -> ${ds.stations[b].ja}`);
+      assert.ok(areWalkLinked(ds, b, a), `${ds.stations[b].ja} -> ${ds.stations[a].ja}`);
+    }
+    assert.equal(areWalkLinked(ds, findStation('shinjuku').i, findStation('tokyo').i), false);
+  });
+
+  it('offers lines at walk-linked stations after the station’s own lines', () => {
+    const hamamatsucho = findStation('hamamatsucho');
+    const monorail = findStation('monorail-hamamatsucho');
+    const monorailLine = findRailway('TokyoMonorail.HanedaAirport');
+    const options = getBoardingOptions(ds, hamamatsucho.i);
+
+    const own = options.filter((o) => !o.walk);
+    assert.deepEqual(
+      own.map((o) => o.rail.i),
+      getLinesFromStation(ds, hamamatsucho.i).map((r) => r.i)
+    );
+    assert.ok(own.every((o) => o.from === hamamatsucho.i));
+
+    const viaWalk = options.find((o) => o.walk && o.rail.i === monorailLine.i);
+    assert.ok(viaWalk, 'Tokyo Monorail should be reachable by walking to モノレール浜松町');
+    assert.equal(viaWalk.from, monorail.i);
+    assert.ok(viaWalk.walkMin >= 1 && viaWalk.walkMin <= 8);
+    assert.ok(options.findIndex((o) => o.walk) >= own.length, 'walk options come last');
+  });
+
+  it('grades the exact optimal route with a walk transfer as optimal', () => {
+    // 秋葉原 → 天王洲アイル: 山手線 to 浜松町, walk to モノレール浜松町, 東京モノレール
+    const akihabara = findStation('akihabara');
+    const tennozu = findStation('tennozu-isle');
+    const opt = getOptimalRoute(ds, akihabara.i, tennozu.i);
+    assert.ok(opt.hops.some((h) => h.walk), 'fixture route should contain a walk hop');
+
+    const legs = opt.hops.map((h) => ({ railway: h.railway, from: h.from, to: h.to, walk: h.walk }));
+    const result = gradeRoute(ds, { origin: akihabara.i, dest: tennozu.i, legs });
+    assert.equal(result.valid, true);
+    assert.equal(result.exactMatch, true);
+    assert.equal(result.deltaMin, 0);
+    assert.equal(result.score, 100);
+  });
+
+  it('builds and grades 浅草 → 神保町 via the 東日本橋 → 馬喰横山 walk', () => {
+    const asakusa = findStation('asakusa-tokyometro');
+    const jimbocho = findStation('jimbocho');
+    const higashiNihombashi = findStation('higashi-nihombashi');
+    const bakuroYokoyama = findStation('bakuro-yokoyama');
+    const asakusaLine = findRailway('Toei.Asakusa');
+    const shinjukuLine = findRailway('Toei.Shinjuku');
+
+    // The UI finds the 新宿線 as a walk option at 東日本橋
+    const option = getBoardingOptions(ds, higashiNihombashi.i).find(
+      (o) => o.rail.i === shinjukuLine.i
+    );
+    assert.ok(option && option.walk && option.from === bakuroYokoyama.i);
+
+    const result = gradeRoute(ds, {
+      origin: asakusa.i,
+      dest: jimbocho.i,
+      legs: [
+        { railway: asakusaLine.i, from: asakusa.i, to: higashiNihombashi.i },
+        { railway: shinjukuLine.i, from: bakuroYokoyama.i, to: jimbocho.i, walk: true },
+      ],
+    });
+    assert.equal(result.valid, true);
+    assert.equal(result.exactMatch, true);
+    assert.equal(result.deltaMin, 0);
+  });
+
+  it('grades a walk from the origin by its real time when it beats the stored route', () => {
+    // Stored 馬喰町 → 神保町 is 総武快速 → 丸ノ内線 → 半蔵門線 (22 min); walking to 馬喰横山
+    // and riding the 新宿線 is far faster, and must not be clamped up to the stored time.
+    const bakurocho = findStation('bakurocho');
+    const bakuroYokoyama = findStation('bakuro-yokoyama');
+    const jimbocho = findStation('jimbocho');
+    const shinjukuLine = findRailway('Toei.Shinjuku');
+    const stored = getOptimalRoute(ds, bakurocho.i, jimbocho.i);
+    const best = getBestRoute(ds, bakurocho.i, jimbocho.i);
+    assert.ok(best.minutes < stored.minutes, `walk-first ${best.minutes} < stored ${stored.minutes}`);
+
+    const result = gradeRoute(ds, {
+      origin: bakurocho.i,
+      dest: jimbocho.i,
+      legs: [{ railway: shinjukuLine.i, from: bakuroYokoyama.i, to: jimbocho.i, walk: true }],
+    });
+    assert.equal(result.valid, true);
+    assert.equal(result.exactMatch, true);
+    assert.equal(result.playerMinutes, best.minutes);
+    assert.equal(result.optimalMinutes, best.minutes);
+    assert.equal(result.playerTransfers, 0, 'walking from the origin is not a transfer');
+  });
+
+  it('uses a walk-first route as the answer when it is faster (京成上野 → 品川 via 上野)', () => {
+    const keiseiUeno = findStation('keisei-ueno');
+    const ueno = findStation('ueno');
+    const shinagawa = findStation('shinagawa');
+    const stored = getOptimalRoute(ds, keiseiUeno.i, shinagawa.i);
+    const best = getBestRoute(ds, keiseiUeno.i, shinagawa.i);
+
+    assert.ok(best.minutes < stored.minutes);
+    assert.equal(best.hops[0].walk, true);
+    assert.equal(best.hops[0].from, ueno.i);
+    assert.equal(best.hops[best.hops.length - 1].to, shinagawa.i);
+
+    // Taking the stored (slower) route is now graded as slower than the answer
+    const storedLegs = stored.hops.map((h) => ({ railway: h.railway, from: h.from, to: h.to, walk: h.walk }));
+    const result = gradeRoute(ds, { origin: keiseiUeno.i, dest: shinagawa.i, legs: storedLegs });
+    assert.equal(result.valid, true);
+    assert.equal(result.exactMatch, false);
+    assert.ok(result.deltaMin > 0);
+  });
+
+  it('never returns a best route slower than the stored one', () => {
+    for (let o = 0; o < ds.nCandidates; o += 7) {
+      for (let d = 0; d < ds.nCandidates; d += 11) {
+        if (o === d) continue;
+        const stored = getOptimalRoute(ds, o, d);
+        const best = getBestRoute(ds, o, d);
+        if (!stored) continue;
+        assert.ok(best.minutes <= stored.minutes);
+      }
+    }
+  });
+
+  it('rejects walks between stations that are not linked', () => {
+    const akihabara = findStation('akihabara');
+    const tennozu = findStation('tennozu-isle');
+    const shinagawa = findStation('shinagawa');
+    const yamanote = findRailway('JR-East.Yamanote');
+    const monorailLine = findRailway('TokyoMonorail.HanedaAirport');
+    const monorail = findStation('monorail-hamamatsucho');
+
+    // Riding to 品川 and "walking" to モノレール浜松町 is not a real transfer
+    const notLinked = gradeRoute(ds, {
+      origin: akihabara.i,
+      dest: tennozu.i,
+      legs: [
+        { railway: yamanote.i, from: akihabara.i, to: shinagawa.i },
+        { railway: monorailLine.i, from: monorail.i, to: tennozu.i, walk: true },
+      ],
+    });
+    assert.equal(notLinked.valid, false);
+
+    // A linked pair still needs `walk: true` on the leg
+    const hamamatsucho = findStation('hamamatsucho');
+    const unflagged = gradeRoute(ds, {
+      origin: akihabara.i,
+      dest: tennozu.i,
+      legs: [
+        { railway: yamanote.i, from: akihabara.i, to: hamamatsucho.i },
+        { railway: monorailLine.i, from: monorail.i, to: tennozu.i },
+      ],
+    });
+    assert.equal(unflagged.valid, false);
   });
 });
 

@@ -2,9 +2,16 @@
  * Quiz round generator, station/line helpers, and timetable-backed route grader.
  */
 
-import { getBestTime, getBestTransfers, getOptimalRoute, traceRailwayPath } from './data.js';
+import {
+  areWalkLinked,
+  getBestTime,
+  getBestTransfers,
+  getOptimalRoute,
+  traceRailwayPath,
+} from './data.js';
 
 const TRANSFER_PENALTY_MIN = 4;
+const WALK_METERS_PER_MIN = 80;
 
 /** Haversine distance in kilometers between two stations. */
 export function stationDistanceKm(a, b) {
@@ -27,6 +34,58 @@ export function getLinesFromStation(ds, stationIdx) {
     .map((ri) => ds.railways[ri])
     .filter(Boolean)
     .sort((a, b) => b.stations.length - a.stations.length || a.i - b.i);
+}
+
+/** Estimated walking minutes between two linked stations (straight line at 80 m/min). */
+export function walkMinutes(ds, a, b) {
+  const km = stationDistanceKm(ds.stations[a], ds.stations[b]);
+  return Math.max(1, Math.ceil((km * 1000) / WALK_METERS_PER_MIN));
+}
+
+/**
+ * The fastest known route from `origin` to hub `dest`, or null.
+ * The stored routes never start with a walk ("station complexes as endpoints, no walk"),
+ * so also try walking from the origin to each linked station and taking that station's
+ * stored route (e.g. 京成上野 → walk → 上野 → 品川). A walk at the start is not a transfer.
+ */
+export function getBestRoute(ds, origin, dest) {
+  let best = getOptimalRoute(ds, origin, dest);
+  for (const linked of ds.walkLinks?.[origin] ?? []) {
+    if (linked === dest) continue; // the route must end on a train
+    const via = getOptimalRoute(ds, linked, dest);
+    if (!via || via.hops.length === 0) continue;
+    const minutes = walkMinutes(ds, origin, linked) + via.minutes;
+    if (best && minutes >= best.minutes) continue;
+    const [first, ...rest] = via.hops;
+    best = {
+      minutes,
+      transfers: via.transfers,
+      hops: [{ ...first, from: linked, walk: true }, ...rest],
+    };
+  }
+  return best;
+}
+
+/**
+ * Every way to board a train from `stationIdx`: its own lines first, then the lines of
+ * each walk-linked station (e.g. 馬喰町 → walk → 馬喰横山 → 都営新宿線).
+ * Returns `Array<{ rail, from, walk, walkMin }>`, where `from` is the boarding station.
+ * Not deduped by railway: boarding the same line at a linked station can be the better choice.
+ */
+export function getBoardingOptions(ds, stationIdx) {
+  const options = getLinesFromStation(ds, stationIdx).map((rail) => ({
+    rail,
+    from: stationIdx,
+    walk: false,
+    walkMin: 0,
+  }));
+  for (const linked of ds.walkLinks?.[stationIdx] ?? []) {
+    const walkMin = walkMinutes(ds, stationIdx, linked);
+    for (const rail of getLinesFromStation(ds, linked)) {
+      options.push({ rail, from: linked, walk: true, walkMin });
+    }
+  }
+  return options;
 }
 
 /**
@@ -67,7 +126,7 @@ export function matchesStationQuery(station, rawQuery) {
 
 /**
  * Generate a single quiz round `{ origin, dest, optimal, area }`.
- * - `central`: major hubs within 8 km of Tokyo Station, 10-42 min, prefers 1-2 transfers.
+ * - `central`: major hubs within 10 km of Tokyo Station, 9-42 min, prefers 1-2 transfers.
  * - `tokyo`: stations within 22 km -> hubs within 22 km, 14-65 min, prefers 1-2 transfers.
  */
 export function generateRound(ds, { area = 'central', rng = Math.random, excludePairs = new Set() } = {}) {
@@ -103,14 +162,12 @@ export function generateRound(ds, { area = 'central', rng = Math.random, exclude
     const key = `${origin}->${dest}`;
     if (excludePairs.has(key)) continue;
 
-    const minutes = getBestTime(ds, origin, dest);
-    if (minutes === null || minutes < minTime || minutes > maxTime) continue;
-
-    const transfers = getBestTransfers(ds, origin, dest);
-    if (transfers === null || transfers > 2) continue;
-
-    const optimal = getOptimalRoute(ds, origin, dest);
+    const optimal = getBestRoute(ds, origin, dest);
     if (!optimal || optimal.hops.length === 0) continue;
+
+    const { minutes, transfers } = optimal;
+    if (minutes < minTime || minutes > maxTime) continue;
+    if (transfers > 2) continue;
 
     // Avoid walking-only or ultra-trivial pairs
     const hasWalk = optimal.hops.some((h) => h.walk);
@@ -165,19 +222,19 @@ function matchesOptimal(legs, optimalHops) {
     if (legs[i].railway !== optimalHops[i].railway) return false;
     if (legs[i].from !== optimalHops[i].from) return false;
     if (legs[i].to !== optimalHops[i].to) return false;
+    if (Boolean(legs[i].walk) !== Boolean(optimalHops[i].walk)) return false;
   }
   return true;
 }
 
 /**
- * Grade a player's submitted legs `Array<{ railway, from, to }>` against the optimal route.
+ * Grade a player's submitted legs `Array<{ railway, from, to, walk? }>` against the optimal route.
+ * A leg with `walk: true` starts with a walk from where the player is (the origin, or the
+ * previous leg's end) to its `from` station, which must be walk-linked to it.
  */
 export function gradeRoute(ds, { origin, dest, legs }) {
   if (!Array.isArray(legs) || legs.length === 0) {
     return { valid: false, error: 'Add at least one leg.' };
-  }
-  if (legs[0].from !== origin) {
-    return { valid: false, error: 'Route must start at the origin station.' };
   }
   if (legs[legs.length - 1].to !== dest) {
     return { valid: false, error: 'Route must end at the destination station.' };
@@ -185,11 +242,12 @@ export function gradeRoute(ds, { origin, dest, legs }) {
 
   for (let i = 0; i < legs.length; i++) {
     const leg = legs[i];
-    if (i > 0 && leg.from !== legs[i - 1].to) {
-      const walkDist = stationDistanceKm(ds.stations[legs[i - 1].to], ds.stations[leg.from]);
-      if (!leg.walk || walkDist > 0.6) {
-        return { valid: false, error: 'Legs must connect continuously.' };
-      }
+    const prevEnd = i === 0 ? origin : legs[i - 1].to;
+    if (leg.from !== prevEnd && !(leg.walk && areWalkLinked(ds, prevEnd, leg.from))) {
+      return {
+        valid: false,
+        error: i === 0 ? 'Route must start at the origin station.' : 'Legs must connect continuously.',
+      };
     }
     if (leg.from === leg.to) {
       return { valid: false, error: 'Each leg must move to a different station.' };
@@ -200,7 +258,7 @@ export function gradeRoute(ds, { origin, dest, legs }) {
     }
   }
 
-  const optimal = getOptimalRoute(ds, origin, dest);
+  const optimal = getBestRoute(ds, origin, dest);
   if (!optimal) {
     return { valid: false, error: 'No optimal route available for this pair.' };
   }
@@ -216,10 +274,14 @@ export function gradeRoute(ds, { origin, dest, legs }) {
     let total = 0;
     let transfers = 0;
     for (let i = 0; i < legs.length; i++) {
+      const prevEnd = i === 0 ? origin : legs[i - 1].to;
+      const walked = legs[i].from !== prevEnd;
+      if (walked) total += walkMinutes(ds, prevEnd, legs[i].from);
       total += estimateLegMinutes(ds, legs[i].from, legs[i].to, legs[i].railway);
       if (i > 0) {
         // Check if consecutive legs are actually a 0-transfer through-running pair
-        const combinedXfer = getBestTransfers(ds, legs[i - 1].from, legs[i].to);
+        // (never the case when the player walks between them)
+        const combinedXfer = walked ? null : getBestTransfers(ds, legs[i - 1].from, legs[i].to);
         if (combinedXfer === 0 && legs[i - 1].railway !== legs[i].railway) {
           // Seated through-running: no transfer penalty
         } else {
