@@ -5,7 +5,7 @@ Tokyo train route drill — practice finding fast lines and transfers between st
 ## How it works
 
 - Given an origin and destination, build your route leg by leg: pick a line serving your current station, then choose where to get off (either the destination or a transfer hub).
-- Differently-named stations that form one transfer complex (馬喰町 ↔ 馬喰横山 ↔ 東日本橋, 浜松町 ↔ モノレール浜松町, 日比谷 ↔ 有楽町, …) are linked by walking transfers. Their lines appear under a "walk → …" header in the line picker. The links are derived at load time from the walk hops already in `out_routes.u16`, so only walks the timetable model itself uses are offered.
+- Differently-named stations that form one transfer complex (馬喰町 ↔ 馬喰横山 ↔ 東日本橋, 浜松町 ↔ モノレール浜松町, 日比谷 ↔ 有楽町, …) are linked by walking transfers. Their lines appear under a "walk → …" header in the line picker. The walks and their minutes come from each station's `walks` list in kaname's `stations.json`, so the game offers exactly the walks the timetable model knows (88 pairs, including 大手町 ↔ 東京 and 新橋 ↔ 汐留).
 - The map shows Tokyo's rail lines in muted official colors with only your origin and destination labeled — like glancing at an unlabeled transit diagram — and lights up both your route and the fastest route on submit.
 - On submit, your route is scored in real weekday timetable minutes using `kaname`'s matrices and drawn alongside the fastest route on the MLIT N02-25 Tokyo rail map.
 
