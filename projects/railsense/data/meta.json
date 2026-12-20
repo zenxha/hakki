@@ -6,7 +6,7 @@
     "commit": "fa7833f18a288aeca171b68892bb7f67e229e4ca",
     "calendar": "Weekday"
   },
-  "config_sha256": "582c0632d2056e29367ba05da6bebddbe6f20dfbdd112dba41587d67fb1a6b16",
+  "config_sha256": "be33b096a79154618b8b8a02f6a51e37e7231ac0f5021fdf93fb72936d70b9e2",
   "windows": {
     "outbound": [
       "17:30",
@@ -40,7 +40,7 @@
         207
       ],
       "description": "Outbound median minutes, origin station -> candidate",
-      "sha256": "bea38071a21c65aad7df649d436276e255535acb4c2371af82ace121ed80480e"
+      "sha256": "29067c12376a3f3607fbdddf061a63ecd0bae562ff74a8f5eaadee0155e5f8d7"
     },
     "out_xfer.u8": {
       "dtype": "uint8",
@@ -49,15 +49,15 @@
         207
       ],
       "description": "Outbound transfers of the representative journey",
-      "sha256": "9a57d8fd219ce3378c47594bda1d11ae4fd2fb613668ee3b1e62406c414f9617"
+      "sha256": "5d17c9de2d533a2fd46da943b77417e6fc106abb36cde32c94c8966c13850559"
     },
     "out_routes.u16": {
       "dtype": "uint16",
       "shape": [
-        2449524
+        2445055
       ],
       "description": "Outbound routes, one block per candidate (see out_routes_idx.u32), one route per origin station in index order: [hop count, then per hop: railway | flags, boarding station only if flags has 0x4000 (walk from the previous hop's end), station where the hop ends]. 0x8000 = seated through-running, no change of train",
-      "sha256": "78eea7cd1d1dd69111103d7150696537b1a47469833ed11858272b6cbf903965"
+      "sha256": "734e8387bcef4b6332a9f25d97c2db3670da4bf619036843382ea859915a7fe2"
     },
     "out_routes_idx.u32": {
       "dtype": "uint32",
@@ -65,7 +65,7 @@
         208
       ],
       "description": "Start of each candidate's block in out_routes.u16",
-      "sha256": "215c438f8b794cc81c0fa95b903e5bc188a554043d2c9634d33435242eeb543c"
+      "sha256": "ab9468a96e639b29bfd40db1b113ea5c815e9110c33e328ae7b6026c8edcfef8"
     },
     "home_min.u16": {
       "dtype": "uint16",
@@ -74,7 +74,7 @@
         1419
       ],
       "description": "Home median minutes, candidate -> home station",
-      "sha256": "2703d334bbc090a5f9e160cd3de32855be003e7b7a59a64ee6128895f4a98150"
+      "sha256": "3a5bb20abcf50fdef75b3eed228d08b967b3af8bf8211f771708e94b45995528"
     },
     "home_xfer.u8": {
       "dtype": "uint8",
@@ -83,15 +83,15 @@
         1419
       ],
       "description": "Home transfers of the representative journey",
-      "sha256": "42e6b338ca594472a84412c1148411e57ed49fdde01260a8d1ece864bf6d3062"
+      "sha256": "5a16d256d695fa528c32150f1682b9fdc85b909c8d6f4e780f4f18db91b5cbb9"
     },
     "home_routes.u16": {
       "dtype": "uint16",
       "shape": [
-        2342754
+        2338258
       ],
       "description": "Home routes, one block per candidate (see home_routes_idx.u32), one route per home station in index order, same encoding as out_routes.u16",
-      "sha256": "0ac6512c4719cc0de84bf3a57ea0000f5d12a151f4b548e6b0a2221ecd1e717d"
+      "sha256": "785ad7f4257157eac32f05f172e98a9dd19c29e119efcce573907ca2071989b1"
     },
     "home_routes_idx.u32": {
       "dtype": "uint32",
@@ -99,7 +99,7 @@
         208
       ],
       "description": "Start of each candidate's block in home_routes.u16",
-      "sha256": "e3cbe37ec636a1a649652b4f8580002b6acb90ba16a3939dde60ebea68c8a648"
+      "sha256": "6c5c8e24d61b09d6e29c9428f9f11e04bc603023e4b89e15c58332591c76f86d"
     },
     "last_dep.u16": {
       "dtype": "uint16",
@@ -108,10 +108,10 @@
         1419
       ],
       "description": "Latest departure from the candidate that still reaches the home station, minutes after 00:00 of the service day (may exceed 1440)",
-      "sha256": "b566c6e55c610a2dad59e9fbd0c10d96c3aff8574362df72a5f8916eb412067e"
+      "sha256": "11d0ead611a3a614ad956d4c471b58cd06871d7ca8db80f4d00c83140bff880b"
     },
     "stations.json": {
-      "sha256": "81d93449b48ebc830aa7234acf3c9f83cebe938fee7e188c2381eaadc7b33eec"
+      "sha256": "653977f8125039a876ad088b66cc9960130f444944866de4a3b32558e63b930f"
     },
     "candidates.csv": {
       "sha256": "e9f8d69c33af62407ea2dd4303ff6d07a894bdba5c001123219e728d8a386ff6"

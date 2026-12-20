@@ -11,7 +11,6 @@ import {
 } from './data.js';
 
 const TRANSFER_PENALTY_MIN = 4;
-const WALK_METERS_PER_MIN = 80;
 
 /** Haversine distance in kilometers between two stations. */
 export function stationDistanceKm(a, b) {
@@ -36,10 +35,12 @@ export function getLinesFromStation(ds, stationIdx) {
     .sort((a, b) => b.stations.length - a.stations.length || a.i - b.i);
 }
 
-/** Estimated walking minutes between two linked stations (straight line at 80 m/min). */
+/**
+ * Minutes to walk between two linked stations, from kaname's data. This is the whole
+ * transfer, platform to platform, so no transfer penalty goes on top of it.
+ */
 export function walkMinutes(ds, a, b) {
-  const km = stationDistanceKm(ds.stations[a], ds.stations[b]);
-  return Math.max(1, Math.ceil((km * 1000) / WALK_METERS_PER_MIN));
+  return ds.walkTimes[a].get(b);
 }
 
 /**
@@ -278,10 +279,12 @@ export function gradeRoute(ds, { origin, dest, legs }) {
       const walked = legs[i].from !== prevEnd;
       if (walked) total += walkMinutes(ds, prevEnd, legs[i].from);
       total += estimateLegMinutes(ds, legs[i].from, legs[i].to, legs[i].railway);
-      if (i > 0) {
+      if (i > 0 && walked) {
+        // The walk's minutes already cover the transfer
+        transfers += 1;
+      } else if (i > 0) {
         // Check if consecutive legs are actually a 0-transfer through-running pair
-        // (never the case when the player walks between them)
-        const combinedXfer = walked ? null : getBestTransfers(ds, legs[i - 1].from, legs[i].to);
+        const combinedXfer = getBestTransfers(ds, legs[i - 1].from, legs[i].to);
         if (combinedXfer === 0 && legs[i - 1].railway !== legs[i].railway) {
           // Seated through-running: no transfer penalty
         } else {

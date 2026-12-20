@@ -106,45 +106,26 @@ export function parseDataset({
     outRoutesIdx,
     homeMin: homeMinBuf ? toU16(homeMinBuf) : null,
     homeXfer: homeXferBuf ? toU8(homeXferBuf) : null,
-    walkLinks: buildWalkLinks(nStations, nCandidates, outRoutes, outRoutesIdx),
+    ...readWalks(stations),
   };
 }
 
 /**
- * Derive the walking-transfer graph between differently-named stations
- * (e.g. 馬喰横山 ↔ 馬喰町) from the walk hops already encoded in `out_routes.u16`.
- * Links are undirected. Returns, for each station index, a sorted array of linked station indices.
+ * The walking transfers between differently-named stations (e.g. 馬喰横山 ↔ 馬喰町), from
+ * kaname's `stations[i].walks` (`[[station index, minutes], ...]`). Returns `walkLinks`, a sorted
+ * array of linked station indices per station, and `walkTimes`, a Map from linked station to minutes.
  */
-export function buildWalkLinks(nStations, nCandidates, outRoutes, outRoutesIdx) {
-  const sets = new Map();
-  const link = (a, b) => {
-    if (a === b) return;
-    if (!sets.has(a)) sets.set(a, new Set());
-    if (!sets.has(b)) sets.set(b, new Set());
-    sets.get(a).add(b);
-    sets.get(b).add(a);
-  };
-
-  for (let c = 0; c < nCandidates; c++) {
-    let pos = outRoutesIdx[c];
-    const end = outRoutesIdx[c + 1];
-    for (let origin = 0; origin < nStations && pos < end; origin++) {
-      const count = outRoutes[pos++];
-      let prev = origin;
-      for (let h = 0; h < count; h++) {
-        const word = outRoutes[pos++];
-        if (word & WALK_FLAG) {
-          const boarding = outRoutes[pos++];
-          link(prev, boarding);
-        }
-        prev = outRoutes[pos++];
-      }
+export function readWalks(stations) {
+  const walkLinks = [];
+  const walkTimes = [];
+  for (const st of stations) {
+    if (!Array.isArray(st.walks)) {
+      throw new Error(`stations.json has no walks for ${st.id}: copy a newer build from kaname`);
     }
+    walkLinks.push(st.walks.map(([j]) => j).sort((a, b) => a - b));
+    walkTimes.push(new Map(st.walks));
   }
-
-  const links = Array.from({ length: nStations }, () => []);
-  for (const [station, set] of sets) links[station] = [...set].sort((a, b) => a - b);
-  return links;
+  return { walkLinks, walkTimes };
 }
 
 /** Whether stations `a` and `b` are linked by a walking transfer. */

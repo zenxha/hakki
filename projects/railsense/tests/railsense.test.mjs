@@ -14,6 +14,7 @@ import {
   traceRailwayPath,
   getLegGeometry,
   areWalkLinked,
+  readWalks,
 } from '../src/data.js';
 import {
   generateRound,
@@ -23,6 +24,7 @@ import {
   getStopsOnLine,
   gradeRoute,
   matchesStationQuery,
+  walkMinutes,
 } from '../src/quiz.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -193,6 +195,33 @@ describe('railsense walking transfers', () => {
       assert.ok(areWalkLinked(ds, b, a), `${ds.stations[b].ja} -> ${ds.stations[a].ja}`);
     }
     assert.equal(areWalkLinked(ds, findStation('shinjuku').i, findStation('tokyo').i), false);
+  });
+
+  it('links the walks kaname lists, including ones no stored route uses', () => {
+    for (const [a, b] of [
+      ['otemachi', 'tokyo'],
+      ['shimbashi', 'shiodome'],
+      ['ochanomizu', 'shin-ochanomizu'],
+      ['naka-okachimachi', 'ueno-hirokoji'],
+      ['tachikawa-kita', 'tachikawa-minami'],
+      ['haneda-airport-terminal-1', 'haneda-airport-terminal-2'],
+    ]) {
+      assert.ok(areWalkLinked(ds, findStation(a).i, findStation(b).i), `${a} -> ${b}`);
+      assert.ok(areWalkLinked(ds, findStation(b).i, findStation(a).i), `${b} -> ${a}`);
+    }
+  });
+
+  it('takes walk minutes from the data', () => {
+    const otemachi = findStation('otemachi').i;
+    const tokyo = findStation('tokyo').i;
+    assert.equal(walkMinutes(ds, otemachi, tokyo), 8);
+    assert.equal(walkMinutes(ds, tokyo, otemachi), 8);
+    const option = getBoardingOptions(ds, tokyo).find((o) => o.walk && o.from === otemachi);
+    assert.equal(option.walkMin, 8);
+  });
+
+  it('refuses stations.json without walks', () => {
+    assert.throws(() => readWalks([{ id: 'old', walks: [] }, { id: 'older' }]), /no walks for older/);
   });
 
   it('offers lines at walk-linked stations after the station’s own lines', () => {
