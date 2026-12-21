@@ -8,8 +8,19 @@
  */
 
 import { midiToFreq } from './midi.js';
+import { BUILTIN_DX7_VOICES } from './dx7/sysex.js';
+import { renderNotesOffline } from './dx7/engine.js';
 
 export const SYNTH_PRESETS = [
+  {
+    id: 'dx7-mki',
+    nameJa: 'YAMAHA DX7 Mark I (.syx)',
+    nameEn: 'DX7 Mark I (Dexed / .syx)',
+    era: '1983–1996',
+    badge: 'SYX',
+    defaultTremolo: 0.0,
+    desc: 'Bit-accurate YM21280 6-op FM · drop any .syx (e.g. Melodrama)',
+  },
   {
     id: 'dx7-bell',
     nameJa: 'YAMAHA DX7 Crystal',
@@ -190,10 +201,22 @@ export class EkiMeloSynth {
     // Playback state
     this.activeStops = [];
     this.isPlaying = false;
+    this.playSeq = 0;
     this.loopTimer = null;
     this.endTimer = null;
     this.playbackStartCtxTime = 0;
     this.currentDurationSec = 0;
+
+    // Bit-accurate DX7 Mark I / Modern AudioWorklet state
+    this.dx7Patch = BUILTIN_DX7_VOICES['sh-melodrama'];
+    this.dx7EngineMode = 'mark1';
+    this.dx7OctaveShift = 0;
+    this.dx7Node = null;
+    this.dx7TremGain = null;
+    this.dx7TremDepth = null;
+    this.dx7ReadyPromise = null;
+    this.dx7WorkletFailed = false;
+
     this.currentConfig = {
       synthId: 'dx7-bell',
       pitchShift: 0,
@@ -203,6 +226,122 @@ export class EkiMeloSynth {
       ambience: false,
       loop: false,
     };
+  }
+
+  setDx7Patch(unpacked156) {
+    this.dx7Patch = new Uint8Array(unpacked156);
+    if (this.dx7Node) {
+      this.dx7Node.port.postMessage({ type: 'patch', patch: this.dx7Patch });
+    }
+  }
+
+  setDx7EngineMode(mode) {
+    this.dx7EngineMode = mode === 'modern' ? 'modern' : 'mark1';
+    if (this.dx7Node) {
+      this.dx7Node.port.postMessage({ type: 'engineMode', mode: this.dx7EngineMode });
+    }
+  }
+
+  setDx7OctaveShift(octaves) {
+    this.dx7OctaveShift = Math.max(-2, Math.min(2, Math.round(octaves || 0)));
+  }
+
+  setDx7OctaveShift(octaves) {
+    this.dx7OctaveShift = Math.max(-2, Math.min(2, Math.round(octaves || 0)));
+  }
+
+  applyDx7Tremolo(depth) {
+    if (!this.ctx || !this.dx7TremGain || !this.dx7TremDepth) return;
+    const now = this.ctx.currentTime;
+    const d = Math.max(0, Math.min(1, depth ?? 0));
+    const amt = d <= 0.02 ? 0 : d * 0.42;
+    this.dx7TremGain.gain.setTargetAtTime(1 - amt, now, 0.02);
+    this.dx7TremDepth.gain.setTargetAtTime(amt, now, 0.02);
+  }
+
+  ensureDx7Worklet() {
+    const ctx = this.ensureContext();
+    if (this.dx7Node) return Promise.resolve(this.dx7Node);
+    if (this.dx7WorkletFailed || !ctx.audioWorklet) return Promise.resolve(null);
+    if (this.dx7ReadyPromise) return this.dx7ReadyPromise;
+
+    const moduleUrl = new URL('./dx7/worklet.js', import.meta.url);
+    this.dx7ReadyPromise = ctx.audioWorklet
+      .addModule(moduleUrl)
+      .then(() => {
+        const node = new AudioWorkletNode(ctx, 'dx7-worklet-processor', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+
+        // Clean mono/stereo path into voiceBus with optional tremolo
+        const tremGain = ctx.createGain();
+        tremGain.gain.value = 1.0;
+
+        const lfo = ctx.createOscillator();
+        lfo.type = 'sine';
+        lfo.frequency.value = 8.2;
+        const lfoDepth = ctx.createGain();
+        lfoDepth.gain.value = 0.0;
+        lfo.connect(lfoDepth);
+        lfoDepth.connect(tremGain.gain);
+        lfo.start();
+
+        node.connect(tremGain);
+        tremGain.connect(this.voiceBus);
+
+        this.dx7Node = node;
+        this.dx7TremGain = tremGain;
+        this.dx7TremDepth = lfoDepth;
+
+        node.port.postMessage({ type: 'engineMode', mode: this.dx7EngineMode });
+        node.port.postMessage({ type: 'patch', patch: this.dx7Patch });
+        this.applyDx7Tremolo(this.currentConfig.tremoloDepth);
+        return node;
+      })
+      .catch(() => {
+        this.dx7WorkletFailed = true;
+        this.dx7ReadyPromise = null;
+        return null;
+      });
+
+    return this.dx7ReadyPromise;
+  }
+
+  async auditionDx7Note(midi = 69, durationSec = 0.55) {
+    const ctx = this.ensureContext();
+    if (this.isPlaying) return;
+    const now = ctx.currentTime;
+    this.voiceBus.gain.cancelScheduledValues(now);
+    this.voiceBus.gain.setValueAtTime(1.0, now);
+
+    const node = await this.ensureDx7Worklet();
+    if (node) {
+      node.port.postMessage({ type: 'patch', patch: this.dx7Patch });
+      node.port.postMessage({ type: 'engineMode', mode: this.dx7EngineMode });
+      const startFrame = Math.round((ctx.currentTime + 0.02) * ctx.sampleRate);
+      const endFrame = startFrame + Math.round(durationSec * ctx.sampleRate);
+      node.port.postMessage({
+        type: 'schedule',
+        events: [
+          { frame: startFrame, kind: 'on', midi, velocity: 104 },
+          { frame: endFrame, kind: 'off', midi, velocity: 0 },
+        ],
+      });
+    } else {
+      const pcm = renderNotesOffline(
+        [{ midi, startSec: 0, durationSec, velocity: 104 }],
+        this.dx7Patch,
+        { sampleRate: ctx.sampleRate, engineMode: this.dx7EngineMode, tailSec: 0.9 }
+      );
+      const buf = ctx.createBuffer(1, pcm.length, ctx.sampleRate);
+      buf.getChannelData(0).set(pcm);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.voiceBus);
+      src.start(ctx.currentTime + 0.02);
+    }
   }
 
   ensureContext() {
@@ -347,6 +486,7 @@ export class EkiMeloSynth {
     Object.assign(this.currentConfig, partial);
     if (this.ctx) {
       this.applyAcoustics();
+      this.applyDx7Tremolo(this.currentConfig.tremoloDepth);
     }
   }
 
@@ -436,9 +576,10 @@ export class EkiMeloSynth {
     const tremoloDepth = Math.max(0, Math.min(1, cfg.tremoloDepth ?? 0));
     const onEnded = options.onEnded ?? null;
 
+    const extraOctSt = synthId === 'dx7-mki' ? this.dx7OctaveShift * 12 : 0;
     const scaledNotes = notes.map((n) => ({
       ...n,
-      midi: Math.max(21, Math.min(108, Math.round(n.midi + pitchShift))),
+      midi: Math.max(12, Math.min(115, Math.round(n.midi + pitchShift + extraOctSt))),
       startSec: n.startSec / speed,
       durationSec: Math.max(0.045, n.durationSec / speed),
     }));
@@ -447,11 +588,84 @@ export class EkiMeloSynth {
     const tailPad = synthId === 'departure-bell' ? 0.25 : 0.85;
 
     this.isPlaying = true;
+    const seq = ++this.playSeq;
     this.currentDurationSec = totalDur;
     this.applyAcoustics();
+    this.applyDx7Tremolo(tremoloDepth);
+
+    const scheduleTimers = () => {
+      if (this.currentConfig.loop) {
+        const loopGapMs = Math.max(200, (totalDur + 0.18) * 1000);
+        this.loopTimer = setTimeout(() => {
+          if (this.isPlaying && this.playSeq === seq && this.currentConfig.loop) {
+            scheduleChorus();
+          }
+        }, loopGapMs);
+      } else {
+        this.endTimer = setTimeout(() => {
+          if (this.isPlaying && this.playSeq === seq) {
+            this.isPlaying = false;
+            this.updateAmbience(false);
+            if (onEnded) onEnded();
+          }
+        }, (totalDur + tailPad) * 1000);
+      }
+    };
+
+    const scheduleDx7Chorus = async () => {
+      const node = await this.ensureDx7Worklet();
+      if (!this.isPlaying || this.playSeq !== seq) return;
+
+      const now = ctx.currentTime + 0.04;
+      this.playbackStartCtxTime = now;
+      this.voiceBus.gain.cancelScheduledValues(now);
+      this.voiceBus.gain.setValueAtTime(1.0, now);
+      this.triggerRelayClick(now - 0.015);
+
+      if (node) {
+        const sr = ctx.sampleRate;
+        const baseFrame = Math.round(now * sr);
+        const events = [];
+        for (const n of scaledNotes) {
+          if (n.voice === 'bell') {
+            this.synthDepartureBell(ctx, midiToFreq(n.midi), now + n.startSec, n.durationSec, Math.max(0.18, Math.min(1.0, (n.velocity ?? 96) / 127)));
+            continue;
+          }
+          const onFrame = baseFrame + Math.round(n.startSec * sr);
+          const offFrame = baseFrame + Math.round((n.startSec + n.durationSec) * sr);
+          events.push({ frame: onFrame, kind: 'on', midi: n.midi, velocity: n.velocity ?? 100 });
+          events.push({ frame: Math.max(onFrame + 1, offFrame), kind: 'off', midi: n.midi, velocity: 0 });
+        }
+        node.port.postMessage({ type: 'engineMode', mode: this.dx7EngineMode });
+        node.port.postMessage({ type: 'patch', patch: this.dx7Patch });
+        node.port.postMessage({ type: 'schedule', events });
+      } else {
+        // Offline fallback using the exact same bit-accurate DX7 engine
+        const pcm = renderNotesOffline(scaledNotes, this.dx7Patch, {
+          sampleRate: ctx.sampleRate,
+          engineMode: this.dx7EngineMode,
+          tailSec: tailPad + 0.3,
+        });
+        const buf = ctx.createBuffer(1, pcm.length, ctx.sampleRate);
+        buf.getChannelData(0).set(pcm);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        this.connectOutput(ctx, src, now, now + pcm.length / ctx.sampleRate, tremoloDepth, 8.2);
+        src.start(now);
+        this.registerStop(src);
+      }
+
+      scheduleTimers();
+    };
 
     const scheduleChorus = () => {
-      if (!this.isPlaying) return;
+      if (!this.isPlaying || this.playSeq !== seq) return;
+
+      if (synthId === 'dx7-mki') {
+        scheduleDx7Chorus();
+        return;
+      }
+
       const now = ctx.currentTime + 0.035;
       this.playbackStartCtxTime = now;
       this.voiceBus.gain.cancelScheduledValues(now);
@@ -462,22 +676,7 @@ export class EkiMeloSynth {
         this.scheduleNote(ctx, n, now + n.startSec, synthId, tremoloDepth);
       }
 
-      if (this.currentConfig.loop) {
-        const loopGapMs = Math.max(200, (totalDur + 0.18) * 1000);
-        this.loopTimer = setTimeout(() => {
-          if (this.isPlaying && this.currentConfig.loop) {
-            scheduleChorus();
-          }
-        }, loopGapMs);
-      } else {
-        this.endTimer = setTimeout(() => {
-          if (this.isPlaying) {
-            this.isPlaying = false;
-            this.updateAmbience(false);
-            if (onEnded) onEnded();
-          }
-        }, (totalDur + tailPad) * 1000);
-      }
+      scheduleTimers();
     };
 
     scheduleChorus();
@@ -485,6 +684,7 @@ export class EkiMeloSynth {
   }
 
   stop(withRelayClick = true) {
+    this.playSeq++;
     if (this.loopTimer) {
       clearTimeout(this.loopTimer);
       this.loopTimer = null;
@@ -495,6 +695,10 @@ export class EkiMeloSynth {
     }
     const wasPlaying = this.isPlaying;
     this.isPlaying = false;
+
+    if (this.dx7Node) {
+      this.dx7Node.port.postMessage({ type: 'panic' });
+    }
 
     if (this.ctx && this.voiceBus) {
       const now = this.ctx.currentTime;

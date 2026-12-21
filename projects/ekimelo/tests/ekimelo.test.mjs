@@ -9,6 +9,16 @@ import { MELODIES_LIST, MELODIES_BY_ID } from '../src/melodies.js';
 import { STATIONS, STATIONS_BY_ID, ERAS, getStationEntryForEra } from '../src/stations.js';
 import { SYNTH_PRESETS, SYNTH_PRESETS_BY_ID } from '../src/synth.js';
 import {
+  parseSysexCartridge,
+  sysexChecksum,
+  describeVoice,
+  detectPatchOctaveShift,
+  buildUnpackedVoice,
+  BUILTIN_DX7_VOICES,
+  BULK_SYSEX_SIZE,
+} from '../src/dx7/sysex.js';
+import { Dx7SynthEngine, renderNotesOffline } from '../src/dx7/engine.js';
+import {
   project,
   coordsToSvgPath,
   TOKYO_BAY_POLYGON,
@@ -124,8 +134,102 @@ test('Tokyo station archive has all 30 Yamanote stations + valid melody/synth li
   assert.equal(getStationEntryForEra(STATIONS_BY_ID.komagome, '2008').melodyId, 'sakura-sakura-a');
 });
 
-test('Synth preset catalog contains all 8 historic hardware variations', () => {
-  assert.equal(SYNTH_PRESETS.length, 8);
+test('Synth preset catalog contains all 9 historic hardware variations (including DX7 Mark I)', () => {
+  assert.equal(SYNTH_PRESETS.length, 9);
+  assert.ok(SYNTH_PRESETS_BY_ID['dx7-mki']);
+});
+
+test('DX7 SysEx parser unpacks 32-voice bulk dumps, verifies checksums, and describes voices', () => {
+  const bulk = new Uint8Array(BULK_SYSEX_SIZE);
+  bulk.set([0xf0, 0x43, 0x00, 0x09, 0x20, 0x00], 0);
+  // Write a synthetic packed voice at slot #26 (index 25): Algorithm 2, FB 7, transpose -12, name "Melodrama "
+  const base = 6 + 25 * 128;
+  // OP1 (index 5): R=[99,32,12,42] L=[98,75,0,0] OL=99 mode=0 coarse=4
+  const op1 = base + 5 * 17;
+  bulk.set([99, 32, 12, 42, 98, 75, 0, 0, 0, 0, 0, 0, 7 << 3, 3 << 2, 99, 4 << 1, 0], op1);
+  bulk[base + 110] = 1; // Algorithm 2 (0-indexed 1)
+  bulk[base + 111] = 7 | (1 << 3); // FB 7 + osc sync
+  bulk[base + 117] = 12; // transpose -12 (12 - 24)
+  const name = 'Melodrama ';
+  for (let i = 0; i < 10; i++) bulk[base + 118 + i] = name.charCodeAt(i);
+  bulk[4102] = sysexChecksum(bulk, 6, 4096);
+  bulk[4103] = 0xf7;
+
+  const cart = parseSysexCartridge(bulk, 'test.syx');
+  assert.equal(cart.format, 'dx7-bulk-32');
+  assert.equal(cart.checksumOk, true);
+  assert.equal(cart.voices.length, 32);
+
+  const info = describeVoice(cart.voices[25].data);
+  assert.equal(info.name, 'Melodrama');
+  assert.equal(info.algorithm, 2);
+  assert.equal(info.feedback, 7);
+  assert.equal(info.oscSync, true);
+  assert.equal(info.transpose, -12);
+  assert.equal(info.ops[5].op, 1);
+  assert.equal(info.ops[5].coarse, 4);
+  assert.equal(info.ops[5].level, 99);
+
+  // Auto-octave detects -1 oct for Melodrama-style patches (transpose -12, sustaining 4x carrier -> +12 st)
+  assert.equal(detectPatchOctaveShift(cart.voices[25].data), -1);
+  // Built-in clean-room JR-SH voices are already concert-tuned (0 oct shift)
+  for (const [id, voice] of Object.entries(BUILTIN_DX7_VOICES)) {
+    assert.equal(detectPatchOctaveShift(voice), 0, `Built-in voice ${id} should be concert-tuned`);
+  }
+});
+
+test('DX7 Mark I & Modern engines render accurate A4 tuning, match closely, and handle all 32 algorithms', () => {
+  // Pure sine OP1 at 1x ratio on A4 (MIDI 69) -> 440 Hz
+  const sine440 = buildUnpackedVoice({
+    name: 'SINE 440',
+    algorithm: 32,
+    ops: [{ op: 1, ol: 99, coarse: 1, r: [99, 99, 99, 99], l: [99, 99, 99, 0] }],
+  });
+  const a4 = renderNotesOffline(
+    [{ midi: 69, startSec: 0, durationSec: 0.4, velocity: 100 }],
+    sine440,
+    { sampleRate: 44100, engineMode: 'mark1', tailSec: 0 }
+  );
+  let zc = 0;
+  for (let i = 4410; i < 4410 + 11025; i++) {
+    if (a4[i - 1] <= 0 && a4[i] > 0) zc++;
+  }
+  assert.ok(Math.abs(zc / 0.25 - 440) <= 4, `Expected ~440 Hz, got ${zc / 0.25}`);
+
+  // Mark I vs Modern correlation on built-in JR-SH voice
+  const patch = BUILTIN_DX7_VOICES['sh-melodrama'];
+  const notes = [{ midi: 72, startSec: 0, durationSec: 0.35, velocity: 100 }];
+  const mk1 = renderNotesOffline(notes, patch, { sampleRate: 44100, engineMode: 'mark1', tailSec: 0.25 });
+  const mod = renderNotesOffline(notes, patch, { sampleRate: 44100, engineMode: 'modern', tailSec: 0.25 });
+  let dot = 0;
+  let n1 = 0;
+  let n2 = 0;
+  for (let i = 0; i < mk1.length; i++) {
+    assert.ok(Number.isFinite(mk1[i]) && Number.isFinite(mod[i]));
+    dot += mk1[i] * mod[i];
+    n1 += mk1[i] * mk1[i];
+    n2 += mod[i] * mod[i];
+  }
+  const corr = dot / Math.sqrt(n1 * n2);
+  assert.ok(corr > 0.99, `Expected Mark I vs Modern correlation > 0.99, got ${corr.toFixed(4)}`);
+
+  // Smoke-test all 32 algorithms with max feedback in Mark I mode
+  const engine = new Dx7SynthEngine(44100, 'mark1');
+  const buf = new Float32Array(256);
+  for (let alg = 0; alg < 32; alg++) {
+    const p = new Uint8Array(patch);
+    p[134] = alg;
+    p[135] = 7;
+    engine.loadPatch(p);
+    engine.noteOn(64, 100);
+    engine.render(buf, 256);
+    let peak = 0;
+    for (let i = 0; i < buf.length; i++) {
+      assert.ok(Number.isFinite(buf[i]), `Non-finite sample on algorithm ${alg + 1}`);
+      peak = Math.max(peak, Math.abs(buf[i]));
+    }
+    assert.ok(peak > 0.01, `Silent output on algorithm ${alg + 1}`);
+  }
 });
 
 test('Real MLIT Tokyo rail geometry JSON covers all 33 stations and primary lines', () => {

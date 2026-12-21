@@ -35,9 +35,9 @@ export const STATIONS = [
     trivia:
       'Tokyo’s grand central hub carried Hiroshi Shiozuka’s JR-SH1-3 (Chuo Track 1), JR-SH2-1 (Sobu Underground), and JR-SH3-3 (Yamanote Tracks 4–5) for over 30 years.',
     history: [
-      { platform: '4・5番線 山手線', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh3-tokyo', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'JR-SH3-3 (発車3c) Tokyo Yamanote classic' },
-      { platform: '1番線 中央線', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh1-tokyo', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'JR-SH1-3 (発車1c) Chuo Rapid anthem' },
-      { platform: '総武地下ホーム', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh2', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'JR-SH2-1 Sobu Rapid underground' },
+      { platform: '4・5番線 山手線', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh3-tokyo', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'JR-SH3-3 (発車3c) Tokyo Yamanote classic' },
+      { platform: '1番線 中央線', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh1-tokyo', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'JR-SH1-3 (発車1c) Chuo Rapid anthem' },
+      { platform: '総武地下ホーム', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh2', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'JR-SH2-1 Sobu Rapid underground' },
       { platform: '全ホーム (旧)', period: '–1992', startYear: 1980, endYear: 1992, melodyId: 'hassha-bell', synth: 'departure-bell', pitchShift: 0, status: 'bell', note: 'Pre-melody JNR departure bells' },
     ],
   },
@@ -56,7 +56,7 @@ export const STATIONS = [
     trivia: 'Long paired UNI-PEX Seseragi on Yamanote platforms with Chuo Line JR-SH1 / JR-SH8 classics.',
     history: [
       { platform: '2・3番線 山手線', period: '1993–2024', startYear: 1993, endYear: 2024, melodyId: 'seseragi', synth: 'unipex-chime', pitchShift: 0, status: 'retired', note: 'UNI-PEX Seseragi' },
-      { platform: '5・6番線 中央線', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh8', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'JR-SH8-1 Chuo Line classic' },
+      { platform: '5・6番線 中央線', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh8', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'JR-SH8-1 Chuo Line classic' },
       { platform: '全ホーム (旧)', period: '–1992', startYear: 1980, endYear: 1992, melodyId: 'hassha-bell', synth: 'departure-bell', pitchShift: 0, status: 'bell', note: 'JNR bell' },
     ],
   },
@@ -430,8 +430,8 @@ export const STATIONS = [
     trivia: 'Adopted “The Third Man” (Yebisu Beer’s classic zither theme) in 2000; earlier ran Hiroshi Shiozuka’s JR-SH1 and JR-SH8.',
     history: [
       { platform: '1–4番線 山手・埼京', period: '2000–現在', startYear: 2000, endYear: 2026, melodyId: 'third-man', synth: 'toyo-rom', pitchShift: 0, status: 'local', note: 'The Third Man (Yebisu Local Heritage)' },
-      { platform: '1番線 (旧)', period: '1993–1999', startYear: 1993, endYear: 1999, melodyId: 'jr-sh1', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'Pre-2000 JR-SH1' },
-      { platform: '2番線 (旧)', period: '1993–1999', startYear: 1993, endYear: 1999, melodyId: 'jr-sh8', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'Pre-2000 JR-SH8' },
+      { platform: '1番線 (旧)', period: '1993–1999', startYear: 1993, endYear: 1999, melodyId: 'jr-sh1', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'Pre-2000 JR-SH1' },
+      { platform: '2番線 (旧)', period: '1993–1999', startYear: 1993, endYear: 1999, melodyId: 'jr-sh8', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'Pre-2000 JR-SH8' },
       { platform: '全ホーム (旧)', period: '–1992', startYear: 1980, endYear: 1992, melodyId: 'hassha-bell', synth: 'departure-bell', pitchShift: 0, status: 'bell', note: 'JNR bell' },
     ],
   },
@@ -603,7 +603,7 @@ export const STATIONS = [
     yamanoteIndex: 29,
     trivia: 'Famous for Hiroshi Shiozuka’s JR-SH2 and the rare UNI-PEX Seseragi Tremolo variant.',
     history: [
-      { platform: '2・3番線 山手線', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh2', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'JR-SH2-1' },
+      { platform: '2・3番線 山手線', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh2', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'JR-SH2-1' },
       { platform: '旧音源 (トレモロ再現)', period: '1991–1998', startYear: 1991, endYear: 1998, melodyId: 'seseragi', synth: 'unipex-tremolo', pitchShift: 0, status: 'classic', note: 'Rare Seseragi Tremolo Ver. (ML-07C)' },
       { platform: '全ホーム (旧)', period: '–1990', startYear: 1980, endYear: 1990, melodyId: 'hassha-bell', synth: 'departure-bell', pitchShift: 0, status: 'bell', note: 'JNR bell' },
     ],
@@ -624,9 +624,9 @@ export const STATIONS = [
     yamanoteIndex: null,
     trivia: 'Moat-side Chuo & Sobu hub carrying JR-SH8, JR-SH5, and Verde Rayo.',
     history: [
-      { platform: '1・2番線 中央線快速', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh8', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'JR-SH8-1 Chuo Rapid' },
+      { platform: '1・2番線 中央線快速', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh8', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'JR-SH8-1 Chuo Rapid' },
       { platform: '3・4番線 総武線', period: '1995–2025', startYear: 1995, endYear: 2025, melodyId: 'verde-rayo-low', synth: 'toyo-rom', pitchShift: 0, status: 'retired', note: 'Verde Rayo (Low Ver.)' },
-      { platform: '中央線 (別曲)', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh5', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'JR-SH5-1' },
+      { platform: '中央線 (別曲)', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh5', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'JR-SH5-1' },
     ],
   },
   {
@@ -643,9 +643,9 @@ export const STATIONS = [
     yamanoteIndex: null,
     trivia: 'Tokyo’s guitar & synthesizer district! Appropriately famous for JR-SH7-3 (Ochanomizu), JR-SH3, and Verde Rayo above the Kanda River.',
     history: [
-      { platform: '1・4番線 中央線快速', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh7-ochanomizu', synth: 'dx7-bell', pitchShift: 0, status: 'classic', note: 'JR-SH7-3 (発車7c) Ochanomizu signature' },
+      { platform: '1・4番線 中央線快速', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh7-ochanomizu', synth: 'dx7-mki', pitchShift: 0, status: 'classic', note: 'JR-SH7-3 (発車7c) Ochanomizu signature' },
       { platform: '2・3番線 総武線', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'verde-rayo', synth: 'toyo-rom', pitchShift: 0, status: 'retired', note: 'Verde Rayo' },
-      { platform: '中央線 (旧)', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh3', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'JR-SH3-1' },
+      { platform: '中央線 (旧)', period: '1993–2025', startYear: 1993, endYear: 2025, melodyId: 'jr-sh3', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'JR-SH3-1' },
     ],
   },
   {
@@ -662,7 +662,7 @@ export const STATIONS = [
     yamanoteIndex: null,
     trivia: 'East of Akihabara along the Sobu Line toward the Sumida River — beloved for JR-SH2 and Water Crown.',
     history: [
-      { platform: '1番線 総武線西行', period: '1994–2025', startYear: 1994, endYear: 2025, melodyId: 'jr-sh2', synth: 'dx7-bell', pitchShift: 0, status: 'retired', note: 'JR-SH2-1' },
+      { platform: '1番線 総武線西行', period: '1994–2025', startYear: 1994, endYear: 2025, melodyId: 'jr-sh2', synth: 'dx7-mki', pitchShift: 0, status: 'retired', note: 'JR-SH2-1' },
       { platform: '2番線 総武線東行', period: '1994–2025', startYear: 1994, endYear: 2025, melodyId: 'water-crown-2', synth: 'toyo-rom', pitchShift: 0, status: 'retired', note: 'Water Crown Ver. 2' },
     ],
   },

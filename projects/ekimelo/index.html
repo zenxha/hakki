@@ -102,6 +102,7 @@
             <span>piano roll &amp; sfx</span>
             <span id="sfx-dot" class="sfx-dot hidden" title="Custom sound/FX active"></span>
           </button>
+          <button id="dock-syx-btn" class="txt-btn dx7-dock-btn" type="button" title="Load a Yamaha DX7 .syx cartridge (e.g. ShofukuExtra #26 Melodrama)">load .syx</button>
         </div>
       </div>
     </aside>
@@ -155,6 +156,29 @@
             <button id="sfx-reset-btn" class="txt-btn hidden" type="button" title="Restore original sound & tuning">reset</button>
           </div>
 
+          <div id="dx7-cart-row" class="dx7-cart-row hidden">
+            <label class="synth-picker" for="dx7-voice-select">
+              <span class="label-dim">patch</span>
+              <select id="dx7-voice-select" class="mono-select" aria-label="DX7 voice patch"></select>
+            </label>
+            <div class="ctrl-item">
+              <span>oct</span>
+              <button id="dx7-oct-down" class="step-btn" type="button" aria-label="DX7 octave down">−</button>
+              <span id="dx7-oct-val" class="ctrl-val">0</span>
+              <button id="dx7-oct-up" class="step-btn" type="button" aria-label="DX7 octave up">+</button>
+            </div>
+            <span id="dx7-voice-meta" class="mono-muted dx7-meta"></span>
+            <div class="inline-group">
+              <button id="dx7-mode-btn" class="txt-btn" type="button" title="Toggle DX7 Mark I (10-bit YM21280 LUT) vs Modern (24-bit MSFA)">mark i</button>
+              <span class="sep">·</span>
+              <label class="txt-btn" for="syx-file-input" title="Load any Yamaha DX7 .syx cartridge or voice">
+                <span>load .syx</span>
+                <input id="syx-file-input" type="file" accept=".syx,.SYX" hidden />
+              </label>
+              <button id="dx7-clear-btn" class="txt-btn hidden" type="button" title="Unload custom .syx cartridge">clear</button>
+            </div>
+          </div>
+
           <div class="ctrl-grid">
             <div class="ctrl-item">
               <span>pitch</span>
@@ -195,7 +219,7 @@
     </div>
 
     <div id="drop-overlay" class="drop-overlay hidden">
-      <div class="drop-card">drop standard midi file (.mid)</div>
+      <div class="drop-card">drop .mid or dx7 .syx file</div>
     </div>
   </div>
 

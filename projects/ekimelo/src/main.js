@@ -5,6 +5,12 @@
 import { ERAS, STATIONS, STATIONS_BY_ID, getStationEntryForEra } from './stations.js';
 import { MELODIES_LIST, MELODIES_BY_ID, loadMelodyData } from './melodies.js';
 import { EkiMeloSynth, SYNTH_PRESETS, SYNTH_PRESETS_BY_ID } from './synth.js';
+import {
+  parseSysexCartridge,
+  describeVoice,
+  detectPatchOctaveShift,
+  BUILTIN_DX7_VOICES,
+} from './dx7/sysex.js';
 import { encodeMidi, decodeMidi } from './midi.js';
 import { TokyoRailMap } from './map.js';
 import { MelodyVisualizer } from './visualizer.js';
@@ -41,17 +47,33 @@ for (const s of STATIONS) {
 
 const synth = new EkiMeloSynth();
 
+const DX7_STORAGE_KEY = 'ekimelo.dx7.v1';
+
+const BUILTIN_DX7_LIST = [
+  { id: 'sh-melodrama', index: 0, name: 'SH BELL', data: BUILTIN_DX7_VOICES['sh-melodrama'] },
+  { id: 'sh-kinzkharp', index: 1, name: 'SH HARP', data: BUILTIN_DX7_VOICES['sh-kinzkharp'] },
+  { id: 'sh-fuyu', index: 2, name: 'SH CRYSTAL', data: BUILTIN_DX7_VOICES['sh-fuyu'] },
+  { id: 'fm-tine-ep', index: 3, name: 'FM TINE EP', data: BUILTIN_DX7_VOICES['fm-tine-ep'] },
+];
+
+const BUILTIN_DX7_INDEX_BY_ID = Object.fromEntries(BUILTIN_DX7_LIST.map((v, i) => [v.id, i]));
+
 const state = {
   eraId: '1998',
   stationId: 'tokyo',
   activeHistoryIndex: 0,
   melody: MELODIES_BY_ID['jr-sh3-tokyo'],
-  defaultSynthId: 'dx7-bell',
+  defaultSynthId: 'dx7-mki',
   defaultPitchShift: 0,
   defaultTremoloDepth: 0.0,
   loadedData: null,
   customMidi: null,
-  synthId: 'dx7-bell',
+  synthId: 'dx7-mki',
+  dx7Cart: null, // { fileName, voices, rawBase64 }
+  dx7VoiceIndex: 1,
+  dx7OctaveShift: 0,
+  dx7EngineMode: 'mark1',
+  dx7LockActive: false,
   pitchShift: 0,
   speedRatio: 1.0,
   tremoloDepth: 0.0,
@@ -112,6 +134,16 @@ const ambienceToggleBtn = document.getElementById('ambience-toggle');
 const loopBtn = document.getElementById('loop-btn');
 const detailsExportBtn = document.getElementById('details-export-btn');
 const midiFileInput = document.getElementById('midi-file-input');
+const syxFileInput = document.getElementById('syx-file-input');
+const dockSyxBtn = document.getElementById('dock-syx-btn');
+const dx7CartRow = document.getElementById('dx7-cart-row');
+const dx7VoiceSelectEl = document.getElementById('dx7-voice-select');
+const dx7OctDownBtn = document.getElementById('dx7-oct-down');
+const dx7OctUpBtn = document.getElementById('dx7-oct-up');
+const dx7OctValEl = document.getElementById('dx7-oct-val');
+const dx7VoiceMetaEl = document.getElementById('dx7-voice-meta');
+const dx7ModeBtn = document.getElementById('dx7-mode-btn');
+const dx7ClearBtn = document.getElementById('dx7-clear-btn');
 const pianoRollCanvas = document.getElementById('piano-roll');
 const scopeCanvas = document.getElementById('scope-canvas');
 const detailsBtn = document.getElementById('btn-details');
@@ -290,10 +322,20 @@ async function activateMelody(mel, synthId, pitchShift, autoPlay, onFinished = n
   state.defaultPitchShift = resolvedPitch;
   state.defaultTremoloDepth = resolvedTremolo;
 
-  state.synthId = resolvedSynth;
+  // Keep loaded DX7 .syx active across station browsing (except mechanical bells)
+  const keepDx7 = state.dx7LockActive && mel.id !== 'hassha-bell' && resolvedSynth !== 'departure-bell';
+  state.synthId = keepDx7 ? 'dx7-mki' : resolvedSynth;
   state.pitchShift = resolvedPitch;
   state.speedRatio = 1.0;
-  state.tremoloDepth = resolvedTremolo;
+  state.tremoloDepth = keepDx7 ? 0.0 : resolvedTremolo;
+
+  // Auto-select the melody's matched built-in DX7 Mark I voice when no custom .syx is loaded
+  if (!state.dx7Cart && state.synthId === 'dx7-mki') {
+    const mappedIdx = BUILTIN_DX7_INDEX_BY_ID[mel.defaultDx7Voice] ?? 0;
+    state.dx7VoiceIndex = mappedIdx;
+    state.dx7OctaveShift = 0;
+    applyActiveDx7Voice();
+  }
 
   syncControlsUI();
   renderHistoryList();
@@ -364,6 +406,180 @@ function renderSynthSelection() {
   if (active) {
     synthDescEl.textContent = active.desc;
   }
+  renderDx7UI();
+}
+
+// === DX7 .SYX CARTRIDGE MANAGER ===
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function getActiveDx7VoiceList() {
+  return state.dx7Cart ? state.dx7Cart.voices : BUILTIN_DX7_LIST;
+}
+
+function getActiveDx7Voice() {
+  const list = getActiveDx7VoiceList();
+  return list[Math.max(0, Math.min(list.length - 1, state.dx7VoiceIndex))] || list[0];
+}
+
+function saveDx7State() {
+  try {
+    if (!state.dx7Cart) {
+      localStorage.removeItem(DX7_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(
+      DX7_STORAGE_KEY,
+      JSON.stringify({
+        fileName: state.dx7Cart.fileName,
+        rawBase64: state.dx7Cart.rawBase64,
+        voiceIndex: state.dx7VoiceIndex,
+        octaveShift: state.dx7OctaveShift,
+        engineMode: state.dx7EngineMode,
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function restoreDx7State() {
+  try {
+    const raw = localStorage.getItem(DX7_STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved?.rawBase64) return;
+    const bytes = base64ToBytes(saved.rawBase64);
+    const parsed = parseSysexCartridge(bytes, saved.fileName || 'cartridge.syx');
+    state.dx7Cart = {
+      fileName: parsed.fileName,
+      voices: parsed.voices,
+      rawBase64: saved.rawBase64,
+    };
+    state.dx7VoiceIndex = Math.max(0, Math.min(parsed.voices.length - 1, saved.voiceIndex ?? 0));
+    state.dx7OctaveShift =
+      typeof saved.octaveShift === 'number'
+        ? Math.max(-2, Math.min(1, Math.round(saved.octaveShift)))
+        : detectPatchOctaveShift(parsed.voices[state.dx7VoiceIndex].data);
+    state.dx7EngineMode = saved.engineMode === 'modern' ? 'modern' : 'mark1';
+    state.dx7LockActive = true;
+    applyActiveDx7Voice();
+  } catch {
+    // ignore corrupted storage
+  }
+}
+
+function applyActiveDx7Voice() {
+  const voice = getActiveDx7Voice();
+  if (!voice) return;
+  synth.setDx7EngineMode(state.dx7EngineMode);
+  synth.setDx7OctaveShift(state.dx7OctaveShift);
+  synth.setDx7Patch(voice.data);
+}
+
+function renderDx7UI() {
+  const showRow = state.synthId === 'dx7-mki' || Boolean(state.dx7Cart);
+  dx7CartRow.classList.toggle('hidden', !showRow);
+
+  const list = getActiveDx7VoiceList();
+  const clampedIdx = Math.max(0, Math.min(list.length - 1, state.dx7VoiceIndex));
+  state.dx7VoiceIndex = clampedIdx;
+
+  // Rebuild options only if list changed
+  const expectedKey = `${state.dx7Cart ? state.dx7Cart.fileName : 'builtin'}:${list.length}`;
+  if (dx7VoiceSelectEl.dataset.cartKey !== expectedKey) {
+    dx7VoiceSelectEl.innerHTML = '';
+    list.forEach((v, i) => {
+      const opt = document.createElement('option');
+      opt.value = String(i);
+      opt.textContent = `${String(i + 1).padStart(2, '0')} · ${v.name}`;
+      dx7VoiceSelectEl.appendChild(opt);
+    });
+    dx7VoiceSelectEl.dataset.cartKey = expectedKey;
+  }
+  dx7VoiceSelectEl.value = String(clampedIdx);
+
+  const active = list[clampedIdx];
+  if (active) {
+    const info = describeVoice(active.data);
+    const srcLabel = state.dx7Cart ? state.dx7Cart.fileName : 'built-in';
+    dx7VoiceMetaEl.textContent = `alg ${info.algorithm} · fb ${info.feedback} · ${srcLabel}`;
+  }
+
+  dx7OctValEl.textContent =
+    state.dx7OctaveShift === 0
+      ? '0'
+      : `${state.dx7OctaveShift > 0 ? '+' : ''}${state.dx7OctaveShift}`;
+
+  dx7ModeBtn.textContent = state.dx7EngineMode === 'modern' ? 'modern' : 'mark i';
+  dx7ModeBtn.classList.toggle('active', state.dx7EngineMode === 'mark1');
+  dx7ClearBtn.classList.toggle('hidden', !state.dx7Cart);
+
+  if (state.dx7Cart && active) {
+    dockSyxBtn.textContent = `dx7 · ${active.name.toLowerCase()}`;
+    dockSyxBtn.classList.add('active');
+    dockSyxBtn.title = `${state.dx7Cart.fileName} (#${clampedIdx + 1} ${active.name}) — click to pick patch`;
+  } else {
+    dockSyxBtn.textContent = 'load .syx';
+    dockSyxBtn.classList.remove('active');
+    dockSyxBtn.title = 'Load a Yamaha DX7 .syx cartridge (e.g. ShofukuExtra #26 Melodrama)';
+  }
+}
+
+async function handleSyxFile(file) {
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const parsed = parseSysexCartridge(bytes, file.name);
+    if (!parsed.voices.length) return;
+
+    // Auto-select Melodrama if present (JR-SH signature patch), else voice #1
+    const meloIdx = parsed.voices.findIndex((v) => /melodrama/i.test(v.name));
+    const initialIdx = meloIdx >= 0 ? meloIdx : 0;
+
+    state.dx7Cart = {
+      fileName: file.name,
+      voices: parsed.voices,
+      rawBase64: bytesToBase64(bytes),
+    };
+    state.dx7VoiceIndex = initialIdx;
+    state.dx7OctaveShift = detectPatchOctaveShift(parsed.voices[initialIdx].data);
+    state.dx7LockActive = true;
+    state.synthId = 'dx7-mki';
+    state.tremoloDepth = 0.0;
+
+    applyActiveDx7Voice();
+    saveDx7State();
+    syncControlsUI();
+    updateStatusSummary();
+    startPlayback();
+  } catch (err) {
+    detailsMetaEl.textContent = `invalid sysex: ${err.message}`;
+  }
+}
+
+function clearDx7Cartridge() {
+  state.dx7Cart = null;
+  state.dx7VoiceIndex = BUILTIN_DX7_INDEX_BY_ID[state.melody?.defaultDx7Voice] ?? 0;
+  state.dx7OctaveShift = 0;
+  state.dx7LockActive = false;
+  saveDx7State();
+  applyActiveDx7Voice();
+  state.synthId = state.defaultSynthId;
+  syncControlsUI();
+  updateStatusSummary();
+  if (synth.isPlaying) startPlayback();
 }
 
 function syncControlsUI() {
@@ -405,6 +621,7 @@ function syncControlsUI() {
 }
 
 function resetSfx() {
+  state.dx7LockActive = false;
   state.synthId = state.defaultSynthId;
   state.pitchShift = state.defaultPitchShift;
   state.speedRatio = 1.0;
@@ -718,10 +935,66 @@ synthSelectEl.addEventListener('change', () => {
   const preset = SYNTH_PRESETS_BY_ID[synthSelectEl.value];
   if (!preset) return;
   state.synthId = preset.id;
+  state.dx7LockActive = preset.id === 'dx7-mki';
   state.tremoloDepth = preset.defaultTremolo;
+  if (preset.id === 'dx7-mki') applyActiveDx7Voice();
   syncControlsUI();
   updateStatusSummary();
   startPlayback();
+});
+
+dx7VoiceSelectEl.addEventListener('change', () => {
+  state.dx7VoiceIndex = parseInt(dx7VoiceSelectEl.value, 10) || 0;
+  const active = getActiveDx7Voice();
+  state.dx7OctaveShift = active ? detectPatchOctaveShift(active.data) : 0;
+  state.synthId = 'dx7-mki';
+  state.dx7LockActive = true;
+  applyActiveDx7Voice();
+  saveDx7State();
+  syncControlsUI();
+  startPlayback();
+});
+
+dx7OctDownBtn.addEventListener('click', () => {
+  state.dx7OctaveShift = Math.max(-2, state.dx7OctaveShift - 1);
+  applyActiveDx7Voice();
+  saveDx7State();
+  syncControlsUI();
+  if (synth.isPlaying) startPlayback();
+});
+
+dx7OctUpBtn.addEventListener('click', () => {
+  state.dx7OctaveShift = Math.min(1, state.dx7OctaveShift + 1);
+  applyActiveDx7Voice();
+  saveDx7State();
+  syncControlsUI();
+  if (synth.isPlaying) startPlayback();
+});
+
+dx7ModeBtn.addEventListener('click', () => {
+  state.dx7EngineMode = state.dx7EngineMode === 'mark1' ? 'modern' : 'mark1';
+  state.synthId = 'dx7-mki';
+  applyActiveDx7Voice();
+  saveDx7State();
+  syncControlsUI();
+  if (synth.isPlaying) startPlayback();
+});
+
+dx7ClearBtn.addEventListener('click', clearDx7Cartridge);
+
+syxFileInput.addEventListener('change', () => {
+  if (syxFileInput.files?.[0]) {
+    handleSyxFile(syxFileInput.files[0]);
+    syxFileInput.value = '';
+  }
+});
+
+dockSyxBtn.addEventListener('click', () => {
+  if (state.dx7Cart) {
+    setDetailsOpen(true);
+  } else {
+    syxFileInput.click();
+  }
 });
 
 sfxResetBtn.addEventListener('click', resetSfx);
@@ -788,7 +1061,12 @@ window.addEventListener('drop', (ev) => {
   dragDepth = 0;
   dropOverlay.classList.add('hidden');
   const file = ev.dataTransfer?.files?.[0];
-  if (file) handleMidiFile(file);
+  if (!file) return;
+  if (/\.syx$/i.test(file.name)) {
+    handleSyxFile(file);
+  } else {
+    handleMidiFile(file);
+  }
 });
 
 window.addEventListener('keydown', (ev) => {
@@ -937,6 +1215,7 @@ function initClockControls() {
 // Boot: fetch real MLIT Tokyo rail + real OSM Tokyo geography and select Tokyo Station
 async function boot() {
   initClockControls();
+  restoreDx7State();
   archiveCountEl.textContent = String(MELODIES_LIST.length);
   populateSynthSelect();
   renderEraBar();
